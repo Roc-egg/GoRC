@@ -1,0 +1,66 @@
+package com.go.rc.core.signal
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.receiveAsFlow
+
+/** 一条 WebSocket 文本连接；每条文本帧是一条 `SignalMessage` JSON（docs/03 §5.1）。 */
+interface SignalConnection {
+    /** 收到的文本帧；对方关闭时正常结束，网络错误时抛出异常。只能收集一次。 */
+    val incoming: Flow<String>
+
+    suspend fun send(text: String)
+
+    suspend fun close()
+}
+
+/** 建立信令 WebSocket 连接。单元测试用假实现，应用里用 [KtorSignalTransport]。 */
+fun interface SignalTransport {
+    suspend fun connect(endpoint: String): SignalConnection
+}
+
+/**
+ * Ktor 客户端实现。引擎按平台选择（[signalHttpClient]）：Android 与桌面 OkHttp、iOS Darwin、Web 浏览器 WebSocket、
+ * 鸿蒙社区版 CIO。TLS 证书由各引擎按系统信任库校验。
+ */
+class KtorSignalTransport internal constructor(
+    private val client: HttpClient,
+) : SignalTransport,
+    AutoCloseable {
+    override suspend fun connect(endpoint: String): SignalConnection = KtorSignalConnection(client.webSocketSession(endpoint))
+
+    override fun close() {
+        client.close()
+    }
+}
+
+/** 当前平台的信令传输。 */
+fun ktorSignalTransport(): KtorSignalTransport = KtorSignalTransport(signalHttpClient())
+
+/** 单条信令消息上限 64 KiB（docs/03 §5.3），帧上限稍大一些，超限由协议层报错而不是直接断开。 */
+internal const val MAX_FRAME_BYTES = 128L * 1024
+
+/** 平台实现：带 [WebSockets] 插件的 HttpClient。 */
+internal expect fun signalHttpClient(): HttpClient
+
+private class KtorSignalConnection(
+    private val session: DefaultClientWebSocketSession,
+) : SignalConnection {
+    override val incoming: Flow<String> = session.incoming.receiveAsFlow().mapNotNull { frame -> (frame as? Frame.Text)?.readText() }
+
+    override suspend fun send(text: String) {
+        session.send(Frame.Text(text))
+    }
+
+    override suspend fun close() {
+        session.close(CloseReason(CloseReason.Codes.NORMAL, ""))
+    }
+}

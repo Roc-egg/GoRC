@@ -9,6 +9,15 @@
     <string name="home_local_device_id">This device ID</string>
     <string name="home_local_password">Temporary password</string>
     <string name="home_status_offline">Not connected to server</string>
+    <string name="home_status_online">Online · Connected to server</string>
+    <string name="home_status_connecting">Connecting to server…</string>
+    <string name="home_status_not_configured">No server configured. Add one in Settings.</string>
+    <string name="home_status_lan_only">LAN only</string>
+    <string name="home_status_invalid_server">The server address isn\'t valid. Check Settings.</string>
+    <string name="home_connect_resolving">Looking for the device…</string>
+    <string name="home_connect_peer_offline">The device is offline. Check the device ID.</string>
+    <string name="home_connect_not_connected">You\'re not connected to the server, so you can\'t connect yet.</string>
+    <string name="home_connect_failed">Couldn\'t look up the device. Try again later.</string>
     <string name="home_remote_title">Control a remote device</string>
     <string name="home_remote_id_label">Partner device ID</string>
     <string name="home_remote_id_invalid">This device ID is not valid. Please check it.</string>

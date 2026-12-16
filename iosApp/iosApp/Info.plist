@@ -8,6 +8,12 @@
 	<!-- 局域网发现与直连（docs/03-protocol-and-security.md §10）。 -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于发现并直连同一局域网内的 Go远程 设备。</string>
+	<!-- 局域网自建信令可用 ws://（docs/03 §5.1）：只放开本地网络，公网仍要求 TLS（wss://）。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_gorc._tcp</string>

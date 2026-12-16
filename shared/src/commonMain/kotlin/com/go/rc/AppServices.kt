@@ -1,5 +1,7 @@
 package com.go.rc
 
+import com.go.rc.core.crypto.IdentityKeyStore
+import com.go.rc.core.crypto.platformIdentityKeyStore
 import com.go.rc.core.engine.EngineException
 import com.go.rc.core.engine.Engines
 import com.go.rc.core.engine.GORC_ERR_NOT_SUPPORTED
@@ -7,12 +9,29 @@ import com.go.rc.core.engine.NativeEngine
 import com.go.rc.core.log.ConsoleLogSink
 import com.go.rc.core.log.Log
 import com.go.rc.core.log.LogSink
+import com.go.rc.core.model.DeviceId
+import com.go.rc.core.signal.KtorSignalTransport
+import com.go.rc.core.signal.LookupResult
+import com.go.rc.core.signal.SignalClient
+import com.go.rc.core.signal.SignalFailure
+import com.go.rc.core.signal.SignalState
+import com.go.rc.core.signal.ktorSignalTransport
 import com.go.rc.core.storage.RollingFileLogSink
 import com.go.rc.core.storage.platformDocumentStore
 import com.go.rc.core.storage.platformSecretStore
+import com.go.rc.data.AssignedDeviceIdRepository
 import com.go.rc.data.RecentConnectionsRepository
 import com.go.rc.data.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 
 /** 原生引擎的加载结果，供设置页“关于”显示，也便于一眼看出安装包是否带上了引擎。 */
@@ -40,8 +59,26 @@ internal sealed interface SelfTestResult {
     ) : SelfTestResult
 }
 
+/** 信令连接的目标模式，由设置决定。 */
+private sealed interface SignalMode {
+    /** 设置尚未读完。 */
+    data object Pending : SignalMode
+
+    data object NotConfigured : SignalMode
+
+    data object LanOnly : SignalMode
+
+    /** 设备身份不可用，无法认证。 */
+    data object NoIdentity : SignalMode
+
+    data class Enabled(
+        val address: String,
+    ) : SignalMode
+}
+
 /**
- * 按运行环境装配的数据层：日志、原生引擎、文档存储、安全存储与各仓库。每次 [App] 进入组合时创建一份，离开时 [close]。
+ * 按运行环境装配的数据层：日志、原生引擎、文档存储、安全存储、设备身份、信令客户端与各仓库。
+ * 每次 [App] 进入组合时创建一份，离开时 [close]。
  */
 internal class AppServices(
     environment: AppEnvironment,
@@ -68,7 +105,75 @@ internal class AppServices(
     val settings = SettingsRepository(documents, secrets, toLog)
     val recentConnections = RecentConnectionsRepository(documents, toLog)
 
+    /** 信令连接、心跳与重连在这个作用域里运行，[close] 时取消。 */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** 设备身份；平台实现不可用（安全存储故障、实现缺失）时为 null，此时不连接信令服务器，首页显示离线。 */
+    private val identity: IdentityKeyStore? =
+        try {
+            platformIdentityKeyStore(secrets)
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, e) { "设备身份不可用，不连接信令服务器" }
+            null
+        }
+
+    private val transport: KtorSignalTransport? =
+        identity?.let {
+            try {
+                ktorSignalTransport()
+            } catch (e: Exception) {
+                Log.e(LOG_TAG, e) { "无法创建信令传输" }
+                null
+            }
+        }
+
+    private val signal: SignalClient? =
+        if (identity != null && transport != null) {
+            SignalClient(
+                transport = transport,
+                identity = identity,
+                platform = environment.platform,
+                appVersion = BuildInfo.VERSION_NAME,
+                deviceIdStore = AssignedDeviceIdRepository(documents, toLog),
+                scope = scope,
+            )
+        } else {
+            null
+        }
+
+    private val signalMode = MutableStateFlow<SignalMode>(SignalMode.Pending)
+
+    /** 首页显示的本机设备码与服务器连接状态。 */
+    val localDeviceStatus: StateFlow<LocalDeviceStatus> =
+        combine(signalMode, signal?.state ?: flowOf(SignalState.Idle), signal?.deviceId ?: flowOf(null), ::toLocalStatus)
+            .stateIn(scope, SharingStarted.Eagerly, LocalDeviceStatus(deviceId = null, connection = ServerConnection.OFFLINE))
+
+    /**
+     * 按设置连接信令服务器：地址取设置里的 signalServer，空则用内置的 [BuildInfo.DEFAULT_SIGNAL_SERVER]（ADR-020）；
+     * 两者都空或开启“仅局域网”时断开。设置没变时什么也不做。
+     */
+    fun applySignalSettings(settings: AppSettings) {
+        val address = settings.signalServer.trim().ifEmpty { BuildInfo.DEFAULT_SIGNAL_SERVER.trim() }
+        val mode =
+            when {
+                settings.lanOnly -> SignalMode.LanOnly
+                address.isEmpty() -> SignalMode.NotConfigured
+                signal == null -> SignalMode.NoIdentity
+                else -> SignalMode.Enabled(address)
+            }
+        if (mode == signalMode.value) return
+        signalMode.value = mode
+        Log.i(LOG_TAG) { "信令模式：${mode::class.simpleName}" }
+        if (mode is SignalMode.Enabled) signal?.start(mode.address) else signal?.stop()
+    }
+
+    /** 发起连接前查询对方是否在线（docs/01 §7.2 Resolving）。 */
+    suspend fun lookup(target: DeviceId): LookupResult = signal?.lookup(target) ?: LookupResult.NotConnected
+
     fun close() {
+        signal?.stop()
+        scope.cancel()
+        transport?.close()
         fileLog?.let(Log::removeSink)
         Log.removeSink(ConsoleLogSink)
         fileLog?.close()
@@ -102,6 +207,47 @@ internal class AppServices(
         } catch (e: Exception) {
             Log.e(LOG_TAG, e) { "原生引擎不可用" }
             null to EngineStatus.Unavailable
+        }
+
+    private fun toLocalStatus(
+        mode: SignalMode,
+        state: SignalState,
+        deviceId: DeviceId?,
+    ): LocalDeviceStatus =
+        when (mode) {
+            SignalMode.Pending, SignalMode.NoIdentity -> {
+                LocalDeviceStatus(deviceId = null, connection = ServerConnection.OFFLINE)
+            }
+
+            SignalMode.NotConfigured -> {
+                LocalDeviceStatus(deviceId = null, connection = ServerConnection.NOT_CONFIGURED)
+            }
+
+            SignalMode.LanOnly -> {
+                LocalDeviceStatus(deviceId = null, connection = ServerConnection.LAN_ONLY)
+            }
+
+            is SignalMode.Enabled -> {
+                val connection =
+                    when (state) {
+                        SignalState.Idle, is SignalState.Connecting, SignalState.Authenticating -> {
+                            ServerConnection.CONNECTING
+                        }
+
+                        is SignalState.Online -> {
+                            ServerConnection.ONLINE
+                        }
+
+                        is SignalState.WaitingToReconnect -> {
+                            ServerConnection.OFFLINE
+                        }
+
+                        is SignalState.Failed -> {
+                            if (state.cause is SignalFailure.InvalidUrl) ServerConnection.INVALID_ADDRESS else ServerConnection.OFFLINE
+                        }
+                    }
+                LocalDeviceStatus(deviceId, connection)
+            }
         }
 
     private companion object {
