@@ -48,6 +48,20 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
+        // Kotlin/Wasm 的 Node.js 测试与 Web 打包所需的发行包（由 Kotlin 插件下载）。仓库只能在这里集中声明
+        // （FAIL_ON_PROJECT_REPOS），根构建里关闭了插件自行添加仓库（build.gradle.kts）。
+        ivy("https://nodejs.org/dist") {
+            name = "NodeJsDistributions"
+            patternLayout { artifact("v[revision]/[artifact](-v[revision]-[classifier]).[ext]") }
+            metadataSources { artifact() }
+            content { includeModule("org.nodejs", "node") }
+        }
+        ivy("https://github.com/yarnpkg/yarn/releases/download") {
+            name = "YarnDistributions"
+            patternLayout { artifact("v[revision]/[artifact](-v[revision]).[ext]") }
+            metadataSources { artifact() }
+            content { includeModule("com.yarnpkg", "yarn") }
+        }
     }
     if (ohosBuild) {
         versionCatalogs {

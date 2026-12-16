@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "gorc/engine.h"
 
@@ -119,6 +120,94 @@ jbyteArray secretGet(JNIEnv *env, jclass, jstring name, jintArray status) {
 
 jint secretDelete(JNIEnv *env, jclass, jstring name) { return gorc_secret_delete(toUtf8(env, name).c_str()); }
 
+// ---- 密码学原语（gorc_random、gorc_sha256、gorc_ed25519_*）----
+// 入参拷进引擎自己的缓冲区再调用 C API；种子用完立即清零，不让机密在 JNI 缓冲区里多停留。
+
+std::vector<uint8_t> copyIn(JNIEnv *env, jbyteArray array) {
+    const jsize length = env->GetArrayLength(array);
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    if (length > 0) env->GetByteArrayRegion(array, 0, length, reinterpret_cast<jbyte *>(bytes.data()));
+    return bytes;
+}
+
+void copyOut(JNIEnv *env, jbyteArray array, const uint8_t *bytes, size_t length) {
+    env->SetByteArrayRegion(array, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte *>(bytes));
+}
+
+void wipe(std::vector<uint8_t> &bytes) { std::fill(bytes.begin(), bytes.end(), uint8_t{0}); }
+
+bool hasLength(JNIEnv *env, jbyteArray array, size_t length) {
+    return array != nullptr && static_cast<size_t>(env->GetArrayLength(array)) == length;
+}
+
+jint random(JNIEnv *env, jclass, jbyteArray out) {
+    std::vector<uint8_t> bytes(static_cast<size_t>(env->GetArrayLength(out)));
+    const int result = gorc_random(bytes.data(), bytes.size());
+    if (result == GORC_OK) copyOut(env, out, bytes.data(), bytes.size());
+    wipe(bytes);
+    return result;
+}
+
+jint sha256(JNIEnv *env, jclass, jbyteArray data, jbyteArray out) {
+    if (!hasLength(env, out, GORC_SHA256_LENGTH)) return GORC_ERR_INVALID_ARGUMENT;
+    const std::vector<uint8_t> input = copyIn(env, data);
+    uint8_t digest[GORC_SHA256_LENGTH];
+    const int result = gorc_sha256(input.data(), input.size(), digest);
+    if (result == GORC_OK) copyOut(env, out, digest, sizeof(digest));
+    return result;
+}
+
+jint ed25519Generate(JNIEnv *env, jclass, jbyteArray seedOut, jbyteArray publicKeyOut) {
+    if (!hasLength(env, seedOut, GORC_ED25519_SEED_LENGTH) || !hasLength(env, publicKeyOut, GORC_ED25519_PUBLIC_KEY_LENGTH)) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<uint8_t> seed(GORC_ED25519_SEED_LENGTH);
+    uint8_t publicKey[GORC_ED25519_PUBLIC_KEY_LENGTH];
+    const int result = gorc_ed25519_generate(seed.data(), publicKey);
+    if (result == GORC_OK) {
+        copyOut(env, seedOut, seed.data(), seed.size());
+        copyOut(env, publicKeyOut, publicKey, sizeof(publicKey));
+    }
+    wipe(seed);
+    return result;
+}
+
+jint ed25519PublicKey(JNIEnv *env, jclass, jbyteArray seedArray, jbyteArray publicKeyOut) {
+    if (!hasLength(env, seedArray, GORC_ED25519_SEED_LENGTH) || !hasLength(env, publicKeyOut, GORC_ED25519_PUBLIC_KEY_LENGTH)) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<uint8_t> seed = copyIn(env, seedArray);
+    uint8_t publicKey[GORC_ED25519_PUBLIC_KEY_LENGTH];
+    const int result = gorc_ed25519_public_key(seed.data(), publicKey);
+    wipe(seed);
+    if (result == GORC_OK) copyOut(env, publicKeyOut, publicKey, sizeof(publicKey));
+    return result;
+}
+
+jint ed25519Sign(JNIEnv *env, jclass, jbyteArray seedArray, jbyteArray messageArray, jbyteArray signatureOut) {
+    if (!hasLength(env, seedArray, GORC_ED25519_SEED_LENGTH) || !hasLength(env, signatureOut, GORC_ED25519_SIGNATURE_LENGTH)) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<uint8_t> seed = copyIn(env, seedArray);
+    const std::vector<uint8_t> message = copyIn(env, messageArray);
+    uint8_t signature[GORC_ED25519_SIGNATURE_LENGTH];
+    const int result = gorc_ed25519_sign(seed.data(), message.data(), message.size(), signature);
+    wipe(seed);
+    if (result == GORC_OK) copyOut(env, signatureOut, signature, sizeof(signature));
+    return result;
+}
+
+jint ed25519Verify(JNIEnv *env, jclass, jbyteArray publicKeyArray, jbyteArray messageArray, jbyteArray signatureArray) {
+    if (!hasLength(env, publicKeyArray, GORC_ED25519_PUBLIC_KEY_LENGTH) ||
+        !hasLength(env, signatureArray, GORC_ED25519_SIGNATURE_LENGTH)) {
+        return 0;
+    }
+    const std::vector<uint8_t> publicKey = copyIn(env, publicKeyArray);
+    const std::vector<uint8_t> message = copyIn(env, messageArray);
+    const std::vector<uint8_t> signature = copyIn(env, signatureArray);
+    return gorc_ed25519_verify(publicKey.data(), message.data(), message.size(), signature.data());
+}
+
 const JNINativeMethod kMethods[] = {
     {const_cast<char *>("apiVersion"), const_cast<char *>("()I"), reinterpret_cast<void *>(apiVersion)},
     {const_cast<char *>("version"), const_cast<char *>("()Ljava/lang/String;"), reinterpret_cast<void *>(version)},
@@ -130,6 +219,12 @@ const JNINativeMethod kMethods[] = {
     {const_cast<char *>("secretPut"), const_cast<char *>("(Ljava/lang/String;[B)I"), reinterpret_cast<void *>(secretPut)},
     {const_cast<char *>("secretGet"), const_cast<char *>("(Ljava/lang/String;[I)[B"), reinterpret_cast<void *>(secretGet)},
     {const_cast<char *>("secretDelete"), const_cast<char *>("(Ljava/lang/String;)I"), reinterpret_cast<void *>(secretDelete)},
+    {const_cast<char *>("random"), const_cast<char *>("([B)I"), reinterpret_cast<void *>(random)},
+    {const_cast<char *>("sha256"), const_cast<char *>("([B[B)I"), reinterpret_cast<void *>(sha256)},
+    {const_cast<char *>("ed25519Generate"), const_cast<char *>("([B[B)I"), reinterpret_cast<void *>(ed25519Generate)},
+    {const_cast<char *>("ed25519PublicKey"), const_cast<char *>("([B[B)I"), reinterpret_cast<void *>(ed25519PublicKey)},
+    {const_cast<char *>("ed25519Sign"), const_cast<char *>("([B[B[B)I"), reinterpret_cast<void *>(ed25519Sign)},
+    {const_cast<char *>("ed25519Verify"), const_cast<char *>("([B[B[B)I"), reinterpret_cast<void *>(ed25519Verify)},
 };
 
 }  // namespace

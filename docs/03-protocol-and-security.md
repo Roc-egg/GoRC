@@ -38,13 +38,13 @@
 
 | 用途 | 算法 | 原生端 | Web 端 |
 |---|---|---|---|
-| 设备身份签名 | Ed25519 | OpenSSL 3.5 | WebCrypto Ed25519 |
+| 设备身份签名 | Ed25519 | OpenSSL 3.5（B2 ✅） | `@noble/curves` ed25519（最低支持的浏览器没有 WebCrypto Ed25519；B2 ✅） |
 | 口令认证 | SPAKE2+（RFC 9383）P-256 / SHA-256 / HKDF-SHA256 / HMAC-SHA256 | OpenSSL EC 点运算 | `@noble/curves` p256 |
 | 口令派生 | Argon2id（m = 19456 KiB，t = 2，p = 1，输出 80 字节） | OpenSSL 3.5 `ARGON2ID` | `@noble/hashes` argon2id |
 | 密钥派生 | HKDF-SHA256（RFC 5869） | OpenSSL | WebCrypto |
 | 握手后消息加密 | AES-256-GCM | OpenSSL | WebCrypto |
 | 媒体与数据通道 | DTLS 1.2（ECDHE-ECDSA-AES128-GCM-SHA256 等）+ SRTP AEAD_AES_128_GCM | libdatachannel + OpenSSL | 浏览器 |
-| 随机数 | 操作系统 CSPRNG | `RAND_bytes` | `crypto.getRandomValues` |
+| 随机数 | 操作系统 CSPRNG | `RAND_bytes`（B2 ✅） | `crypto.getRandomValues`（B2 ✅） |
 
 Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin 中自行实现密码算法（ADR-017）。
 
@@ -54,7 +54,7 @@ Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin
 
 ### 4.1 身份密钥
 
-- 首次启动生成 Ed25519 密钥对。私钥由平台安全存储保护（`core:storage` 的 `SecretStore`，B1 实现）：
+- 首次启动生成 Ed25519 密钥对（`platformIdentityKeyStore`，B2）。私钥以 32 字节种子（RFC 8032）存在安全存储条目 `identity.ed25519` 中，每次签名时读出、用完清零，不在内存常驻；“重置设备身份”即删除该条目。安全存储（`core:storage` 的 `SecretStore`，B1 实现）：
   - Android：AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密，附加认证数据绑定条目名；
   - iOS：Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）；
   - macOS：登录钥匙串（经原生引擎）。不用 data protection 钥匙串，因为它要求带钥匙串访问组权限的签名，开发构建与未公证构建都没有；登录钥匙串由用户登录密码保护、不经 iCloud 同步；

@@ -34,6 +34,36 @@ internal object EngineJni {
 
     @JvmStatic external fun secretDelete(name: String): Int
 
+    @JvmStatic external fun random(out: ByteArray): Int
+
+    @JvmStatic external fun sha256(
+        data: ByteArray,
+        out: ByteArray,
+    ): Int
+
+    @JvmStatic external fun ed25519Generate(
+        seedOut: ByteArray,
+        publicKeyOut: ByteArray,
+    ): Int
+
+    @JvmStatic external fun ed25519PublicKey(
+        seed: ByteArray,
+        publicKeyOut: ByteArray,
+    ): Int
+
+    @JvmStatic external fun ed25519Sign(
+        seed: ByteArray,
+        message: ByteArray,
+        signatureOut: ByteArray,
+    ): Int
+
+    /** 有效返回 1，无效 0，参数错误为负数。 */
+    @JvmStatic external fun ed25519Verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Int
+
     /** 原生日志回调；消息按 UTF-8 字节传入，避开 JNI NewStringUTF 的 Modified UTF-8 限制。 */
     @JvmStatic
     fun onLog(
@@ -73,6 +103,47 @@ private object JniEngine : NativeEngine {
 
     override fun secretDelete(name: String) {
         checkEngineResult(EngineJni.secretDelete(name), "删除安全存储 $name")
+    }
+
+    override fun randomBytes(size: Int): ByteArray {
+        require(size in 0..65_536) { "随机数长度超出范围：$size" }
+        return ByteArray(size).also { checkEngineResult(EngineJni.random(it), "生成随机数") }
+    }
+
+    override fun sha256(data: ByteArray): ByteArray =
+        ByteArray(SHA256_LENGTH).also { checkEngineResult(EngineJni.sha256(data, it), "SHA-256") }
+
+    override fun ed25519Generate(): Ed25519KeyPair {
+        val seed = ByteArray(ED25519_SEED_LENGTH)
+        val publicKey = ByteArray(ED25519_PUBLIC_KEY_LENGTH)
+        checkEngineResult(EngineJni.ed25519Generate(seed, publicKey), "生成 Ed25519 密钥")
+        return Ed25519KeyPair(seed, publicKey)
+    }
+
+    override fun ed25519PublicKey(seed: ByteArray): ByteArray {
+        requireLength(seed, ED25519_SEED_LENGTH, "Ed25519 种子")
+        return ByteArray(ED25519_PUBLIC_KEY_LENGTH).also {
+            checkEngineResult(EngineJni.ed25519PublicKey(seed, it), "计算 Ed25519 公钥")
+        }
+    }
+
+    override fun ed25519Sign(
+        seed: ByteArray,
+        message: ByteArray,
+    ): ByteArray {
+        requireLength(seed, ED25519_SEED_LENGTH, "Ed25519 种子")
+        return ByteArray(ED25519_SIGNATURE_LENGTH).also {
+            checkEngineResult(EngineJni.ed25519Sign(seed, message, it), "Ed25519 签名")
+        }
+    }
+
+    override fun ed25519Verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean {
+        if (publicKey.size != ED25519_PUBLIC_KEY_LENGTH || signature.size != ED25519_SIGNATURE_LENGTH) return false
+        return checkEngineResult(EngineJni.ed25519Verify(publicKey, message, signature), "Ed25519 验证") == 1
     }
 }
 

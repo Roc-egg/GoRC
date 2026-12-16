@@ -89,6 +89,40 @@ GORC_API void gorc_set_log_callback(gorc_log_callback callback, void *user, int 
 GORC_API int gorc_diag_datachannel_loopback(int timeout_ms, int *elapsed_ms);
 
 /* ---------------------------------------------------------------------------------------------
+ * 密码学原语（ADR-017，docs/03 §3）：Kotlin 只经 CryptoProvider / IdentityKeyStore 调用，不自行实现算法。
+ * B2 提供设备身份所需的部分，SPAKE2+、HKDF、AES-GCM、Argon2id 在 B3 加入。
+ * ------------------------------------------------------------------------------------------- */
+
+#define GORC_SHA256_LENGTH 32
+#define GORC_ED25519_SEED_LENGTH 32
+#define GORC_ED25519_PUBLIC_KEY_LENGTH 32
+#define GORC_ED25519_SIGNATURE_LENGTH 64
+/** gorc_random 单次最多生成的字节数。 */
+#define GORC_RANDOM_MAX_LENGTH 65536
+
+/** 操作系统 CSPRNG（OpenSSL RAND_bytes）。 */
+GORC_API int gorc_random(uint8_t *out, size_t length);
+
+/** SHA-256；out 至少 32 字节。 */
+GORC_API int gorc_sha256(const uint8_t *data, size_t length, uint8_t *out);
+
+/**
+ * 生成 Ed25519 密钥对：seed_out 为 32 字节私钥种子（RFC 8032 的私钥），public_key_out 为 32 字节公钥。
+ * 种子是唯一的机密，调用方负责存入平台安全存储并在用完后清零。
+ */
+GORC_API int gorc_ed25519_generate(uint8_t *seed_out, uint8_t *public_key_out);
+
+/** 由 32 字节种子计算公钥。 */
+GORC_API int gorc_ed25519_public_key(const uint8_t *seed, uint8_t *public_key_out);
+
+/** 用 32 字节种子对消息签名（纯 Ed25519，不预哈希），signature_out 为 64 字节。 */
+GORC_API int gorc_ed25519_sign(const uint8_t *seed, const uint8_t *message, size_t length, uint8_t *signature_out);
+
+/** 验证签名：有效返回 1，无效返回 0，参数错误返回负数错误码。 */
+GORC_API int gorc_ed25519_verify(const uint8_t *public_key, const uint8_t *message, size_t length,
+                                 const uint8_t *signature);
+
+/* ---------------------------------------------------------------------------------------------
  * 平台安全存储（docs/03 §4.1、docs/02 §8）
  * ------------------------------------------------------------------------------------------- */
 

@@ -41,6 +41,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     add_compile_definitions(_GNU_SOURCE)
 endif()
 add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL SYSTEM)
+# 引擎自己的密码学原语（engine/src/crypto）也直接用 OpenSSL；子目录里找到的导入目标在顶层不可见，这里再找一次。
+find_package(OpenSSL REQUIRED)
 
 # ---- 引擎 ----
 if(GORC_BUILD_SHARED)
@@ -54,6 +56,7 @@ target_sources(gorc_engine PRIVATE
     engine/src/transport/loopback.cpp
     engine/src/transport/rtc_logging.cpp
     engine/src/api/secret.cpp
+    engine/src/crypto/primitives.cpp
     engine/src/util/log.cpp
     engine/src/util/signals.cpp)
 
@@ -73,7 +76,7 @@ endif()
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)
 target_compile_definitions(gorc_engine PRIVATE GORC_ENGINE_BUILDING=1
                            GORC_ENGINE_VERSION_STRING="${PROJECT_VERSION}")
-target_link_libraries(gorc_engine PRIVATE LibDataChannel::LibDataChannelStatic)
+target_link_libraries(gorc_engine PRIVATE LibDataChannel::LibDataChannelStatic OpenSSL::Crypto)
 
 if(MSVC)
     target_compile_options(gorc_engine PRIVATE /W4 /WX /utf-8)
@@ -133,6 +136,10 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_loopback_test engine/test/loopback_test.c)
     target_link_libraries(gorc_loopback_test PRIVATE gorc_engine)
     add_test(NAME loopback COMMAND gorc_loopback_test)
+
+    add_executable(gorc_crypto_test engine/test/crypto_test.c)
+    target_link_libraries(gorc_crypto_test PRIVATE gorc_engine)
+    add_test(NAME crypto COMMAND gorc_crypto_test)
 
     add_executable(gorc_secret_test engine/test/secret_test.c)
     target_link_libraries(gorc_secret_test PRIVATE gorc_engine)

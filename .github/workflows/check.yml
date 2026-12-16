@@ -36,8 +36,8 @@ jobs:
           java-version: "21"
       - name: 配置 Gradle
         uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
-      - name: 格式、版本一致性、JVM 测试、服务端测试、Web 与桌面编译
-        run: ./gradlew checkVersionConsistency spotlessCheck jvmTest :server:test :webApp:compileKotlinWasmJs :desktopApp:compileKotlin
+      - name: 格式、版本一致性、JVM 测试、服务端测试、Web 密码学测试（Node.js）、Web 与桌面编译
+        run: ./gradlew checkVersionConsistency spotlessCheck jvmTest :server:test :core:crypto:wasmJsNodeTest :webApp:compileKotlinWasmJs :desktopApp:compileKotlin
       - name: 安装 NDK 与 Ninja
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null

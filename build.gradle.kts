@@ -119,3 +119,14 @@ tasks.register<CheckVersionConsistency>("checkVersionConsistency") {
     nativeCMakeLists.set(layout.projectDirectory.file("native/CMakeLists.txt"))
     rootDirectory.set(layout.projectDirectory)
 }
+
+// Node.js / Yarn 发行包的仓库在 settings.gradle.kts 统一声明，不让 Kotlin 插件在项目里自行添加仓库。
+allprojects {
+    fun Project.disableNodeRepositories() {
+        extensions.findByType<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsEnvSpec>()?.downloadBaseUrl?.set(null as String?)
+        extensions.findByType<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnRootEnvSpec>()?.downloadBaseUrl?.set(null as String?)
+    }
+    plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin> { disableNodeRepositories() }
+    plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin> { disableNodeRepositories() }
+    plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnPlugin> { disableNodeRepositories() }
+}

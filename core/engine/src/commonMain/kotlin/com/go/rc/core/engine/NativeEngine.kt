@@ -46,6 +46,49 @@ interface NativeEngine {
 
     /** 不存在也视为成功。 */
     fun secretDelete(name: String)
+
+    /** 操作系统 CSPRNG，单次最多 65536 字节（ADR-017：只经引擎调用 OpenSSL）。 */
+    fun randomBytes(size: Int): ByteArray
+
+    fun sha256(data: ByteArray): ByteArray
+
+    /** 生成 Ed25519 密钥对；种子是唯一的机密，调用方存入安全存储并用完清零。 */
+    fun ed25519Generate(): Ed25519KeyPair
+
+    /** 由 32 字节种子计算 32 字节公钥。 */
+    fun ed25519PublicKey(seed: ByteArray): ByteArray
+
+    /** 纯 Ed25519 签名（RFC 8032，不预哈希），返回 64 字节。 */
+    fun ed25519Sign(
+        seed: ByteArray,
+        message: ByteArray,
+    ): ByteArray
+
+    fun ed25519Verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean
+}
+
+/** Ed25519 密钥对：[seed] 为 32 字节私钥种子，[publicKey] 为 32 字节公钥。不实现 equals/toString，避免机密进日志。 */
+class Ed25519KeyPair(
+    val seed: ByteArray,
+    val publicKey: ByteArray,
+)
+
+const val ED25519_SEED_LENGTH: Int = 32
+const val ED25519_PUBLIC_KEY_LENGTH: Int = 32
+const val ED25519_SIGNATURE_LENGTH: Int = 64
+const val SHA256_LENGTH: Int = 32
+
+/** 引擎调用前的长度校验：参数错误在 Kotlin 侧就以 [IllegalArgumentException] 报出，不进入原生代码。 */
+internal fun requireLength(
+    bytes: ByteArray,
+    length: Int,
+    what: String,
+) {
+    require(bytes.size == length) { "$what 应为 $length 字节，实际 ${bytes.size}" }
 }
 
 /** engine.h 的错误码中调用方需要区分处理的几个。 */

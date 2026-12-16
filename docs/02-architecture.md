@@ -191,7 +191,7 @@ native/engine/
 | 视频接收 | `gorc_video_receiver_start(peer, render_target)`（ANativeWindow* / CALayer* / OHNativeWindow* / HWND / NSView*）、`gorc_video_receiver_resize`、`gorc_video_receiver_set_scale_mode` | 主控端 |
 | 统计与估计 | `gorc_peer_get_stats(out)`；回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)`、`on_path_changed(path)` | 全部 |
 | 输入注入 | `gorc_input_pointer(x, y, buttons)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_wheel(dx, dy)`；`gorc_keyboard_grab(enable)` | 桌面 |
-| 密码学 | `gorc_random`、`gorc_sha256`、`gorc_hmac_sha256`、`gorc_hkdf_sha256`、`gorc_aes_gcm_seal/open`、`gorc_argon2id`、`gorc_ed25519_*`、`gorc_p256_*` | 原生端 `CryptoProvider` |
+| 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256`、`gorc_hkdf_sha256`、`gorc_aes_gcm_seal/open`、`gorc_argon2id`、`gorc_p256_*`（B3） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 
 ### 4.3 线程模型
 
