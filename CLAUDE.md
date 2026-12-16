@@ -52,7 +52,9 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - `core/rtc`：`RtcEngine` 等 WebRTC 抽象
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）
 - `core/session`：`SessionState`、`SessionReducer`
-- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储装配）、`data/*`（设置、最近连接）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
+- `core/signal`：`SignalClient`（认证、心跳、重连、lookup、relay）、`SignalState`、`SignalUrl`（ws/wss 地址规则）、`SignalTransport` / `ktorSignalTransport()`
+- `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
+- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令装配）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
 - `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel、回环自检）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储）、`src/jni`、`test/`（ctest）
 - `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包
