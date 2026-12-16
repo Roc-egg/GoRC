@@ -86,16 +86,18 @@ if (ohosBuild) {
     // 把鸿蒙动态库、导出头文件和 Compose 资源复制到 DevEco 工程 harmonyApp，之后由 hvigor 打包 HAP。
     listOf("Debug", "Release").forEach { buildType ->
         // 鸿蒙上 Compose 资源从 rawfile/composeResources/<资源包名> 读取，包名与生成的 Res 类一致。
+        // 必须取 Compose 处理后的资源（strings.xml 已转换为 values/strings.commonMain.cvr）：直接拷贝源码目录，
+        // 运行时第一次读取文案就会因找不到 .cvr 崩溃（B1 真机闪退的原因）。
         // 用 Sync 而不是 Copy：目标目录只属于本任务，源码里删掉的资源目录也要随之删除，避免旧文案被打进 HAP。
         val syncResources =
             tasks.register<Sync>("sync${buildType}ComposeResourcesToHarmonyApp") {
                 group = "harmony"
-                from("src/commonMain/composeResources")
-                into(
-                    rootProject.layout.projectDirectory.dir(
-                        "harmonyApp/entry/src/main/resources/rawfile/composeResources/gorc.shared.generated.resources",
-                    ),
-                )
+                from(tasks.named("assembleOhosArm64MainResources")) {
+                    include("composeResources/**")
+                    eachFile { path = path.removePrefix("composeResources/") }
+                }
+                includeEmptyDirs = false
+                into(rootProject.layout.projectDirectory.dir("harmonyApp/entry/src/main/resources/rawfile/composeResources"))
             }
         tasks.register<Copy>("publish${buildType}BinariesToHarmonyApp") {
             group = "harmony"
