@@ -18,7 +18,7 @@
 
 | 里程碑 | 内容 | 对应批次 |
 |---|---|---|
-| **M0 工程基线** | 文档、六端空壳、CI | B0 ✅、B1 |
+| **M0 工程基线** | 文档、六端空壳、CI | B0 ✅、B1 ✅ |
 | **M1 桌面互控 Alpha** | Windows ↔ macOS 互控：局域网 / P2P / 中继、端到端加密、三档画质、键鼠、多显示器、文本剪贴板 | B2–B7 |
 | **M2 全平台主控 Beta** | Android、iOS、HarmonyOS、Web 主控端 | B8 |
 | **M3 V1.0** | Android 被控、iOS 被控（仅查看）、安全审计、六端发布（鸿蒙被控在 V1.0 之后，ADR-021） | B9 |
@@ -33,7 +33,7 @@
 - 已验证：JVM 单测全部通过；Android Debug APK、Wasm、iOS 模拟器、桌面编译通过；鸿蒙 `libkn.so` 链接成功并打出未签名 HAP；iOS 真机 Release 以不签名方式编译并打包为 IPA（2026-12-16，修复了 `Info.plist` 被重复复制导致的 Xcode 编译失败）。
 - 闸门：项目负责人确认全部 ADR ✅（2026-12-15）。
 
-### B1 工程基础设施（实现完成；闸门只差鸿蒙真机回环，见 docs/reports/B1-工程基础设施.md）
+### B1 工程基础设施 ✅（2026-12-16，验收记录 docs/reports/B1-工程基础设施.md）
 
 - CI：GitHub Actions 覆盖 spotless、JVM 测试、服务端测试、Android、Wasm、iOS 模拟器测试（macOS runner）；鸿蒙保留本机脚本 `tools/harmony/`。
 - iOS 打包：`tools/ios/package-unsigned-ipa.sh` 以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 并打出未签名 IPA，CI 的 macOS 任务上传该构件（ADR-022）。

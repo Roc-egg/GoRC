@@ -342,7 +342,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 | 编号 | 风险 | 验证方法 | 计划批次 | 失败时的备选 |
 |---|---|---|---|---|
-| S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 五个原生平台各跑通一次数据通道回环（Web 无原生引擎） | B1：macOS、Windows（CI）、iOS 模拟器、Android 模拟器已通过；鸿蒙真机加载已确认，回环待设置页“连接自检”（docs/reports/B1-工程基础设施.md） | 鸿蒙改用 mbedTLS 后端 |
+| S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 五个原生平台各跑通一次数据通道回环（Web 无原生引擎） | B1 ✅：macOS、Windows（CI）、iOS 模拟器、Android 模拟器自动化测试通过，鸿蒙真机“连接自检”通过（docs/reports/B1-工程基础设施.md） | 鸿蒙改用 mbedTLS 后端 |
 | S2 | H.265 RTP 与浏览器互通（Chrome、Safari） | 原生被控 → 浏览器主控出画面 | B5 | Web 端固定 H.264 |
 | S3 | 原生视频视图嵌入 Compose 且能叠加工具栏（桌面空域、鸿蒙 XComponent） | 各平台做最小 Demo，测叠放与输入事件 | B5/B8 | 独立置顶工具栏窗口；画面外工具条 |
 | S4 | 鸿蒙屏幕采集与输入注入的 API、受限权限申请与上架审核 | 真机验证点击/滑动/按键注入，提交权限申请 | B10+（鸿蒙被控，ADR-021） | 权限审批未完成前先发布仅查看版本 |
