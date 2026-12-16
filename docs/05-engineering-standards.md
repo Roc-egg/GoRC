@@ -79,6 +79,26 @@
 
 客户端日志只存本地（docs/02 §8），用户主动“导出诊断日志”时才离开设备，导出前再次脱敏。服务端日志保留不超过 7 天。
 
+### 6.1 日志接口（`core:log`）
+
+- 客户端代码统一用 `Log.d/i/w/e(tag, throwable?) { 消息 }` 或类内的 `Logger(tag)`，不直接用 `println`、`android.util.Log`、`NSLog`。消息写在 lambda 里：级别未开启或没有输出目标时不求值。
+- 输出目标由应用装配在启动时 `Log.install(...)` 安装：`ConsoleLogSink`（logcat / 标准错误 / NSLog / hilog / 浏览器控制台）与 core:storage 的滚动日志文件。库模块不得自行安装输出目标。
+- `Log.minLevel` 默认 `INFO`；发布版不得默认开启 `DEBUG`。
+- 文件与控制台的单行格式由 `LogRecord.formatLine()` 统一：`<UTC 时间> <级别字母> <tag>: <消息>[ | <异常类型>: <异常消息>]`。异常只记录类型与消息，不记录堆栈。
+- 鸿蒙经 `OH_LOG_Print` 写 hilog（domain `0x4752`），消息按 `%{public}s` 输出，因此进入日志前必须已脱敏。
+
+### 6.2 脱敏工具（`Redact`）
+
+| 内容 | 用法 | 结果 |
+|---|---|---|
+| IP 地址 | `Redact.ip(addr)` | IPv4 保留前两段 `192.168.x.x`；IPv6 保留前两组 `2001:db8:x:x`（去掉区域标识）；无法解析时 `[ip]` |
+| ICE 候选 | `Redact.iceCandidate(line)` | 连接地址与 `raddr` 按 IP 规则脱敏，mDNS 主机名记为 `[mdns]`，保留协议、端口、`typ`；无法解析时整行记为 `[candidate]` |
+| SDP | `Redact.sdpSummary(sdp)` | 只输出 `media=… codecs=… candidates=host:n,…`；对端可控的字段只保留安全字符 |
+| 会话 ID | `Redact.sessionId(id)` | 前 8 位 |
+| 口令、密钥、DTLS 指纹、明文 | `Redact.secret(x)`、`Redact.fingerprint(x)` | 固定为 `[redacted]` |
+
+原则：解析不了的输入不原样输出，返回占位符。新增可能含敏感信息的日志内容时，先在 `Redact` 中加规则与测试。
+
 ## 7. 安全编码
 
 - 密码学原语只能经 `CryptoProvider` 调用（ADR-017）；不得引入其他密码库，不得自行实现算法。
@@ -105,11 +125,12 @@
 
 ## 9. 版本、签名与发布
 
-- 版本号：语义化版本 `MAJOR.MINOR.PATCH`，六端统一；唯一来源是 `gradle/libs.versions.toml` 的 `app-versionName` / `app-versionCode`，`iosApp/Configuration/Config.xcconfig` 与 `harmonyApp/AppScope/app.json5` 同步修改（B1 增加一致性校验任务）。
+- 版本号：语义化版本 `MAJOR.MINOR.PATCH`，六端统一；唯一来源是 `gradle/libs.versions.toml` 的 `app-versionName` / `app-versionCode`，`iosApp/Configuration/Config.xcconfig`、`harmonyApp/AppScope/app.json5` 与 `native/CMakeLists.txt`（引擎版本）同步修改，由 `./gradlew checkVersionConsistency` 校验（CI 执行）。
 - 协议版本独立于应用版本（docs/03 §2）。
 - **签名材料一律不提交**：Android keystore 与 `keystore.properties`、iOS 证书与 `Local.xcconfig`、鸿蒙 `.p12/.p7b/.cer` 与 DevEco 写入 `harmonyApp/build-profile.json5` 的 `signingConfigs`、Windows 代码签名证书、Apple 公证凭据。`.gitignore` 已排除常见文件；提交前用 `git diff harmonyApp/build-profile.json5` 确认签名配置未混入。
 - 发布产物：Android APK/AAB、鸿蒙 HAP（DevEco 本机构建）、iOS 未签名 IPA（不上架 App Store，用户自行重签安装，ADR-016/022）、Windows MSI（代码签名）、macOS DMG（签名 + 公证）、Web 静态文件、服务端 Docker 镜像。每个发布附带 `SHA256SUMS`、许可证与第三方声明。
-- 发布前检查清单：版本号一致、`THIRD_PARTY_NOTICES.md` 更新、协议兼容性确认、docs/06 对应里程碑验收记录完成。
+- 打包脚本：iOS 未签名 IPA `tools/ios/package-unsigned-ipa.sh`（产物在 `build/ios/`，脚本确认未签名后才打包）；鸿蒙未签名 HAP `tools/harmony/package-unsigned-hap.sh [debug|release]`（产物在 `build/harmony/`，本机 `signingConfigs` 不为空时拒绝构建）。两者都附 `.sha256`。
+- 发布前检查清单：版本号一致（`checkVersionConsistency`）、`THIRD_PARTY_NOTICES.md` 更新、协议兼容性确认、docs/06 对应里程碑验收记录完成。
 
 ## 10. Git 与代码评审
 
