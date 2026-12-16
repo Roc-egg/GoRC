@@ -3,8 +3,10 @@ package com.go.rc.core.session.link
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
 import com.go.rc.core.model.ConnectionPath
+import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.SealedBody
+import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
 import com.go.rc.core.rtc.PeerRole
@@ -24,6 +26,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,7 +65,9 @@ enum class CaptureStatus {
  * 2. 连接建立后把 DTLS 实际出示的证书指纹与已认证 SDP 中的 `a=fingerprint` 比对，不一致按
  *    [CloseReason.SECURITY_VIOLATION] 中止（不自动重试）；
  * 3. 被控端创建连接后立即开始采集推流（视频轨打开时引擎自动补关键帧），主控端核对指纹后开始解码，
- *    画面组件出现时再把平台图层交给引擎。
+ *    画面组件出现时再把平台图层交给引擎；
+ * 4. 会话授予 control 权限时，主控端经 [input] 发送键鼠，被控端注入本机（ADR-023 P3）。授权只在被控端检查：
+ *    没有授予时被控端根本不接收输入通道上的数据（docs/03 §8）。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -75,6 +80,8 @@ class PeerLink(
     bindAddress: String?,
     scope: CoroutineScope,
     private val videoSource: VideoSource = VideoSource.SCREEN,
+    /** 被控端注入输入的实现；默认用引擎的系统注入，测试换成记录事件的假实现（不弹系统授权、不动真实键鼠）。 */
+    private val inputInjector: InputInjector? = engine.inputInjector,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -85,6 +92,14 @@ class PeerLink(
 
     /** 被控端的采集状态；主控端始终为 [CaptureStatus.NOT_STARTED]。 */
     val capture: StateFlow<CaptureStatus> = mutableCapture.asStateFlow()
+
+    private val mutableInput = MutableStateFlow(InputStatus.NOT_GRANTED)
+
+    /** 被控端的输入注入状态；主控端始终为 [InputStatus.NOT_GRANTED]。 */
+    val inputStatus: StateFlow<InputStatus> = mutableInput.asStateFlow()
+
+    private val controlGranted = SessionPermission.CONTROL_INPUT in secure.granted
+    private var receiver: InputReceiver? = null
 
     val peer: RtcPeer =
         engine.createPeer(
@@ -111,6 +126,9 @@ class PeerLink(
             },
         )
 
+    /** 主控端发送键鼠；会话只有查看权限或本机是被控端时为 null。 */
+    val input: InputSender? = if (secure.role == SessionRole.CONTROLLER && controlGranted) InputSender(peer) else null
+
     /** 已认证的对方 SDP（被控端收到的 offer / 主控端收到的 answer），用于核对 DTLS 指纹。 */
     private var remoteSdp: String? = null
     private var path: ConnectionPath? = null
@@ -128,8 +146,14 @@ class PeerLink(
                     events.send(Event.SessionEnded)
                 }
                 when (secure.role) {
-                    SessionRole.CONTROLLER -> secure.send(SealedBody.Offer(peer.createOffer()))
-                    SessionRole.CONTROLLED -> startCapture()
+                    SessionRole.CONTROLLER -> {
+                        secure.send(SealedBody.Offer(peer.createOffer()))
+                    }
+
+                    SessionRole.CONTROLLED -> {
+                        startCapture()
+                        startInput()
+                    }
                 }
                 for (event in events) {
                     if (!handle(event)) break
@@ -143,6 +167,7 @@ class PeerLink(
             secure.abort(CloseReason.NETWORK_FAILED, "connection-failed")
         } finally {
             withContext(NonCancellable) {
+                receiver?.detach()
                 peer.close()
                 mutableState.value = LinkState.Closed
             }
@@ -270,6 +295,33 @@ class PeerLink(
         log.i { "屏幕采集：${mutableCapture.value}" }
     }
 
+    /**
+     * 被控端：会话授予 control 权限时开始接收输入。没有“辅助功能”权限时弹出系统授权并继续接收
+     * （未授权期间系统丢弃注入的事件），之后定时复查，授权后无须重启即生效。
+     */
+    private fun CoroutineScope.startInput() {
+        if (!controlGranted) return
+        val injector = inputInjector
+        if (injector == null) {
+            mutableInput.value = InputStatus.UNSUPPORTED
+            log.i { "本平台还不能被控制，只共享画面" }
+            return
+        }
+        receiver = InputReceiver(injector, peer).also { it.attach() }
+        if (injector.hasPermission(request = false)) {
+            mutableInput.value = InputStatus.READY
+        } else {
+            injector.hasPermission(request = true)
+            mutableInput.value = InputStatus.PERMISSION_REQUIRED
+            launch {
+                while (!injector.hasPermission(request = false)) delay(PERMISSION_POLL_MILLIS)
+                mutableInput.value = InputStatus.READY
+                log.i { "输入注入权限已授予" }
+            }
+        }
+        log.i { "输入注入：${mutableInput.value}" }
+    }
+
     private sealed interface Event {
         class LocalCandidate(
             val candidate: String,
@@ -310,3 +362,6 @@ internal fun normalizeFingerprint(value: String): String =
         .lowercase()
 
 private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"
+
+/** 等待用户在系统设置里授权时的复查间隔。 */
+private const val PERMISSION_POLL_MILLIS = 2_000L

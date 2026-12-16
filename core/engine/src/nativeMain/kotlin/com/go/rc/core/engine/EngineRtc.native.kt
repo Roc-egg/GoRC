@@ -6,6 +6,12 @@ import com.go.rc.core.engine.cinterop.gorc_channel_send
 import com.go.rc.core.engine.cinterop.gorc_channel_spec
 import com.go.rc.core.engine.cinterop.gorc_free
 import com.go.rc.core.engine.cinterop.gorc_ice_server
+import com.go.rc.core.engine.cinterop.gorc_input_key
+import com.go.rc.core.engine.cinterop.gorc_input_permission
+import com.go.rc.core.engine.cinterop.gorc_input_pointer
+import com.go.rc.core.engine.cinterop.gorc_input_reset
+import com.go.rc.core.engine.cinterop.gorc_input_text
+import com.go.rc.core.engine.cinterop.gorc_input_wheel
 import com.go.rc.core.engine.cinterop.gorc_peer_add_remote_candidate
 import com.go.rc.core.engine.cinterop.gorc_peer_callbacks
 import com.go.rc.core.engine.cinterop.gorc_peer_config
@@ -98,6 +104,10 @@ private object CinteropEngineRtc : EngineRtc {
         val result = gorc_screen_capture_permission(if (request) 1 else 0)
         if (result == GORC_ERR_NOT_SUPPORTED) return null
         return checkRtcResult(result, "查询屏幕采集权限") == 1
+    }
+
+    override val input: EngineInput? by lazy {
+        if (gorc_input_permission(0) == GORC_ERR_NOT_SUPPORTED) null else CinteropEngineInput
     }
 
     private fun MemScope.callbackTable(): gorc_peer_callbacks {
@@ -296,3 +306,29 @@ private val onChannelMessage =
             it.onChannelMessage(channelId, bytes, binary != 0)
         }
     }
+
+@OptIn(ExperimentalForeignApi::class)
+private object CinteropEngineInput : EngineInput {
+    override fun permission(request: Boolean): Boolean = gorc_input_permission(if (request) 1 else 0) == 1
+
+    override fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Int = gorc_input_pointer(x, y, buttons)
+
+    override fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Int = gorc_input_wheel(deltaX, deltaY)
+
+    override fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Int = gorc_input_key(usage, if (pressed) 1 else 0, modifiers)
+
+    override fun text(text: String): Int = gorc_input_text(text)
+
+    override fun reset(): Int = gorc_input_reset()
+}

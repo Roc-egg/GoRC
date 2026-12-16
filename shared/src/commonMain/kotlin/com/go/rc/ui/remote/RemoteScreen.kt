@@ -106,7 +106,7 @@ fun RemoteScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (link != null && connected != null) {
-                RemoteVideoSurface(peer = link.peer, modifier = Modifier.fillMaxSize())
+                RemoteVideoSurface(peer = link.peer, input = link.input, modifier = Modifier.fillMaxSize())
             } else {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),

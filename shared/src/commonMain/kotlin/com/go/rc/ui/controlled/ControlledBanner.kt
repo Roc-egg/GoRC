@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.go.rc.core.session.link.CaptureStatus
+import com.go.rc.core.session.link.InputStatus
 import com.go.rc.core.session.link.PeerLink
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
@@ -27,13 +28,16 @@ import gorc.shared.generated.resources.controlled_capture_failed
 import gorc.shared.generated.resources.controlled_capture_permission
 import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
+import gorc.shared.generated.resources.controlled_input_permission
+import gorc.shared.generated.resources.controlled_input_unsupported
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
 
 /**
  * 被控提示条（docs/01 §8.4 会话浮条的简化版）：会话期间常驻应用顶部，显示对方名称与“断开”，不能关闭。
- * 屏幕采集没有开始（缺少“屏幕录制”权限、平台未实现、失败）时在下面一行说明，免得被控端以为对方能看到画面。
+ * 屏幕采集没有开始（缺少“屏幕录制”权限、平台未实现、失败）时在下面一行说明，免得被控端以为对方能看到画面；
+ * 授予了操控权限但本机还不能注入（缺少“辅助功能”权限、平台未实现）时同样说明。
  * 系统级置顶浮条随各平台被控实现（B7）补上。
  */
 @Composable
@@ -49,6 +53,13 @@ internal fun ControlledBanner(
             CaptureStatus.UNSUPPORTED -> Res.string.controlled_capture_unsupported
             CaptureStatus.FAILED -> Res.string.controlled_capture_failed
             CaptureStatus.NOT_STARTED, CaptureStatus.STREAMING -> null
+        }
+    val input by (link?.inputStatus ?: NoInput).collectAsState()
+    val inputProblem =
+        when (input) {
+            InputStatus.PERMISSION_REQUIRED -> Res.string.controlled_input_permission
+            InputStatus.UNSUPPORTED -> Res.string.controlled_input_unsupported
+            InputStatus.NOT_GRANTED, InputStatus.READY -> null
         }
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -68,7 +79,7 @@ internal fun ControlledBanner(
                 )
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
             }
-            captureProblem?.let { problem ->
+            listOfNotNull(captureProblem, inputProblem).forEach { problem ->
                 Text(
                     stringResource(problem),
                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -81,3 +92,5 @@ internal fun ControlledBanner(
 }
 
 private val NoCapture: StateFlow<CaptureStatus> = MutableStateFlow(CaptureStatus.NOT_STARTED)
+
+private val NoInput: StateFlow<InputStatus> = MutableStateFlow(InputStatus.NOT_GRANTED)

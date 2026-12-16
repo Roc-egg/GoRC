@@ -107,6 +107,8 @@
     <string name="controlled_capture_permission">对方暂时看不到画面：请在“系统设置 → 隐私与安全性 → 屏幕录制”中允许 GoRC，然后重启应用</string>
     <string name="controlled_capture_unsupported">本机暂不支持共享屏幕，对方看不到画面</string>
     <string name="controlled_capture_failed">屏幕采集失败，对方暂时看不到画面</string>
+    <string name="controlled_input_permission">对方暂时无法操控：请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 GoRC，允许后立即生效</string>
+    <string name="controlled_input_unsupported">本机暂不支持被控制，对方只能查看画面</string>
     <string name="permission_view">查看屏幕</string>
     <string name="permission_control">控制键鼠</string>
     <string name="permission_clipboard">剪贴板</string>

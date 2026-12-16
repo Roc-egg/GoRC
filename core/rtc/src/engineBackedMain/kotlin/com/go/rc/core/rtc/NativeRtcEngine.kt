@@ -3,6 +3,7 @@ package com.go.rc.core.rtc
 import com.go.rc.core.engine.EngineChannelSpec
 import com.go.rc.core.engine.EngineException
 import com.go.rc.core.engine.EngineIceServer
+import com.go.rc.core.engine.EngineInput
 import com.go.rc.core.engine.EnginePeer
 import com.go.rc.core.engine.EnginePeerCallbacks
 import com.go.rc.core.engine.EnginePeerConfig
@@ -48,6 +49,38 @@ internal class NativeRtcEngine(
     }
 
     override fun screenCapturePermission(request: Boolean): Boolean? = engine.screenCapturePermission(request)
+
+    override val inputInjector: InputInjector? by lazy { engine.input?.let(::NativeInputInjector) }
+}
+
+/** 引擎结果码 0 为成功；失败不逐个记日志（每秒可能上百个事件），由会话层按需统计。 */
+private class NativeInputInjector(
+    private val input: EngineInput,
+) : InputInjector {
+    override fun hasPermission(request: Boolean): Boolean = input.permission(request)
+
+    override fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Boolean = input.pointer(x, y, buttons) == 0
+
+    override fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Boolean = input.wheel(deltaX, deltaY) == 0
+
+    override fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Boolean = input.key(usage, pressed, modifiers) == 0
+
+    override fun text(text: String): Boolean = input.text(text) == 0
+
+    override fun releaseAll() {
+        input.reset()
+    }
 }
 
 @OptIn(ExperimentalAtomicApi::class)

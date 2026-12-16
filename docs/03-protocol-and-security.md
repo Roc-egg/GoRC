@@ -321,6 +321,9 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 - `modifiers` 位图：bit0–7 与 USB HID 启动键盘修饰键字节相同（左 Ctrl/Shift/Alt/Meta，右 Ctrl/Shift/Alt/Meta），bit8 CapsLock、bit9 NumLock。
 - 按键使用物理键位（HID usage），被控端按自己的键盘布局解释；输入法上屏文本用 `Text` 发送。
 - 接收规则：未知 type 整帧忽略；负载比已知布局长时忽略多出的字节；不可靠通道上 sequence 落后于已处理值（按 16 位回绕比较）的指针帧丢弃。
+- 滚轮方向：`deltaY > 0` 向上（远离用户）滚，`deltaX > 0` 向右滚（与 Windows `WHEEL_DELTA` 的约定相同）。
+- 按钮状态以 `gorc-input` 上的 `PointerButton` 为准：不可靠通道上迟到的 `PointerMove` 可能带着已过时的 `buttons`，被控端注入移动时使用自己按 `PointerButton` 记录的按钮状态，不按该字段重新按下或抬起按钮。
+- `Key.modifiers` 是这次按键之后的修饰键状态；主控端失去焦点或会话结束时补发所有按着的键的抬起，被控端在会话结束时再调用一次全部抬起（`gorc_input_reset`），两端都不留“卡住”的键。
 
 ### 9.4 `gorc-aux` 分块格式
 

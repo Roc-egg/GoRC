@@ -300,6 +300,28 @@ jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
     return gorc_screen_capture_permission(request ? 1 : 0);
 }
 
+// 输入注入（被控端，ADR-023 P3）：每个事件一次调用，参数都是基本类型，不分配 Java 对象。
+jint inputPermission(JNIEnv *, jclass, jboolean request) { return gorc_input_permission(request ? 1 : 0); }
+
+jint inputPointer(JNIEnv *, jclass, jint x, jint y, jint buttons) { return gorc_input_pointer(x, y, buttons); }
+
+jint inputWheel(JNIEnv *, jclass, jint deltaX, jint deltaY) { return gorc_input_wheel(deltaX, deltaY); }
+
+jint inputKey(JNIEnv *, jclass, jint usage, jboolean pressed, jint modifiers) {
+    return gorc_input_key(usage, pressed ? 1 : 0, modifiers);
+}
+
+// 文本以 UTF-8 字节传入：JNI 的 GetStringUTFChars 是“修改版 UTF-8”，表情等增补字符会编错。
+jint inputText(JNIEnv *env, jclass, jbyteArray utf8) {
+    if (utf8 == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    const jsize length = env->GetArrayLength(utf8);
+    std::string text(static_cast<size_t>(length), '\0');
+    env->GetByteArrayRegion(utf8, 0, length, reinterpret_cast<jbyte *>(text.data()));
+    return gorc_input_text(text.c_str());
+}
+
+jint inputReset(JNIEnv *, jclass) { return gorc_input_reset(); }
+
 #define GORC_NATIVE(name, signature) \
     { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
 
@@ -322,6 +344,12 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoReceiverStop, "(J)I"),
     GORC_NATIVE(videoStats, "(J[J)I"),
     GORC_NATIVE(screenCapturePermission, "(Z)I"),
+    GORC_NATIVE(inputPermission, "(Z)I"),
+    GORC_NATIVE(inputPointer, "(III)I"),
+    GORC_NATIVE(inputWheel, "(II)I"),
+    GORC_NATIVE(inputKey, "(IZI)I"),
+    GORC_NATIVE(inputText, "([B)I"),
+    GORC_NATIVE(inputReset, "()I"),
 };
 
 #undef GORC_NATIVE

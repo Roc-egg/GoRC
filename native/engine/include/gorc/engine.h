@@ -421,6 +421,39 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
  */
 GORC_API int gorc_screen_capture_permission(int request);
 
+/* ==================================================================================================
+ * 输入注入（被控端，ADR-023 P3；docs/02 §4.2、docs/03 §9.3）
+ *
+ * 把主控端经 gorc-input / gorc-pointer 发来的事件注入本机，效果与本机键鼠相同。会话授权（control 权限）
+ * 由调用方检查，引擎只负责注入。坐标是主显示器（即 gorc_video_sender_start 采集的显示器）上的归一化值
+ * 0–65535；按钮与修饰键位图与 RealtimeCodec 相同。可以从任意线程调用，引擎内部串行化。
+ * macOS 用 CGEvent，需要“辅助功能”授权（未授权时系统静默丢弃事件）；其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
+ * ================================================================================================== */
+
+/** 输入注入权限：1 已授权、0 未授权；request 非 0 且未授权时弹出系统授权提示（macOS“辅助功能”）。 */
+GORC_API int gorc_input_permission(int request);
+
+/**
+ * 指针移到 (x, y)，并把按钮状态设为 buttons（bit0 左、bit1 右、bit2 中、bit3 后退、bit4 前进）：
+ * 与上一次相比新按下的按钮发按下事件、松开的发抬起事件，按住按钮时的移动按拖动注入。
+ */
+GORC_API int gorc_input_pointer(int x, int y, int buttons);
+
+/** 滚轮，单位 1/120 格：delta_y > 0 向上（远离用户）滚，delta_x > 0 向右滚。 */
+GORC_API int gorc_input_wheel(int delta_x, int delta_y);
+
+/**
+ * 按键：usage 为 USB HID 键盘页（0x07）用法码，按物理键位注入、由本机键盘布局解释；pressed 非 0 为按下，
+ * 已按下的键再次按下视为自动重复。modifiers 为这次按键之后的修饰键位图。不认识的 usage 返回 GORC_ERR_NOT_FOUND。
+ */
+GORC_API int gorc_input_key(int usage, int pressed, int modifiers);
+
+/** 直接输入一段 UTF-8 文本（主控端输入法上屏的文字，≤ 1024 字节），不经本机键盘布局。 */
+GORC_API int gorc_input_text(const char *utf8);
+
+/** 抬起仍按着的全部按钮与按键：会话结束时调用，避免对方断开后本机按键“卡住”。 */
+GORC_API int gorc_input_reset(void);
+
 #ifdef __cplusplus
 }
 #endif

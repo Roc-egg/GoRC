@@ -54,6 +54,7 @@ endif()
 target_sources(gorc_engine PRIVATE
     engine/src/api/engine.cpp
     engine/src/api/peer.cpp
+    engine/src/api/input.cpp
     engine/src/transport/loopback.cpp
     engine/src/transport/peer.cpp
     engine/src/transport/rtc_logging.cpp
@@ -96,6 +97,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework QuartzCore" "-framework AVFoundation")
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/video_unsupported.cpp)
+endif()
+# 输入注入（engine.h：gorc_input_*，ADR-023 P3）。macOS 用 CGEvent（需要“辅助功能”授权）；
+# Windows 的 SendInput 随 P4 补上，其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/input_macos.mm)
+    set_source_files_properties(engine/src/platform/apple/input_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gorc_engine PRIVATE "-framework ApplicationServices" "-framework AppKit")
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/input_unsupported.cpp)
 endif()
 
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)

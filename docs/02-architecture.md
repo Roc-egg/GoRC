@@ -99,7 +99,7 @@ GoRC/
 | iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
 | HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
 | Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication（WGC 兜底） | Media Foundation 硬件 MFT（NVENC/QSV/AMF） | D3D11 视频解码 → DXGI 交换链 | SendInput | DPAPI | dns_sd / jmDNS |
-| macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权） | Keychain | dns_sd |
+| macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权）✅ | Keychain | dns_sd |
 | Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
 
 ### 3.1 Android
@@ -196,7 +196,7 @@ native/engine/
 | 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2）；`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display` | 被控端 |
 | 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2）；其他平台的 ANativeWindow* / OHNativeWindow* / HWND、`gorc_video_receiver_set_scale_mode` | 主控端 |
 | 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_stats(out)`、回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)` | 全部 |
-| 输入注入 | `gorc_input_pointer(x, y, buttons)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_wheel(dx, dy)`；`gorc_keyboard_grab(enable)` | 桌面 |
+| 输入注入 | `gorc_input_permission(request)`、`gorc_input_pointer(x, y, buttons)`（按钮位图与上次比较，变化的发按下/抬起，按住时移动即拖动）、`gorc_input_wheel(dx, dy)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_reset()` ✅（macOS CGEvent，ADR-023 P3；其他平台返回 `GORC_ERR_NOT_SUPPORTED`）；`gorc_keyboard_grab(enable)` | 被控端（桌面） |
 | 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256` ✅、`gorc_hkdf_sha256` ✅、`gorc_aes_gcm_seal/open` ✅（认证失败返回 `GORC_ERR_AUTH_FAILED`）、`gorc_argon2id` ✅、`gorc_p256_scalar_reduce/scalar_random/mul_base/mul/add/sub/point_check` ✅（B3，RFC 4231/5869/9383、GCM 规范与 Argon2id 已知答案测试；SPAKE2+ 流程在 core:crypto 里用这些原语编排） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 
 ### 4.3 线程模型

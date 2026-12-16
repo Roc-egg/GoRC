@@ -92,6 +92,31 @@ internal object EngineRtcJni {
 
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
+
+    /** 1 已授权、0 未授权，< 0 为错误码（不支持的平台为 GORC_ERR_NOT_SUPPORTED）。 */
+    @JvmStatic external fun inputPermission(request: Boolean): Int
+
+    @JvmStatic external fun inputPointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Int
+
+    @JvmStatic external fun inputWheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Int
+
+    @JvmStatic external fun inputKey(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Int
+
+    /** UTF-8 字节：JNI 的字符串接口是“修改版 UTF-8”，增补字符会编错。 */
+    @JvmStatic external fun inputText(utf8: ByteArray): Int
+
+    @JvmStatic external fun inputReset(): Int
 }
 
 /**
@@ -159,6 +184,35 @@ private object JniEngineRtc : EngineRtc {
         if (result == GORC_ERR_NOT_SUPPORTED) return null
         return checkRtcResult(result, "查询屏幕采集权限") == 1
     }
+
+    override val input: EngineInput? by lazy {
+        if (EngineRtcJni.inputPermission(false) == GORC_ERR_NOT_SUPPORTED) null else JniEngineInput
+    }
+}
+
+private object JniEngineInput : EngineInput {
+    override fun permission(request: Boolean): Boolean = EngineRtcJni.inputPermission(request) == 1
+
+    override fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Int = EngineRtcJni.inputPointer(x, y, buttons)
+
+    override fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Int = EngineRtcJni.inputWheel(deltaX, deltaY)
+
+    override fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Int = EngineRtcJni.inputKey(usage, pressed, modifiers)
+
+    override fun text(text: String): Int = EngineRtcJni.inputText(text.encodeToByteArray())
+
+    override fun reset(): Int = EngineRtcJni.inputReset()
 }
 
 private class JniEnginePeer(

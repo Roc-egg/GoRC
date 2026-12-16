@@ -21,6 +21,45 @@ interface EngineRtc {
      * 授权后通常要重启应用才生效）。不支持被控的平台返回 null。
      */
     fun screenCapturePermission(request: Boolean): Boolean?
+
+    /** 被控端的输入注入（engine.h 的 `gorc_input_*`）；本平台引擎没有实现时为 null（ADR-023 先做 macOS）。 */
+    val input: EngineInput?
+}
+
+/**
+ * 输入注入（engine.h 的 `gorc_input_*`，ADR-023 P3）。坐标是主显示器上的归一化值 0–65535，按钮与修饰键位图
+ * 与 RealtimeCodec 相同（docs/03 §9.3）。逐事件调用，返回引擎结果码（0 成功、负数错误）而不抛异常：
+ * 调用发生在数据通道回调线程上，单个事件失败不应打断会话。会话授权由调用方检查。
+ */
+interface EngineInput {
+    /** 已授权返回 true；[request] 为 true 且未授权时弹出系统授权提示（macOS“辅助功能”）。 */
+    fun permission(request: Boolean): Boolean
+
+    /** 指针移到 (x, y) 并把按钮状态设为 [buttons]；按住按钮时的移动由引擎注入为拖动。 */
+    fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Int
+
+    /** 单位 1/120 格；[deltaY] > 0 向上滚，[deltaX] > 0 向右滚。 */
+    fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Int
+
+    /** [usage] 为 USB HID 键盘页用法码；[modifiers] 为这次按键之后的修饰键位图。 */
+    fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Int
+
+    /** 直接输入文本（≤ 1024 个 UTF-8 字节），不经本机键盘布局。 */
+    fun text(text: String): Int
+
+    /** 抬起仍按着的全部按钮与按键（会话结束时调用）。 */
+    fun reset(): Int
 }
 
 /** engine.h 的 `gorc_peer_config`。 */

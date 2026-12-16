@@ -25,6 +25,46 @@ interface RtcEngine {
      * （macOS“屏幕录制”，授权后通常要重启应用才生效）。不支持被控的平台返回 null。
      */
     fun screenCapturePermission(request: Boolean): Boolean?
+
+    /** 被控端的输入注入；本平台不能被控制或引擎还没有实现时为 null（ADR-023 先做 macOS）。 */
+    val inputInjector: InputInjector?
+}
+
+/**
+ * 被控端的输入注入（docs/02 §4.2、docs/03 §9.3）：主控端的事件经会话层检查授权后在这里注入本机，效果与本机键鼠相同。
+ *
+ * 坐标是被采集显示器上的归一化值 0–65535，按钮与修饰键位图与 RealtimeCodec 相同。逐事件调用，
+ * 失败只返回 false 不抛异常：调用发生在数据通道回调线程上，单个事件失败不应打断会话。实现内部串行化，可从任意线程调用。
+ */
+interface InputInjector {
+    /** 已授权返回 true；[request] 为 true 且未授权时弹出系统授权提示（macOS“辅助功能”，授权后无须重启）。 */
+    fun hasPermission(request: Boolean): Boolean
+
+    /** 指针移到 (x, y) 并把按钮状态设为 [buttons]：新按下的发按下、松开的发抬起，按住时的移动是拖动。 */
+    fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ): Boolean
+
+    /** 单位 1/120 格；[deltaY] > 0 向上滚，[deltaX] > 0 向右滚。 */
+    fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ): Boolean
+
+    /** 按物理键位（USB HID 用法码）注入；[modifiers] 为这次按键之后的修饰键位图。 */
+    fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ): Boolean
+
+    /** 直接输入文本（主控端输入法上屏的文字），不经本机键盘布局。 */
+    fun text(text: String): Boolean
+
+    /** 抬起仍按着的全部按钮与按键：会话结束时调用，避免对方断开后按键“卡住”。 */
+    fun releaseAll()
 }
 
 /**
