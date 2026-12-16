@@ -11,20 +11,21 @@ val ohosBuild = providers.gradleProperty("gorc.ohos").orNull == "true"
  * 生成 BuildInfo.kt：版本号与 gradle/libs.versions.toml 同源；默认信令服务器取 gradle.properties 的
  * gorc.defaultSignalServer（官方公共服务器，ADR-020），自建分发版可用 -Pgorc.defaultSignalServer=wss://… 覆盖。
  */
-val generateBuildInfo by tasks.registering {
-    val versionName =
-        libs.versions.app.versionName
-            .get()
-    val defaultSignalServer = providers.gradleProperty("gorc.defaultSignalServer").getOrElse("")
-    val outputDirectory = layout.buildDirectory.dir("generated/buildInfo/commonMain/kotlin")
-    inputs.property("versionName", versionName)
-    inputs.property("defaultSignalServer", defaultSignalServer)
-    outputs.dir(outputDirectory)
-    doLast {
-        val file = outputDirectory.get().file("com/go/rc/BuildInfo.kt").asFile
-        file.parentFile.mkdirs()
-        file.writeText(
-            """
+val generateBuildInfo =
+    tasks.register("generateBuildInfo") {
+        val versionName =
+            libs.versions.app.versionName
+                .get()
+        val defaultSignalServer = providers.gradleProperty("gorc.defaultSignalServer").getOrElse("")
+        val outputDirectory = layout.buildDirectory.dir("generated/buildInfo/commonMain/kotlin")
+        inputs.property("versionName", versionName)
+        inputs.property("defaultSignalServer", defaultSignalServer)
+        outputs.dir(outputDirectory)
+        doLast {
+            val file = outputDirectory.get().file("com/go/rc/BuildInfo.kt").asFile
+            file.parentFile.mkdirs()
+            file.writeText(
+                """
             |package com.go.rc
             |
             |/** 由 shared/build.gradle.kts 生成，请勿手改。 */
@@ -35,10 +36,10 @@ val generateBuildInfo by tasks.registering {
             |    const val DEFAULT_SIGNAL_SERVER: String = "$defaultSignalServer"
             |}
             |
-            """.trimMargin(),
-        )
+                """.trimMargin(),
+            )
+        }
     }
-}
 
 kotlin {
     listOf(iosArm64(), iosSimulatorArm64()).forEach { iosTarget ->

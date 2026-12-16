@@ -17,22 +17,23 @@ dependencies {
  * compose.application.resources.dir 指向当前平台那一份，core:engine 从那里加载。
  * 来源是 tools/native/build.sh macos-* 与 tools/native/build-windows.ps1 的产物；本机没构建的平台跳过。
  */
-val collectEngineResources by tasks.registering(Sync::class) {
-    val engineOut = rootProject.layout.projectDirectory.dir("native/out")
-    from(engineOut.dir("macos-arm64/lib")) {
-        include("libgorc_engine.dylib")
-        into("macos-arm64")
+val collectEngineResources =
+    tasks.register<Sync>("collectEngineResources") {
+        val engineOut = rootProject.layout.projectDirectory.dir("native/out")
+        from(engineOut.dir("macos-arm64/lib")) {
+            include("libgorc_engine.dylib")
+            into("macos-arm64")
+        }
+        from(engineOut.dir("macos-x86_64/lib")) {
+            include("libgorc_engine.dylib")
+            into("macos-x64")
+        }
+        from(engineOut.dir("windows-x64/lib")) {
+            include("gorc_engine.dll")
+            into("windows-x64")
+        }
+        into(layout.buildDirectory.dir("gorcEngineResources"))
     }
-    from(engineOut.dir("macos-x86_64/lib")) {
-        include("libgorc_engine.dylib")
-        into("macos-x64")
-    }
-    from(engineOut.dir("windows-x64/lib")) {
-        include("gorc_engine.dll")
-        into("windows-x64")
-    }
-    into(layout.buildDirectory.dir("gorcEngineResources"))
-}
 
 compose.desktop {
     application {

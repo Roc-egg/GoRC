@@ -137,4 +137,5 @@ jobs:
         run: tools/native/build-windows.ps1
       - name: 引擎 JVM 测试（必须运行）
         shell: pwsh
-        run: ./gradlew.bat -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest
+        # PowerShell 会在 "." 处拆开未加引号的 -P 参数，必须整体加引号。
+        run: ./gradlew.bat "-Pgorc.engine.tests=required" :core:engine:jvmTest :core:storage:jvmTest
