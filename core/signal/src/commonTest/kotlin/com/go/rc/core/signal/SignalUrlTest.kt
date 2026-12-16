@@ -53,9 +53,9 @@ class SignalUrlTest {
     }
 
     @Test
-    fun ipv6HostKeepsBracketsForSigning() {
+    fun ipv6HostDropsBracketsForSigning() {
         val url = valid("ws://[FE80::1]:21880")
-        assertEquals("[fe80::1]", url.host)
+        assertEquals("fe80::1", url.host, "签名主机名去掉方括号，与服务端从 Host 头取到的一致")
         assertEquals("ws://[fe80::1]:21880/v1/signal", url.endpoint)
     }
 

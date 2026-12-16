@@ -39,3 +39,14 @@ kotlin {
         }
     }
 }
+
+// 端到端测试（SignalEndToEndTest）在进程内启动真实的信令服务端；:server 只在默认构建中存在。
+// 只是测试依赖：客户端代码本身不依赖服务端（docs/02 §2）。
+if (providers.gradleProperty("gorc.ohos").orNull != "true") {
+    kotlin.sourceSets.matching { it.name == "jvmTest" }.configureEach {
+        dependencies {
+            implementation(project(":server"))
+            implementation(libs.ktor.server.netty)
+        }
+    }
+}

@@ -12,8 +12,8 @@ class SignalUrl private constructor(
     /** 实际连接的 WebSocket 地址，主机名已转小写。 */
     val endpoint: String,
     /**
-     * 认证签名里使用的主机名：URL 中的主机部分，小写、不带端口；IPv6 字面量保留方括号，如 `[fe80::1]`。
-     * 服务端用同样的规则从请求中取主机名验签（docs/03 §5.1）。
+     * 认证签名里使用的主机名：URL 中的主机部分，小写、不带端口；IPv6 字面量去掉方括号，如 `fe80::1`。
+     * 服务端用同样的规则从 WebSocket 请求的 Host 头取主机名验签（docs/03 §5.1），两边不一致会导致认证失败。
      */
     val host: String,
     val secure: Boolean,
@@ -52,7 +52,8 @@ class SignalUrl private constructor(
                     if (port != null) append(':').append(port)
                     append(signalPath(path))
                 }
-            return SignalUrlResult.Valid(SignalUrl(endpoint, host, secure = scheme == "wss"))
+            // 签名主机名去掉 IPv6 的方括号，与服务端从 Host 头取到的形式一致（docs/03 §5.1）。
+            return SignalUrlResult.Valid(SignalUrl(endpoint, host.removePrefix("[").removeSuffix("]"), secure = scheme == "wss"))
         }
 
         private fun signalPath(path: String): String {

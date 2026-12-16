@@ -45,7 +45,7 @@ class KtorSignalTransport internal constructor(
 /** 当前平台的信令传输。 */
 fun ktorSignalTransport(): KtorSignalTransport = KtorSignalTransport(signalHttpClient())
 
-/** 单条信令消息上限 64 KiB（docs/03 §5.3），帧上限稍大一些，超限由协议层报错而不是直接断开。 */
+/** 单条信令消息上限 64 KiB（docs/03 §5.3），帧上限稍大一些；超过的帧在 [KtorSignalConnection] 里丢弃。 */
 internal const val MAX_FRAME_BYTES = 128L * 1024
 
 /** 平台实现：带 [WebSockets] 插件的 HttpClient。 */
@@ -54,7 +54,11 @@ internal expect fun signalHttpClient(): HttpClient
 private class KtorSignalConnection(
     private val session: DefaultClientWebSocketSession,
 ) : SignalConnection {
-    override val incoming: Flow<String> = session.incoming.receiveAsFlow().mapNotNull { frame -> (frame as? Frame.Text)?.readText() }
+    // 超过上限的文本帧直接丢弃：不是所有引擎都支持在协议层设置帧上限（见 signalHttpClient）。
+    override val incoming: Flow<String> =
+        session.incoming.receiveAsFlow().mapNotNull { frame ->
+            (frame as? Frame.Text)?.takeIf { it.data.size <= MAX_FRAME_BYTES }?.readText()
+        }
 
     override suspend fun send(text: String) {
         session.send(Frame.Text(text))
