@@ -54,5 +54,10 @@
     <string name="settings_version">Version %1$s</string>
     <string name="settings_engine_version">Native engine %1$s</string>
     <string name="settings_engine_unavailable">The native engine failed to load, so remote connections won't work. Reinstall the app or rebuild it from source.</string>
+    <string name="settings_selftest_action">Connection self-test</string>
+    <string name="settings_selftest_hint">Opens an encrypted data channel on this device and echoes a message. No network access.</string>
+    <string name="settings_selftest_running">Testing…</string>
+    <string name="settings_selftest_passed">Passed in %1$d ms</string>
+    <string name="settings_selftest_failed">Failed (error %1$d). See the log for details.</string>
     <string name="settings_license">Open source under AGPL-3.0</string>
 </resources>

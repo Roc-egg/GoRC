@@ -54,5 +54,10 @@
     <string name="settings_version">版本 %1$s</string>
     <string name="settings_engine_version">原生引擎 %1$s</string>
     <string name="settings_engine_unavailable">原生引擎未能加载，远程连接无法使用。请重新安装或从源码重新构建。</string>
+    <string name="settings_selftest_action">连接自检</string>
+    <string name="settings_selftest_hint">在本机建立一条加密数据通道并收发一条消息，不访问网络。</string>
+    <string name="settings_selftest_running">检测中…</string>
+    <string name="settings_selftest_passed">通过，用时 %1$d ms</string>
+    <string name="settings_selftest_failed">失败（错误码 %1$d），详情见日志</string>
     <string name="settings_license">基于 AGPL-3.0 协议开源</string>
 </resources>

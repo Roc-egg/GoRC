@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -20,6 +21,11 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.AppSettings
 import com.go.rc.BuildInfo
 import com.go.rc.EngineStatus
+import com.go.rc.SelfTestResult
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.ui.components.QualityModeSelector
@@ -56,10 +63,16 @@ import gorc.shared.generated.resources.settings_relay_server_hint_own
 import gorc.shared.generated.resources.settings_relay_username
 import gorc.shared.generated.resources.settings_require_approval
 import gorc.shared.generated.resources.settings_security_title
+import gorc.shared.generated.resources.settings_selftest_action
+import gorc.shared.generated.resources.settings_selftest_failed
+import gorc.shared.generated.resources.settings_selftest_hint
+import gorc.shared.generated.resources.settings_selftest_passed
+import gorc.shared.generated.resources.settings_selftest_running
 import gorc.shared.generated.resources.settings_signal_server
 import gorc.shared.generated.resources.settings_signal_server_hint
 import gorc.shared.generated.resources.settings_signal_server_hint_required
 import gorc.shared.generated.resources.settings_version
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /** 设置页（docs/01-product-design.md §8.5）。 */
@@ -67,6 +80,7 @@ import org.jetbrains.compose.resources.stringResource
 internal fun SettingsScreen(
     settings: AppSettings,
     engine: EngineStatus,
+    onRunSelfTest: suspend () -> SelfTestResult,
     onChange: (AppSettings) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -89,6 +103,7 @@ internal fun SettingsScreen(
             when (engine) {
                 is EngineStatus.Loaded -> {
                     Text(stringResource(Res.string.settings_engine_version, engine.version))
+                    SelfTestRow(onRunSelfTest)
                 }
 
                 EngineStatus.Unavailable -> {
@@ -239,4 +254,44 @@ private fun SwitchRow(
 @Composable
 private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** 网络诊断：连接自检（docs/01 §8.5）。结果只在本页显示，不持久化。 */
+@Composable
+private fun SelfTestRow(run: suspend () -> SelfTestResult) {
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<SelfTestResult?>(null) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(
+            enabled = !running,
+            onClick = {
+                running = true
+                scope.launch {
+                    result = run()
+                    running = false
+                }
+            },
+        ) {
+            Text(stringResource(Res.string.settings_selftest_action))
+        }
+        val current = result
+        when {
+            running -> {
+                Text(stringResource(Res.string.settings_selftest_running), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            current is SelfTestResult.Passed -> {
+                Text(stringResource(Res.string.settings_selftest_passed, current.elapsedMillis))
+            }
+
+            current is SelfTestResult.Failed -> {
+                Text(stringResource(Res.string.settings_selftest_failed, current.code), color = MaterialTheme.colorScheme.error)
+            }
+
+            else -> {
+                Text(stringResource(Res.string.settings_selftest_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }
