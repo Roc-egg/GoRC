@@ -90,7 +90,7 @@ GORC_API int gorc_diag_datachannel_loopback(int timeout_ms, int *elapsed_ms);
 
 /* ---------------------------------------------------------------------------------------------
  * 密码学原语（ADR-017，docs/03 §3）：Kotlin 只经 CryptoProvider / IdentityKeyStore 调用，不自行实现算法。
- * B2 提供设备身份所需的部分，SPAKE2+、HKDF、AES-GCM、Argon2id 在 B3 加入。
+ * B2 提供设备身份所需的部分；SPAKE2+ 所需的 HKDF、AES-GCM、Argon2id、P-256 在 B3 加入（见文件末尾）。
  * ------------------------------------------------------------------------------------------- */
 
 #define GORC_SHA256_LENGTH 32
@@ -152,6 +152,89 @@ GORC_API int gorc_secret_get(const char *name, uint8_t *out, size_t *length);
 
 /** 删除条目；不存在时也返回 GORC_OK。 */
 GORC_API int gorc_secret_delete(const char *name);
+
+/* ---------------------------------------------------------------------------------------------
+ * 端到端加密握手用的原语（B3，docs/03 §3、§6）：HMAC、HKDF、AES-256-GCM、Argon2id 与 SPAKE2+ 需要的 P-256 运算。
+ * 全部委托 OpenSSL 3.5；Kotlin 经 core:crypto 的 CryptoProvider 调用，协议流程（SPAKE2+、Sealed）在 Kotlin 里编排。
+ * ------------------------------------------------------------------------------------------- */
+
+/** AEAD 认证失败（密文、标签或附加数据被篡改，或密钥不对）。调用方必须中止会话，不得重试或使用输出。 */
+#define GORC_ERR_AUTH_FAILED (-8)
+
+#define GORC_HMAC_SHA256_LENGTH 32
+/** RFC 5869：HKDF-SHA256 最多输出 255 × 32 字节。 */
+#define GORC_HKDF_SHA256_MAX_LENGTH 8160
+#define GORC_AES_256_KEY_LENGTH 32
+#define GORC_AES_GCM_NONCE_LENGTH 12
+#define GORC_AES_GCM_TAG_LENGTH 16
+/** 单次 AES-GCM 的明文上限：握手与信令消息都不超过 64 KiB，留足余量，也避免长度相加溢出。 */
+#define GORC_AES_GCM_MAX_LENGTH (16 * 1024 * 1024)
+/** Argon2id 参数上限：防止对端在 pake-params 里给出离谱参数耗尽本机内存或时间。 */
+#define GORC_ARGON2ID_MAX_MEMORY_KIB (1024 * 1024)
+#define GORC_ARGON2ID_MAX_ITERATIONS 64
+#define GORC_ARGON2ID_MAX_PARALLELISM 16
+#define GORC_ARGON2ID_MAX_LENGTH 1024
+/** P-256 标量（大端，32 字节）与 SEC1 非压缩点（0x04 ‖ X ‖ Y，65 字节）。 */
+#define GORC_P256_SCALAR_LENGTH 32
+#define GORC_P256_POINT_LENGTH 65
+
+/** HMAC-SHA256；out 为 32 字节。key 与 data 可以为空（长度 0 时允许 NULL）。 */
+GORC_API int gorc_hmac_sha256(const uint8_t *key, size_t key_length, const uint8_t *data, size_t length, uint8_t *out);
+
+/**
+ * HKDF-SHA256（RFC 5869，提取 + 扩展）。salt 为空时按 RFC 使用全零盐；info 可以为空。
+ * out_length 为 1–GORC_HKDF_SHA256_MAX_LENGTH。
+ */
+GORC_API int gorc_hkdf_sha256(const uint8_t *ikm, size_t ikm_length, const uint8_t *salt, size_t salt_length,
+                              const uint8_t *info, size_t info_length, uint8_t *out, size_t out_length);
+
+/**
+ * AES-256-GCM 加密：key 32 字节、nonce 12 字节；out 至少 length + 16 字节，写入“密文 ‖ 16 字节标签”。
+ * 同一密钥下 nonce 绝不能重复，由调用方保证（Sealed 消息用严格递增的 seq 构造 nonce）。
+ */
+GORC_API int gorc_aes_gcm_seal(const uint8_t *key, const uint8_t *nonce, const uint8_t *plaintext, size_t length,
+                               const uint8_t *aad, size_t aad_length, uint8_t *out);
+
+/**
+ * AES-256-GCM 解密：ciphertext 为“密文 ‖ 16 字节标签”，length ≥ 16；out 至少 length − 16 字节。
+ * 认证失败返回 GORC_ERR_AUTH_FAILED，并清零 out，不留下未认证的明文。
+ */
+GORC_API int gorc_aes_gcm_open(const uint8_t *key, const uint8_t *nonce, const uint8_t *ciphertext, size_t length,
+                               const uint8_t *aad, size_t aad_length, uint8_t *out);
+
+/**
+ * Argon2id（RFC 9106，版本 0x13），不带 secret 与附加数据。memory_kib ≥ 8 × parallelism；
+ * 单线程计算（parallelism 只决定 lane 数，结果与多线程相同）。耗时与内存都较大，不要在界面线程调用。
+ */
+GORC_API int gorc_argon2id(const uint8_t *password, size_t password_length, const uint8_t *salt, size_t salt_length,
+                           uint32_t memory_kib, uint32_t iterations, uint32_t parallelism, uint8_t *out,
+                           size_t out_length);
+
+/** 把任意长度的大端整数对 P-256 的阶 n 取模，写入 32 字节大端标量（SPAKE2+ 的 w0 = w0s mod n）。 */
+GORC_API int gorc_p256_scalar_reduce(const uint8_t *bytes, size_t length, uint8_t *scalar_out);
+
+/** 生成 [1, n) 内均匀分布的随机标量（OpenSSL CSPRNG）。 */
+GORC_API int gorc_p256_scalar_random(uint8_t *scalar_out);
+
+/**
+ * 以下点运算的约定：
+ * - 标量为 32 字节大端且必须小于 n，否则返回 GORC_ERR_INVALID_ARGUMENT；按常量时间处理（OpenSSL 的阶梯算法）。
+ * - 输入点必须是曲线上的非无穷远点（SEC1 非压缩 65 字节），否则返回 GORC_ERR_INVALID_ARGUMENT。
+ * - 结果为无穷远点（无法编码）时返回 GORC_ERR_INVALID_ARGUMENT：对 SPAKE2+ 而言这意味着对端构造了恶意份额，必须中止。
+ */
+GORC_API int gorc_p256_mul_base(const uint8_t *scalar, uint8_t *point_out);
+
+/** point_out = scalar · point。 */
+GORC_API int gorc_p256_mul(const uint8_t *scalar, const uint8_t *point, uint8_t *point_out);
+
+/** point_out = a + b。 */
+GORC_API int gorc_p256_add(const uint8_t *a, const uint8_t *b, uint8_t *point_out);
+
+/** point_out = a − b。 */
+GORC_API int gorc_p256_sub(const uint8_t *a, const uint8_t *b, uint8_t *point_out);
+
+/** 校验 65 字节 SEC1 非压缩点：在曲线上且不是无穷远点返回 1，否则返回 0；参数为 NULL 返回负数错误码。 */
+GORC_API int gorc_p256_point_check(const uint8_t *point);
 
 #ifdef __cplusplus
 }

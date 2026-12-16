@@ -1,6 +1,8 @@
 package com.go.rc
 
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.protocol.RejectReason
+import com.go.rc.core.session.CloseReason
 
 /** 首页“允许远程控制本机”卡片上的服务器连接状态（docs/01 §8.1）。 */
 internal enum class ServerConnection {
@@ -26,11 +28,36 @@ internal data class LocalDeviceStatus(
     val connection: ServerConnection,
 )
 
-/** 首页发起连接时的查找阶段（docs/01 §7.2 Resolving）。 */
+/** 首页发起连接的进度与失败原因（docs/01 §7.2、§7.8）。 */
 internal sealed interface ConnectStatus {
+    /** 正在进行（按钮置灰、可取消）。 */
+    val inProgress: Boolean get() = false
+
     data object Idle : ConnectStatus
 
-    data object Resolving : ConnectStatus
+    data object Resolving : ConnectStatus {
+        override val inProgress: Boolean get() = true
+    }
+
+    /** SPAKE2+ 口令认证中。 */
+    data object Authenticating : ConnectStatus {
+        override val inProgress: Boolean get() = true
+    }
+
+    /** 认证通过，等待对方点击接受。 */
+    data object AwaitingApproval : ConnectStatus {
+        override val inProgress: Boolean get() = true
+    }
+
+    /** 本平台还不能发起加密连接（Web 端握手原语接入前）。 */
+    data object Unsupported : ConnectStatus
+
+    /** 握手失败，或已建立的会话被对方结束、因篡改中止。 */
+    data class Ended(
+        val reason: CloseReason,
+        val rejectReason: RejectReason? = null,
+        val retryAfterSeconds: Int? = null,
+    ) : ConnectStatus
 
     /** 对方不在线，或服务器在 10 秒内没有回复。 */
     data object PeerOffline : ConnectStatus

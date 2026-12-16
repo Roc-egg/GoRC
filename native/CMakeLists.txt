@@ -60,6 +60,11 @@ target_sources(gorc_engine PRIVATE
     engine/src/util/log.cpp
     engine/src/util/signals.cpp)
 
+# 端到端加密握手用的原语（engine.h：HMAC、HKDF、AES-GCM、Argon2id、P-256，B3）。单独一段，便于与传输、视频部分并行修改。
+target_sources(gorc_engine PRIVATE
+    engine/src/crypto/symmetric.cpp
+    engine/src/crypto/p256.cpp)
+
 # 平台安全存储（engine.h：gorc_secret_*）。Android、iOS 由 Kotlin 直接调用系统接口，引擎里只放占位实现。
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(gorc_engine PRIVATE engine/src/platform/apple/secret_store_macos.cpp)
@@ -90,6 +95,7 @@ endif()
 
 if(GORC_WITH_JNI)
     target_sources(gorc_engine PRIVATE engine/src/jni/engine_jni.cpp)
+    target_sources(gorc_engine PRIVATE engine/src/jni/crypto_jni.cpp)
     if(NOT ANDROID)
         # 桌面只需要 JNI 头文件，不链接 libjvm：函数都通过 JNIEnv 函数表调用。
         if(NOT JAVA_HOME)

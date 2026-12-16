@@ -69,6 +69,9 @@ interface NativeEngine {
         message: ByteArray,
         signature: ByteArray,
     ): Boolean
+
+    /** 端到端加密握手用的原语（B3）。 */
+    val crypto: EngineCrypto
 }
 
 /** Ed25519 密钥对：[seed] 为 32 字节私钥种子，[publicKey] 为 32 字节公钥。不实现 equals/toString，避免机密进日志。 */
@@ -161,6 +164,7 @@ internal fun checkEngineResult(
             -5 -> "未找到"
             -6 -> "缓冲区不足"
             -7 -> "系统安全存储暂不可用"
+            -8 -> "认证失败"
             else -> "未知错误"
         }
     throw EngineException(result, "$operation 失败：$reason（$result）")

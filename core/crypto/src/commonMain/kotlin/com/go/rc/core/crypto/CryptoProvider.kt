@@ -44,7 +44,7 @@ interface CryptoProvider {
         associatedData: ByteArray,
     ): ByteArray?
 
-    /** Argon2id，参数见 [com.go.rc.core.protocol.KdfParams]。 */
+    /** Argon2id（docs/03 §6.2 的参数见 [Argon2Params]）。阻塞且占用较多内存，不要在界面线程调用。 */
     fun argon2id(
         password: ByteArray,
         salt: ByteArray,
@@ -60,6 +60,39 @@ interface CryptoProvider {
         message: ByteArray,
         signature: ByteArray,
     ): Boolean
+
+    // ---- SPAKE2+ 需要的 P-256 运算（B3，docs/03 §6.2）----
+    // 标量为 32 字节大端（小于 n），点为 65 字节 SEC1 非压缩格式。输入点不在曲线上、是无穷远点，或结果为无穷远点时抛出异常；
+    // 处理对端发来的点之前先用 [p256IsValidPoint] 校验。
+
+    /** 任意长度大端整数对阶 n 取模（w0 = w0s mod n）。 */
+    fun p256ScalarReduce(bytes: ByteArray): ByteArray
+
+    /** [1, n) 内均匀分布的随机标量。 */
+    fun p256RandomScalar(): ByteArray
+
+    /** scalar · G。 */
+    fun p256MulBase(scalar: ByteArray): ByteArray
+
+    /** scalar · point。 */
+    fun p256Mul(
+        scalar: ByteArray,
+        point: ByteArray,
+    ): ByteArray
+
+    fun p256Add(
+        a: ByteArray,
+        b: ByteArray,
+    ): ByteArray
+
+    /** a − b。 */
+    fun p256Subtract(
+        a: ByteArray,
+        b: ByteArray,
+    ): ByteArray
+
+    /** 在曲线上且不是无穷远点。 */
+    fun p256IsValidPoint(point: ByteArray): Boolean
 }
 
 /** 设备身份密钥的持有者；私钥保存在 Android Keystore / Keychain / HUKS / DPAPI / 不可导出的 WebCrypto 密钥中。 */

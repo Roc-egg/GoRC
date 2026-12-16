@@ -160,6 +160,8 @@ Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin
 - `sessionId`：主控端生成的 16 字节随机数（base64url），整个握手共用。
 - 任何一步失败或超时，发送 `reject` 并中止；被控端不在认证完成前弹出确认窗口，避免陌生人用错误密码骚扰用户。
 - 主控端发 offer、被控端答 answer：offer 中的解码能力排序体现主控端偏好，被控端按 `CodecNegotiation` 选定编码。
+- 无效份额、identity-proof 验证失败等安全问题回 `reject {not_allowed}`（线上不单独暴露原因），本端按 `SECURITY_VIOLATION` 结束；主控端用户放弃连接时发 `reject {user_declined}`，被控端随即关闭确认窗口。
+- 实现（B3）：SPAKE2+、Sealed 与 identity-proof 在 `core:crypto`（`Spake2Plus`、`SealedChannel`、`IdentityProof`，只经 `CryptoProvider` 调用原语）；两端状态机在 `core:session` 的 `ControllerHandshake` / `ControlledEndpoint`，消息由 `PeerHub` 按（来源设备码, sessionId）分发，成功后得到 `SecureSession`。
 
 ### 6.2 SPAKE2+ 口令认证
 
@@ -199,6 +201,7 @@ confirmV = HMAC(K_confirmV, shareP)；confirmP = HMAC(K_confirmP, shareV)
 - `confirm` 比较必须常量时间。
 - 主控端在发 `pake-share` 之前就需要 `idVerifier`：经服务器时取自 `presence.publicKey`，局域网时取自直连 WebSocket 上被控端的首条消息。即使服务器给了假公钥，转录不一致也会让确认失败。
 - 主控端可按（设备码, salt）缓存 Argon2id 结果（只在内存中、会话结束清除）以加速重连。
+- 参数由被控端给出，主控端只接受 `algorithm = argon2id`、m ≤ 256 MiB、t ≤ 10、p ≤ 4、salt ≥ 8 字节，防止恶意被控端借此耗尽主控端的内存与时间。
 
 ### 6.3 会话密钥与 Sealed 消息
 
@@ -247,7 +250,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 | 临时密码 | 8 位，字符集 `23456789abcdefghjkmnpqrstuvwxyz`（31 个，去掉 0/o/1/l/i），约 39.6 位熵；拒绝采样生成 |
 | 临时密码轮换 | 默认每次会话结束后更换；可选每天 / 手动；全局失败触发阈值时强制更换 |
 | 固定密码 | ≥ 8 位、不少于 4 种不同字符、不能是纯数字；只保存 SPAKE2+ 验证值 |
-| 单来源锁定 | 同一主控端公钥连续失败 5 次后锁定 30 秒，之后每次翻倍，上限 1 小时；成功清零 |
+| 单来源锁定 | 同一主控端公钥连续失败 5 次后锁定 30 秒，之后每次翻倍，上限 1 小时；成功清零。被控端发出 `pake-reply` 即记一次失败（对方拿到 confirmV 就能判断这次猜测是否正确，不发 `pake-confirm` 也必须计数），`confirmP` 校验通过才清零 |
 | 全局锁定 | 10 分钟内所有来源累计失败 ≥ 20 次：临时密码立即更换，口令认证暂停 10 分钟（每次触发翻倍），并通知被控端用户；信任设备不受影响 |
 | 服务端限速 | 指向同一设备的 `connect` 每分钟 ≤ 30 次（§5.3） |
 

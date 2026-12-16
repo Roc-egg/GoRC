@@ -1,3 +1,5 @@
+import com.go.rc.buildlogic.useNativeEngineInJvmTests
+
 plugins {
     id("gorc.kmp.library")
 }
@@ -13,3 +15,6 @@ kotlin {
         }
     }
 }
+
+// 握手测试用真实的密码学原语（桌面 jvmTest 加载本机构建的原生引擎；没有时跳过）。
+useNativeEngineInJvmTests()

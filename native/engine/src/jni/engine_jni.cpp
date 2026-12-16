@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "jni/crypto_jni.hpp"
 
 namespace {
 
@@ -242,5 +243,6 @@ extern "C" GORC_API jint JNI_OnLoad(JavaVM *vm, void *) {
     if (env->RegisterNatives(bridgeClass, kMethods, sizeof(kMethods) / sizeof(kMethods[0])) != JNI_OK) {
         return JNI_ERR;
     }
+    if (gorc::jni::registerCryptoNatives(env) != JNI_OK) return JNI_ERR;
     return JNI_VERSION_1_6;
 }

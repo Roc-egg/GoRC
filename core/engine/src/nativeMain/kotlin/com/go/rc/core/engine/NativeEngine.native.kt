@@ -37,6 +37,8 @@ import platform.posix.size_tVar
 private object CinteropEngine : NativeEngine {
     override val apiVersion: Int get() = gorc_engine_api_version()
 
+    override val crypto: EngineCrypto get() = CinteropEngineCrypto
+
     override val version: String get() = gorc_engine_version()?.toKString().orEmpty()
 
     override fun datachannelLoopback(timeoutMillis: Int): Int =

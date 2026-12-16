@@ -161,10 +161,10 @@ GoRC/
 native/engine/
 ├── include/gorc/engine.h   对外唯一 C API
 ├── exports.map / exports.apple.txt   动态库导出表（只导出 gorc_* 与 JNI_OnLoad）
-├── test/               ctest：日志脱敏、数据通道回环、安全存储往返
+├── test/               ctest：日志脱敏、数据通道回环、安全存储往返、密码学已知答案
 └── src/
     ├── api/            C 入口：参数校验、异常拦截（engine.cpp、secret.cpp）
-    ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni
+    ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni（握手原语在 EngineCryptoJni）
     ├── transport/      libdatachannel 封装：PeerConnection、DataChannel、Track
     ├── rtp/            H.264/H.265 打包解包、TWCC 序号、abs-capture-time、playout-delay 扩展
     ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
@@ -191,7 +191,7 @@ native/engine/
 | 视频接收 | `gorc_video_receiver_start(peer, render_target)`（ANativeWindow* / CALayer* / OHNativeWindow* / HWND / NSView*）、`gorc_video_receiver_resize`、`gorc_video_receiver_set_scale_mode` | 主控端 |
 | 统计与估计 | `gorc_peer_get_stats(out)`；回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)`、`on_path_changed(path)` | 全部 |
 | 输入注入 | `gorc_input_pointer(x, y, buttons)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_wheel(dx, dy)`；`gorc_keyboard_grab(enable)` | 桌面 |
-| 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256`、`gorc_hkdf_sha256`、`gorc_aes_gcm_seal/open`、`gorc_argon2id`、`gorc_p256_*`（B3） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
+| 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256` ✅、`gorc_hkdf_sha256` ✅、`gorc_aes_gcm_seal/open` ✅（认证失败返回 `GORC_ERR_AUTH_FAILED`）、`gorc_argon2id` ✅、`gorc_p256_scalar_reduce/scalar_random/mul_base/mul/add/sub/point_check` ✅（B3，RFC 4231/5869/9383、GCM 规范与 Argon2id 已知答案测试；SPAKE2+ 流程在 core:crypto 里用这些原语编排） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 
 ### 4.3 线程模型
 

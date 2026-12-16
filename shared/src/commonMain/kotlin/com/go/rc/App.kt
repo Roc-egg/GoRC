@@ -2,6 +2,7 @@ package com.go.rc
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -26,9 +27,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.session.CloseReason
+import com.go.rc.core.session.handshake.HandshakeOutcome
+import com.go.rc.core.session.handshake.HandshakeStage
+import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.RecentConnection
+import com.go.rc.ui.connect.PasswordDialog
+import com.go.rc.ui.controlled.ApprovalDialog
+import com.go.rc.ui.controlled.ControlledBanner
 import com.go.rc.ui.devices.DevicesScreen
 import com.go.rc.ui.home.HomeScreen
 import com.go.rc.ui.remote.RemoteScreen
@@ -41,7 +50,9 @@ import gorc.shared.generated.resources.ic_nav_settings
 import gorc.shared.generated.resources.nav_devices
 import gorc.shared.generated.resources.nav_home
 import gorc.shared.generated.resources.nav_settings
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
@@ -81,7 +92,7 @@ fun App(environment: AppEnvironment) {
         var settings by remember { mutableStateOf(AppSettings()) }
         var settingsLoaded by remember { mutableStateOf(false) }
         var recentConnections by remember { mutableStateOf(emptyList<RecentConnection>()) }
-        var session by remember { mutableStateOf<ConnectRequest?>(null) }
+        var session by remember { mutableStateOf<RemoteSession?>(null) }
 
         LaunchedEffect(services) {
             settings = services.settings.load()
@@ -104,80 +115,179 @@ fun App(environment: AppEnvironment) {
             signalApplied = true
         }
         val localStatus by services.localDeviceStatus.collectAsState()
+        val temporaryPassword by services.temporaryPassword.collectAsState()
+        val pendingApproval by services.pendingApproval.collectAsState()
+        val controlledSession by services.controlledSession.collectAsState()
         var connectStatus by remember { mutableStateOf<ConnectStatus>(ConnectStatus.Idle) }
+        var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
+        var connectJob by remember { mutableStateOf<Job?>(null) }
         val scope = rememberCoroutineScope()
-        // docs/01 §7.2：先查对方是否在线，在线才进入会话；密码与握手在 B3 接入。
-        val connect: (ConnectRequest) -> Unit = { request ->
+        // docs/01 §7.2：查找对方 → 输入临时密码 → SPAKE2+ 握手 → 等待对方接受 → 进入会话页。
+        val connect: (ConnectRequest) -> Unit = connect@{ request ->
             val target = DeviceId.parse(request.deviceIdText)
-            if (target != null && connectStatus != ConnectStatus.Resolving) {
-                connectStatus = ConnectStatus.Resolving
-                scope.launch {
-                    connectStatus =
-                        when (services.lookup(target)) {
-                            is LookupResult.Online -> {
-                                session = request
-                                ConnectStatus.Idle
-                            }
+            if (target == null || connectStatus.inProgress) return@connect
+            when {
+                !services.canConnect -> {
+                    connectStatus = ConnectStatus.Unsupported
+                }
 
-                            LookupResult.Offline, LookupResult.TimedOut -> {
-                                ConnectStatus.PeerOffline
-                            }
+                else -> {
+                    connectStatus = ConnectStatus.Resolving
+                    connectJob =
+                        scope.launch {
+                            connectStatus =
+                                when (val result = services.lookup(target)) {
+                                    is LookupResult.Online -> {
+                                        val publicKey = result.publicKey
+                                        if (publicKey == null) {
+                                            ConnectStatus.Failed
+                                        } else {
+                                            passwordPrompt = PasswordPrompt(request, target, publicKey)
+                                            ConnectStatus.Idle
+                                        }
+                                    }
 
-                            LookupResult.NotConnected -> {
-                                ConnectStatus.NotConnected
-                            }
+                                    LookupResult.Offline, LookupResult.TimedOut -> {
+                                        ConnectStatus.PeerOffline
+                                    }
 
-                            is LookupResult.Failed -> {
-                                ConnectStatus.Failed
-                            }
+                                    LookupResult.NotConnected -> {
+                                        ConnectStatus.NotConnected
+                                    }
+
+                                    is LookupResult.Failed -> {
+                                        ConnectStatus.Failed
+                                    }
+                                }
                         }
                 }
             }
         }
+        val authenticate: (PasswordPrompt, String) -> Unit = { prompt, password ->
+            passwordPrompt = null
+            connectStatus = ConnectStatus.Authenticating
+            connectJob =
+                scope.launch {
+                    val outcome =
+                        services.connect(prompt.target, prompt.publicKey, password, prompt.request.viewOnly) { stage ->
+                            // 握手在后台线程回调进度，切回界面协程再改状态。
+                            scope.launch {
+                                if (connectStatus.inProgress) {
+                                    connectStatus =
+                                        when (stage) {
+                                            HandshakeStage.AUTHENTICATING -> ConnectStatus.Authenticating
+                                            HandshakeStage.AWAITING_APPROVAL -> ConnectStatus.AwaitingApproval
+                                        }
+                                }
+                            }
+                        }
+                    connectStatus =
+                        when (outcome) {
+                            is HandshakeOutcome.Established -> {
+                                session = RemoteSession(prompt.request, outcome.session)
+                                ConnectStatus.Idle
+                            }
+
+                            is HandshakeOutcome.Failed -> {
+                                ConnectStatus.Ended(outcome.reason, outcome.rejectReason, outcome.retryAfterSeconds)
+                            }
+                        }
+                }
+        }
+        val cancelConnect: () -> Unit = {
+            connectJob?.cancel()
+            connectJob = null
+            connectStatus = ConnectStatus.Idle
+        }
 
         val activeSession = session
-        if (activeSession != null) {
-            RemoteScreen(
-                request = activeSession,
-                qualityMode = settings.qualityMode,
-                onQualityModeChange = { settings = settings.copy(qualityMode = it) },
-                onDisconnect = { session = null },
-            )
-        } else {
-            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                AdaptiveNavigation(destination = destination, onDestinationChange = { destination = it }) { contentModifier ->
-                    when (destination) {
-                        Destination.HOME -> {
-                            HomeScreen(
-                                canBeControlled = canBeControlled,
-                                localStatus = localStatus,
-                                recentConnections = recentConnections,
-                                connectStatus = connectStatus,
-                                onConnect = connect,
-                                onInputChange = { if (connectStatus != ConnectStatus.Resolving) connectStatus = ConnectStatus.Idle },
-                                modifier = contentModifier,
-                            )
-                        }
+        // 对方结束会话或检测到篡改时回到首页并提示原因；本方断开直接回首页。
+        LaunchedEffect(activeSession) {
+            val remote = activeSession ?: return@LaunchedEffect
+            val reason = remote.secure.ended.first { it != null }
+            session = null
+            if (reason != CloseReason.LOCAL_HANGUP && reason != null) connectStatus = ConnectStatus.Ended(reason)
+        }
 
-                        Destination.DEVICES -> {
-                            DevicesScreen(recentConnections, modifier = contentModifier)
-                        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            controlledSession?.let { controlled ->
+                ControlledBanner(peerName = controlled.peer.name, onDisconnect = { scope.launch { controlled.close() } })
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                if (activeSession != null) {
+                    RemoteScreen(
+                        request = activeSession.request,
+                        safetyNumber = activeSession.secure.safetyNumber,
+                        viewOnly = SessionPermission.CONTROL_INPUT !in activeSession.secure.granted,
+                        qualityMode = settings.qualityMode,
+                        onQualityModeChange = { settings = settings.copy(qualityMode = it) },
+                        onDisconnect = {
+                            session = null
+                            scope.launch { activeSession.secure.close() }
+                        },
+                    )
+                } else {
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AdaptiveNavigation(destination = destination, onDestinationChange = { destination = it }) { contentModifier ->
+                            when (destination) {
+                                Destination.HOME -> {
+                                    HomeScreen(
+                                        canBeControlled = canBeControlled,
+                                        localStatus = localStatus,
+                                        temporaryPassword = temporaryPassword,
+                                        onRefreshPassword = services::refreshTemporaryPassword,
+                                        recentConnections = recentConnections,
+                                        connectStatus = connectStatus,
+                                        onConnect = connect,
+                                        onCancelConnect = cancelConnect,
+                                        onInputChange = { if (!connectStatus.inProgress) connectStatus = ConnectStatus.Idle },
+                                        modifier = contentModifier,
+                                    )
+                                }
 
-                        Destination.SETTINGS -> {
-                            SettingsScreen(
-                                settings,
-                                services.engine,
-                                onRunSelfTest = services::runConnectionSelfTest,
-                                onChange = { settings = it },
-                                modifier = contentModifier,
-                            )
+                                Destination.DEVICES -> {
+                                    DevicesScreen(recentConnections, modifier = contentModifier)
+                                }
+
+                                Destination.SETTINGS -> {
+                                    SettingsScreen(
+                                        settings,
+                                        services.engine,
+                                        onRunSelfTest = services::runConnectionSelfTest,
+                                        onChange = { settings = it },
+                                        modifier = contentModifier,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+
+        passwordPrompt?.let { prompt ->
+            PasswordDialog(
+                deviceIdText = prompt.request.deviceIdText,
+                onSubmit = { password -> authenticate(prompt, password) },
+                onDismiss = { passwordPrompt = null },
+            )
+        }
+        pendingApproval?.let { pending -> ApprovalDialog(pending) }
     }
 }
+
+/** 查到对方在线后等待输入密码：[publicKey] 为服务器登记的对方身份公钥（base64url），握手时绑定身份。 */
+private class PasswordPrompt(
+    val request: ConnectRequest,
+    val target: DeviceId,
+    val publicKey: String,
+)
+
+/** 主控端已建立的加密会话。 */
+private class RemoteSession(
+    val request: ConnectRequest,
+    val secure: SecureSession,
+)
 
 /** 窄屏用底部导航栏，宽屏（平板横屏、桌面、浏览器）用侧边导航栏。 */
 @Composable

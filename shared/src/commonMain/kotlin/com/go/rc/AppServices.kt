@@ -1,6 +1,8 @@
 package com.go.rc
 
+import com.go.rc.core.crypto.CryptoProvider
 import com.go.rc.core.crypto.IdentityKeyStore
+import com.go.rc.core.crypto.platformCryptoProvider
 import com.go.rc.core.crypto.platformIdentityKeyStore
 import com.go.rc.core.engine.EngineException
 import com.go.rc.core.engine.Engines
@@ -10,6 +12,16 @@ import com.go.rc.core.log.ConsoleLogSink
 import com.go.rc.core.log.Log
 import com.go.rc.core.log.LogSink
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.capabilities
+import com.go.rc.core.session.CloseReason
+import com.go.rc.core.session.handshake.ControlledEndpoint
+import com.go.rc.core.session.handshake.ControllerHandshake
+import com.go.rc.core.session.handshake.HandshakeOutcome
+import com.go.rc.core.session.handshake.HandshakeStage
+import com.go.rc.core.session.handshake.LocalDevice
+import com.go.rc.core.session.handshake.PeerHub
+import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.signal.KtorSignalTransport
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.core.signal.SignalClient
@@ -32,7 +44,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /** 原生引擎的加载结果，供设置页“关于”显示，也便于一眼看出安装包是否带上了引擎。 */
 internal sealed interface EngineStatus {
@@ -143,6 +158,82 @@ internal class AppServices(
 
     private val signalMode = MutableStateFlow<SignalMode>(SignalMode.Pending)
 
+    /** 端到端加密握手的原语（docs/03 §3）；Web 端尚未实现、或原生引擎不可用时为 null，此时不能发起或接受连接。 */
+    private val crypto: CryptoProvider? =
+        try {
+            platformCryptoProvider()
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, e) { "握手原语不可用，远程连接功能关闭" }
+            null
+        }
+
+    /** 经信令 relay 收发握手与会话消息。 */
+    private val hub: PeerHub? = signal?.let { PeerHub(SignalPeerTransport(it), scope) }
+
+    private val localDevice: LocalDevice? =
+        identity?.let { LocalDevice(it, environment.platform.defaultDeviceName(), environment.platform) { signal?.deviceId?.value } }
+
+    private val controller: ControllerHandshake? =
+        if (hub != null && crypto != null && localDevice != null) ControllerHandshake(hub, crypto, localDevice, scope) else null
+
+    /** 首页的临时密码；本机不能被控（Web、V1.0 的鸿蒙）或原语不可用时为 null。 */
+    private val password: TemporaryPassword? =
+        if (crypto != null && environment.platform.capabilities.canShareScreen) TemporaryPassword(crypto, scope) else null
+
+    private val approvals = ApprovalBridge()
+
+    private val endpoint: ControlledEndpoint? =
+        if (hub != null && crypto != null && localDevice != null && password != null) {
+            ControlledEndpoint(hub, crypto, localDevice, scope, password::currentVerifier, approvals)
+        } else {
+            null
+        }
+
+    /** 当前临时密码（首页显示）。 */
+    val temporaryPassword: StateFlow<String?> = password?.password ?: MutableStateFlow(null)
+
+    /** 等待本机用户确认的连接请求（被控端确认窗口）。 */
+    val pendingApproval: StateFlow<PendingApproval?> = approvals.pending
+
+    /** 正在被控的会话（被控提示条）。 */
+    val controlledSession: StateFlow<SecureSession?> = endpoint?.activeSession ?: MutableStateFlow(null)
+
+    /** 本机能否发起加密连接（Web 端握手原语接入前为 false）。 */
+    val canConnect: Boolean get() = controller != null
+
+    init {
+        password?.refresh()
+        endpoint?.let { controlled ->
+            scope.launch {
+                controlled.start()
+                // 每次被控会话结束后更换临时密码（docs/03 §7）。
+                controlled.sessionEnded.collect { password?.refresh() }
+            }
+        }
+    }
+
+    /** “刷新”临时密码：旧密码立即作废。 */
+    fun refreshTemporaryPassword() {
+        password?.refresh()
+    }
+
+    /**
+     * 主控端握手（docs/01 §7.2）：[publicKey] 为 lookup 返回的对方身份公钥（base64url）。
+     * 取消调用即放弃连接（会通知对方）。
+     */
+    suspend fun connect(
+        target: DeviceId,
+        publicKey: String,
+        password: String,
+        viewOnly: Boolean,
+        onStage: (HandshakeStage) -> Unit,
+    ): HandshakeOutcome {
+        val handshake = controller ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
+        val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
+        val requested = if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
+        return withContext(Dispatchers.Default) { handshake.connect(target, key, password, requested, onStage) }
+    }
+
     /** 首页显示的本机设备码与服务器连接状态。 */
     val localDeviceStatus: StateFlow<LocalDeviceStatus> =
         combine(signalMode, signal?.state ?: flowOf(SignalState.Idle), signal?.deviceId ?: flowOf(null), ::toLocalStatus)
@@ -171,6 +262,8 @@ internal class AppServices(
     suspend fun lookup(target: DeviceId): LookupResult = signal?.lookup(target) ?: LookupResult.NotConnected
 
     fun close() {
+        hub?.close()
+        password?.close()
         signal?.stop()
         scope.cancel()
         transport?.close()
@@ -248,6 +341,17 @@ internal class AppServices(
                     }
                 LocalDeviceStatus(deviceId, connection)
             }
+        }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun decodePublicKey(text: String): ByteArray? =
+        try {
+            Base64.UrlSafe
+                .withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
+                .decode(text)
+                .takeIf { it.size == 32 }
+        } catch (_: IllegalArgumentException) {
+            null
         }
 
     private companion object {

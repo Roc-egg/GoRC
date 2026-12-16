@@ -78,6 +78,8 @@ internal object EngineJni {
 private object JniEngine : NativeEngine {
     override val apiVersion: Int get() = EngineJni.apiVersion()
 
+    override val crypto: EngineCrypto get() = JniEngineCrypto
+
     override val version: String get() = EngineJni.version()
 
     override fun datachannelLoopback(timeoutMillis: Int): Int = checkEngineResult(EngineJni.datachannelLoopback(timeoutMillis), "数据通道回环")
