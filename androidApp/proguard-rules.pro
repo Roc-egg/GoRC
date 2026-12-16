@@ -3,3 +3,8 @@
 -keep class com.go.rc.core.engine.EngineJni { *; }
 # 握手原语的 JNI 桥：JNI_OnLoad 按类名 com/go/rc/core/engine/EngineCryptoJni 注册（native/engine/src/jni/crypto_jni.cpp）。
 -keep class com.go.rc.core.engine.EngineCryptoJni { *; }
+
+# 对端连接与视频的 JNI 桥（native/engine/src/jni/rtc_jni.cpp）：EngineRtcJni 的原生方法按名字注册，
+# JniPeerCallbacks 的方法由原生代码按名字与签名回调，二者都不能被混淆或移除。
+-keep class com.go.rc.core.engine.EngineRtcJni { *; }
+-keep class com.go.rc.core.engine.JniPeerCallbacks { *; }

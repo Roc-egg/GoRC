@@ -78,7 +78,7 @@ GoRC/
 | core:protocol | model | crypto、rtc、UI |
 | core:crypto | model、engine、storage | rtc、UI；自行实现密码算法 |
 | core:signal | model、protocol、crypto（只用 IdentityKeyStore 接口） | rtc、media、UI |
-| core:rtc | model、protocol | crypto、UI |
+| core:rtc | model、protocol、engine（仅有原生引擎的平台） | crypto、UI |
 | core:media | model | rtc、UI |
 | core:session | 以上全部 | Compose、平台宿主 |
 | shared | core:* | 直接调用 JNI/cinterop（必须经 core:engine 等模块的 Kotlin 接口） |
@@ -99,7 +99,7 @@ GoRC/
 | iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
 | HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
 | Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication（WGC 兜底） | Media Foundation 硬件 MFT（NVENC/QSV/AMF） | D3D11 视频解码 → DXGI 交换链 | SendInput | DPAPI | dns_sd / jmDNS |
-| macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit | VideoToolbox | VideoToolbox → CAMetalLayer | CGEvent（辅助功能授权） | Keychain | dns_sd |
+| macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权） | Keychain | dns_sd |
 | Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
 
 ### 3.1 Android
@@ -129,7 +129,10 @@ GoRC/
 
 - Compose Desktop 应用，jpackage 打包为 MSI / DMG，内置 JRE 21。
 - 引擎经 JNI 加载（`System.load` 从应用目录加载对应平台的动态库），JNI 绑定类与 Android 共用一份 Kotlin 代码（`jvmAndAndroidMain` 中间源集，B1 建立）。
-- 远程画面：`SwingPanel` 承载重量级 AWT `Canvas`，经 JAWT 取得原生窗口句柄（HWND / NSView）交给引擎直接渲染。重量级组件之上无法叠加 Compose 内容（“空域”问题），工具栏的叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
+- 远程画面：`SwingPanel` 承载重量级 AWT `Canvas`（`shared` 的 `RemoteVideoSurface`），经 JAWT 取得原生渲染目标交给引擎直接渲染：
+  - macOS（ADR-023 P2 已实现）：core:engine 的 `DesktopVideoLayer` 经 JAWT 取得窗口根图层（`JAWT_SurfaceLayers.windowLayer`），在其中加一个宿主 `CALayer`，位置按组件在根面板中的位置下发（与 Compose 自己的 Skiko 图层做法相同；不用 `JAWT_SurfaceLayers.layer`，它按含标题栏的窗口坐标定位）。引擎的视频接收器在宿主图层里加一个铺满的 `AVSampleBufferDisplayLayer`。libjawt 在运行时 `dlsym`，不在链接期依赖。
+  - Windows（ADR-023 P4）：JAWT 取 HWND。
+  - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域；叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
 
 ### 3.5 Windows 与 macOS 平台层
@@ -141,8 +144,9 @@ GoRC/
 - 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
 
 **macOS**
-- 采集：ScreenCaptureKit（`SCStream`，`showsCursor=false`，按显示器刷新率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox。
-- 编码/解码：VideoToolbox（H.264 启用低延迟码控 `EnableLowLatencyRateControl`；HEVC 以系统实际支持为准），解码输出到 `CAMetalLayer`。
+- 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。ADR-023 P2 先固定长边 ≤ 1920、60 fps、12 Mbps；`gorc-cursor` 通道实现前 `showsCursor=true`（光标画进画面），之后改为 false。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
+- 编码：VideoToolbox H.264（`EnableLowLatencyRateControl`、`RealTime`、禁止帧重排即无 B 帧、GOP 无限长只按需出 IDR），输出由 AVCC 改写为 Annex-B，关键帧前带 SPS/PPS，送 libdatachannel 的 `H264RtpPacketizer`（另挂 `RtcpSrReporter`、`RtcpNackResponder`、`PliHandler`）。HEVC 以系统实际支持为准（后续）。
+- 解码与呈现：`H264RtpDepacketizer` 组帧 → 专用串行队列上的 `VTDecompressionSession`（硬件、实时）→ NV12 IOSurface 以 `DisplayImmediately` 送 `AVSampleBufferDisplayLayer`；从关键帧起播，等待关键帧期间与解码失败时丢帧并发 PLI（间隔 ≥ 300 ms）。`CAMetalLayer` 呈现（可关垂直同步）作为后续延迟优化项。
 - 输入：`CGEventPost`，需要“辅助功能”授权；屏幕采集需要“屏幕录制”授权，引导用户到系统设置开启。
 
 ### 3.6 Web
@@ -161,16 +165,18 @@ GoRC/
 native/engine/
 ├── include/gorc/engine.h   对外唯一 C API
 ├── exports.map / exports.apple.txt   动态库导出表（只导出 gorc_* 与 JNI_OnLoad）
-├── test/               ctest：日志脱敏、数据通道回环、安全存储往返、密码学已知答案
+├── test/               ctest：日志脱敏、数据通道回环、安全存储往返、密码学已知答案、对端连接（5 条通道 + 合成画面视频）
 └── src/
-    ├── api/            C 入口：参数校验、异常拦截（engine.cpp、secret.cpp）
-    ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni（握手原语在 EngineCryptoJni）
-    ├── transport/      libdatachannel 封装：PeerConnection、DataChannel、Track
+    ├── api/            C 入口：参数校验、异常拦截（engine.cpp、secret.cpp、peer.cpp）
+    ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni、EngineCryptoJni（握手原语）、EngineRtcJni（对端连接与视频）
+    ├── transport/      libdatachannel 封装：PeerConnection、预协商 DataChannel、H.264 视频轨（peer.cpp）
+    ├── video/          平台无关的视频接口（video_pipeline.hpp：编码帧源、解码渲染器）
     ├── rtp/            H.264/H.265 打包解包、TWCC 序号、abs-capture-time、playout-delay 扩展
     ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
     ├── video/send/     采集 → 编码 → 打包 → 节奏发送
     ├── video/recv/     组帧 → NACK/PLI → 解码 → 呈现
-    ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入；B1 起含桌面与鸿蒙的安全存储
+    ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入；B1 起含桌面与鸿蒙的安全存储；
+    │                   apple/ 有 macOS 视频与 JAWT 图层，其他平台的视频接口先返回 GORC_ERR_NOT_SUPPORTED
     ├── crypto/         OpenSSL 封装：Ed25519、P-256、HKDF、AES-GCM、Argon2id、随机数
     └── util/           日志回调与地址脱敏、SIGPIPE 处理、单调时钟、线程与无锁队列
 ```
@@ -185,11 +191,11 @@ native/engine/
 | 诊断 | `gorc_diag_datachannel_loopback(timeout_ms, elapsed_ms)` ✅：127.0.0.1 上两个 PeerConnection 回显一条消息（Spike S1） | 全部 |
 | 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）、`gorc_list_displays(out[])` | 全部 |
-| 对端连接 | `gorc_peer_create(config, callbacks, user)`、`gorc_peer_create_offer`、`gorc_peer_set_remote_description`、`gorc_peer_add_remote_candidate`、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy` | 原生端 |
-| 数据通道 | `gorc_channel_open(peer, spec)`、`gorc_channel_send(ch, data, len, binary)`、`gorc_channel_buffered_amount` | 原生端 |
-| 视频发送 | `gorc_video_sender_start(peer, capture_cfg, encoder_cfg)`、`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display`、`gorc_video_sender_request_keyframe` | 被控端 |
-| 视频接收 | `gorc_video_receiver_start(peer, render_target)`（ANativeWindow* / CALayer* / OHNativeWindow* / HWND / NSView*）、`gorc_video_receiver_resize`、`gorc_video_receiver_set_scale_mode` | 主控端 |
-| 统计与估计 | `gorc_peer_get_stats(out)`；回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)`、`on_path_changed(path)` | 全部 |
+| 对端连接 | `gorc_peer_create(config, callbacks, user, out)`、`gorc_peer_create_offer`（主控端）、`gorc_peer_create_answer`（被控端）、`gorc_peer_set_remote_answer`、`gorc_peer_add_remote_candidate`（远端描述前到达的候选由引擎暂存）、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy`、`gorc_free` ✅（ADR-023 P1）；回调：本地候选、状态、链路类型（prflx 按已收到的远端候选还原类型）、通道打开/关闭/消息 | 原生端 |
+| 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |
+| 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2）；`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display` | 被控端 |
+| 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2）；其他平台的 ANativeWindow* / OHNativeWindow* / HWND、`gorc_video_receiver_set_scale_mode` | 主控端 |
+| 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_stats(out)`、回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)` | 全部 |
 | 输入注入 | `gorc_input_pointer(x, y, buttons)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_wheel(dx, dy)`；`gorc_keyboard_grab(enable)` | 桌面 |
 | 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256` ✅、`gorc_hkdf_sha256` ✅、`gorc_aes_gcm_seal/open` ✅（认证失败返回 `GORC_ERR_AUTH_FAILED`）、`gorc_argon2id` ✅、`gorc_p256_scalar_reduce/scalar_random/mul_base/mul/add/sub/point_check` ✅（B3，RFC 4231/5869/9383、GCM 规范与 Argon2id 已知答案测试；SPAKE2+ 流程在 core:crypto 里用这些原语编排） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 

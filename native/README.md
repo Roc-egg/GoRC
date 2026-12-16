@@ -56,5 +56,6 @@ tools/native/build-windows.ps1
 | `redact` | 日志地址打码：真实 IPv4/IPv6 被打码，C++ 名字、时间、版本号、DTLS 指纹不受影响 |
 | `loopback` | 经 C API 的数据通道回环（127.0.0.1 上的 ICE、DTLS、SCTP），并检查日志已脱敏 |
 | `secret` | 平台安全存储往返（macOS 钥匙串、Windows DPAPI）；系统存储不可用时记为跳过 |
+| `peer` | 经 C API 的两个对端连接（127.0.0.1）：offer/answer、候选暂存、5 条预协商通道双向收发、DTLS 指纹与 SDP 一致、链路类型；macOS 上再用合成画面走 VideoToolbox 编码 → RTP → 组帧 → 解码（不做真实屏幕采集，不触发“屏幕录制”授权） |
 
-各平台在真实运行环境里的加载与回环由 Kotlin 测试覆盖：`:core:engine:jvmTest`（macOS / Windows）、`:core:engine:iosSimulatorArm64Test`、`androidApp` 的插桩测试（`connectedDebugAndroidTest`）。
+各平台在真实运行环境里的加载与回环由 Kotlin 测试覆盖：`:core:engine:jvmTest`（macOS / Windows）、`:core:engine:iosSimulatorArm64Test`、`androidApp` 的插桩测试（`connectedDebugAndroidTest`）。对端连接经绑定层的收发由 `:core:rtc:jvmTest`（JNI）与 `:core:rtc:iosSimulatorArm64Test`（cinterop）覆盖。

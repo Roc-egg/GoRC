@@ -1,0 +1,735 @@
+// 对端连接的实现，见 peer.hpp 与 engine.h。
+//
+// 关键约定：
+// - 关闭 libdatachannel 的自动协商（disableAutoNegotiation）：offer/answer 只在调用方要求时生成，
+//   新建通道或轨道不会自行触发重新协商，SDP 的交换时机完全由会话层（经加密通道）掌握。
+// - 数据通道全部预协商（negotiated + 固定 id），两端在创建连接时就建好，SDP 里只有一条 application 媒体行。
+// - 视频：主控端 offer 中放 recvonly 的 H.264；被控端从 offer 的轨道里挑一个 packetization-mode=1 的 H.264
+//   负载类型，答复 sendonly，并挂上 RTP 打包、发送报告、NACK 重传与 PLI 处理。
+// - 日志不记 SDP 全文、候选与指纹（docs/05 §6），只记角色、状态、链路类型与计数。
+#include "transport/peer.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <random>
+#include <set>
+#include <utility>
+
+#include "transport/rtc_logging.hpp"
+#include "util/log.hpp"
+
+namespace gorc::transport {
+namespace {
+
+constexpr const char *kTag = "peer";
+constexpr const char *kVideoMid = "video";
+constexpr size_t kMaxChannels = 16;
+constexpr int kMaxChannelId = 1023;
+
+// docs/04 §9：offer 按偏好排列，High 在前，Constrained Baseline 兜底；level 5.2 覆盖 4K。
+// level-asymmetry-allowed=1 让发送端可以用高于协商值的 level，硬件编码器自选 level 时不必对齐。
+constexpr int kH264HighPayloadType = 96;
+constexpr int kH264BaselinePayloadType = 97;
+constexpr const char *kH264HighFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034";
+constexpr const char *kH264BaselineFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034";
+
+thread_local const Peer *dispatchingPeer = nullptr;
+
+const char *roleName(int role) { return role == GORC_PEER_ROLE_CONTROLLER ? "主控端" : "被控端"; }
+
+int toPeerState(rtc::PeerConnection::State state) {
+    switch (state) {
+        case rtc::PeerConnection::State::New:
+            return GORC_PEER_STATE_NEW;
+        case rtc::PeerConnection::State::Connecting:
+            return GORC_PEER_STATE_CONNECTING;
+        case rtc::PeerConnection::State::Connected:
+            return GORC_PEER_STATE_CONNECTED;
+        case rtc::PeerConnection::State::Disconnected:
+            return GORC_PEER_STATE_DISCONNECTED;
+        case rtc::PeerConnection::State::Failed:
+            return GORC_PEER_STATE_FAILED;
+        case rtc::PeerConnection::State::Closed:
+            return GORC_PEER_STATE_CLOSED;
+    }
+    return GORC_PEER_STATE_FAILED;
+}
+
+const char *stateName(int state) {
+    static const char *const names[] = {"new", "connecting", "connected", "disconnected", "failed", "closed"};
+    return state >= 0 && state <= GORC_PEER_STATE_CLOSED ? names[state] : "unknown";
+}
+
+const char *candidateTypeName(rtc::Candidate::Type type) {
+    switch (type) {
+        case rtc::Candidate::Type::Host:
+            return "host";
+        case rtc::Candidate::Type::ServerReflexive:
+            return "srflx";
+        case rtc::Candidate::Type::PeerReflexive:
+            return "prflx";
+        case rtc::Candidate::Type::Relayed:
+            return "relay";
+        default:
+            return "unknown";
+    }
+}
+
+// docs/02 §5.1：任一方为 relay → 中继；双方都是 host → 局域网直连；其余为打洞成功的 P2P。
+int pathOf(rtc::Candidate::Type local, rtc::Candidate::Type remote) {
+    using Type = rtc::Candidate::Type;
+    if (local == Type::Relayed || remote == Type::Relayed) return GORC_PATH_RELAY;
+    if (local == Type::Host && remote == Type::Host) return GORC_PATH_LAN_DIRECT;
+    return GORC_PATH_P2P;
+}
+
+bool equalsIgnoreCase(const std::string &a, const std::string &b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
+
+// 对端 SDP 是不可信输入：解析失败按参数错误返回，异常消息可能带着 SDP 片段，不写进日志。
+bool parseDescription(const std::string &sdp, rtc::Description::Type type, std::optional<rtc::Description> &out) {
+    try {
+        out.emplace(sdp, type);
+        return true;
+    } catch (const std::exception &) {
+        log::warn(kTag, "无法解析对端的 SDP");
+        return false;
+    }
+}
+
+uint32_t randomSsrc() {
+    std::random_device device;
+    std::uniform_int_distribution<uint32_t> distribution(1, 0xFFFFFFF0u);
+    return distribution(device);
+}
+
+}  // namespace
+
+// ---- 回调闸门 ------------------------------------------------------------------------------------
+
+class Peer::GateEntry {
+public:
+    explicit GateEntry(Peer &peer) : peer_(peer), entered_(peer.enterGate()) {
+        if (entered_) {
+            previous_ = dispatchingPeer;
+            dispatchingPeer = &peer_;
+        }
+    }
+    ~GateEntry() {
+        if (!entered_) return;
+        dispatchingPeer = previous_;
+        peer_.leaveGate();
+    }
+    GateEntry(const GateEntry &) = delete;
+    GateEntry &operator=(const GateEntry &) = delete;
+    explicit operator bool() const { return entered_; }
+
+private:
+    Peer &peer_;
+    const bool entered_;
+    const Peer *previous_ = nullptr;
+};
+
+bool Peer::enterGate() {
+    std::lock_guard<std::mutex> lock(gateMutex_);
+    if (gateClosed_) return false;
+    ++inflight_;
+    return true;
+}
+
+void Peer::leaveGate() {
+    {
+        std::lock_guard<std::mutex> lock(gateMutex_);
+        --inflight_;
+    }
+    gateCondition_.notify_all();
+}
+
+template <typename Body>
+void Peer::dispatch(Body &&body) {
+    GateEntry entry(*this);
+    if (entry) body();
+}
+
+// ---- 创建 ----------------------------------------------------------------------------------------
+
+Peer::Peer(Key, int role, const gorc_peer_callbacks &callbacks, void *user)
+    : role_(role), callbacks_(callbacks), user_(user), receiverCounters_(std::make_shared<video::ReceiverCounters>()) {}
+
+Peer::~Peer() = default;
+
+int Peer::create(const gorc_peer_config &config, const gorc_peer_callbacks &callbacks, void *user,
+                 std::shared_ptr<Peer> &out) {
+    if (config.role != GORC_PEER_ROLE_CONTROLLER && config.role != GORC_PEER_ROLE_CONTROLLED) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    if (config.ice_transport_policy != GORC_ICE_POLICY_ALL && config.ice_transport_policy != GORC_ICE_POLICY_RELAY) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    if (config.channel_count > kMaxChannels || (config.channel_count > 0 && config.channels == nullptr)) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    if (config.ice_server_count > 0 && config.ice_servers == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+
+    std::vector<gorc_channel_spec> channels;
+    std::vector<std::string> labels;
+    std::set<int> ids;
+    for (size_t i = 0; i < config.channel_count; ++i) {
+        const gorc_channel_spec &spec = config.channels[i];
+        if (spec.id < 0 || spec.id > kMaxChannelId || !ids.insert(spec.id).second) return GORC_ERR_INVALID_ARGUMENT;
+        channels.push_back(spec);
+        labels.emplace_back(spec.label != nullptr ? spec.label : "");
+    }
+
+    prepareTransport();
+    rtc::Configuration configuration;
+    for (size_t i = 0; i < config.ice_server_count; ++i) {
+        const gorc_ice_server &server = config.ice_servers[i];
+        if (server.url == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+        try {
+            rtc::IceServer iceServer(server.url);
+            if (server.username != nullptr) iceServer.username = server.username;
+            if (server.credential != nullptr) iceServer.password = server.credential;
+            configuration.iceServers.push_back(std::move(iceServer));
+        } catch (const std::exception &) {
+            // 异常消息里带着服务器地址，不写进日志。
+            log::warn(kTag, "ICE 服务器地址格式不对（第 " + std::to_string(i + 1) + " 个）");
+            return GORC_ERR_INVALID_ARGUMENT;
+        }
+    }
+    if (config.bind_address != nullptr && config.bind_address[0] != '\0') {
+        configuration.bindAddress = std::string(config.bind_address);
+    }
+    configuration.iceTransportPolicy = config.ice_transport_policy == GORC_ICE_POLICY_RELAY
+                                           ? rtc::TransportPolicy::Relay
+                                           : rtc::TransportPolicy::All;
+    // docs/03 §6.6：每个连接一张一次性 ECDSA P-256 证书（libdatachannel 为每个 PeerConnection 生成）。
+    configuration.certificateType = rtc::CertificateType::Ecdsa;
+    configuration.disableAutoNegotiation = true;
+
+    auto peer = std::make_shared<Peer>(Key(), config.role, callbacks, user);
+    peer->initialize(configuration, channels, labels);
+    log::info(kTag, std::string("已创建对端连接（") + roleName(config.role) + "，数据通道 " +
+                        std::to_string(channels.size()) + " 条，ICE 服务器 " +
+                        std::to_string(configuration.iceServers.size()) + " 个）");
+    out = std::move(peer);
+    return GORC_OK;
+}
+
+void Peer::initialize(const rtc::Configuration &configuration, const std::vector<gorc_channel_spec> &channels,
+                      const std::vector<std::string> &labels) {
+    pc_ = std::make_shared<rtc::PeerConnection>(configuration);
+    std::weak_ptr<Peer> weak = weak_from_this();
+
+    pc_->onLocalCandidate([weak](rtc::Candidate candidate) {
+        auto self = weak.lock();
+        if (!self) return;
+        const std::string line = candidate.candidate();
+        const std::string mid = candidate.mid();
+        self->dispatch([&] {
+            if (self->callbacks_.on_local_candidate != nullptr) {
+                self->callbacks_.on_local_candidate(self->user_, line.c_str(), mid.c_str());
+            }
+        });
+    });
+    pc_->onStateChange([weak](rtc::PeerConnection::State state) {
+        if (auto self = weak.lock()) self->onStateChange(state);
+    });
+
+    for (size_t i = 0; i < channels.size(); ++i) {
+        const gorc_channel_spec &spec = channels[i];
+        rtc::DataChannelInit init;
+        init.negotiated = true;
+        init.id = static_cast<uint16_t>(spec.id);
+        init.reliability.unordered = spec.ordered == 0;
+        if (spec.max_retransmits >= 0) init.reliability.maxRetransmits = static_cast<unsigned int>(spec.max_retransmits);
+        auto channel = pc_->createDataChannel(labels[i], init);
+        const int id = spec.id;
+        channel->onOpen([weak, id] {
+            auto self = weak.lock();
+            if (!self) return;
+            self->dispatch([&] {
+                if (self->callbacks_.on_channel_open != nullptr) self->callbacks_.on_channel_open(self->user_, id);
+            });
+        });
+        channel->onClosed([weak, id] {
+            auto self = weak.lock();
+            if (!self) return;
+            self->dispatch([&] {
+                if (self->callbacks_.on_channel_closed != nullptr) self->callbacks_.on_channel_closed(self->user_, id);
+            });
+        });
+        channel->onMessage(
+            [weak, id](rtc::binary data) {
+                auto self = weak.lock();
+                if (!self) return;
+                self->dispatch([&] {
+                    if (self->callbacks_.on_channel_message != nullptr) {
+                        self->callbacks_.on_channel_message(self->user_, id, reinterpret_cast<const uint8_t *>(data.data()),
+                                                            data.size(), 1);
+                    }
+                });
+            },
+            [weak, id](std::string text) {
+                auto self = weak.lock();
+                if (!self) return;
+                self->dispatch([&] {
+                    if (self->callbacks_.on_channel_message != nullptr) {
+                        self->callbacks_.on_channel_message(self->user_, id, reinterpret_cast<const uint8_t *>(text.data()),
+                                                            text.size(), 0);
+                    }
+                });
+            });
+        channels_.emplace(id, std::move(channel));
+    }
+
+    if (role_ == GORC_PEER_ROLE_CONTROLLER) {
+        addReceiveTrack();
+    } else {
+        // 被控端的视频轨来自 offer：setRemoteDescription 期间同步回调，这里只记下，答复前再配置。
+        pc_->onTrack([weak](std::shared_ptr<rtc::Track> track) {
+            auto self = weak.lock();
+            if (!self || track->mid() != kVideoMid) return;
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->videoTrack_ = std::move(track);
+        });
+    }
+}
+
+// 主控端：recvonly 的 H.264 轨，组帧后交给渲染器；RtcpReceivingSession 负责接收报告与 PLI。
+void Peer::addReceiveTrack() {
+    rtc::Description::Video video(kVideoMid, rtc::Description::Direction::RecvOnly);
+    video.addH264Codec(kH264HighPayloadType, std::string(kH264HighFmtp));
+    video.addH264Codec(kH264BaselinePayloadType, std::string(kH264BaselineFmtp));
+    auto track = pc_->addTrack(video);
+    track->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>(rtc::NalUnit::Separator::LongStartSequence));
+    track->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
+    std::weak_ptr<Peer> weak = weak_from_this();
+    track->onFrame([weak](rtc::binary data, rtc::FrameInfo) {
+        if (auto self = weak.lock()) self->onVideoFrame(std::move(data));
+    });
+    track->onOpen([] { log::info(kTag, "视频轨已打开（接收）"); });
+    std::lock_guard<std::mutex> lock(mutex_);
+    videoTrack_ = std::move(track);
+}
+
+// 被控端：只保留选中的 H.264 负载类型，声明自己的 SSRC，并挂上发送链。
+void Peer::configureSendTrack() {
+    std::shared_ptr<rtc::Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        track = videoTrack_;
+    }
+    if (!track) {
+        log::warn(kTag, "offer 里没有视频轨，只建立数据通道");
+        return;
+    }
+    auto media = track->description();
+    std::optional<int> chosen;
+    for (int payloadType : media.payloadTypes()) {
+        const auto *map = media.rtpMap(payloadType);
+        if (map == nullptr || !equalsIgnoreCase(map->format, "H264")) continue;
+        const bool nonInterleaved = std::any_of(map->fmtps.begin(), map->fmtps.end(), [](const std::string &fmtp) {
+            return fmtp.find("packetization-mode=1") != std::string::npos;
+        });
+        if (nonInterleaved) {
+            chosen = payloadType;
+            break;
+        }
+    }
+    if (!chosen) {
+        log::warn(kTag, "offer 的视频轨没有可用的 H.264（packetization-mode=1），拒绝该轨");
+        media.markRemoved();
+        track->setDescription(std::move(media));
+        return;
+    }
+    for (int payloadType : media.payloadTypes()) {
+        if (payloadType != *chosen) media.removeRtpMap(payloadType);
+    }
+    const uint32_t ssrc = randomSsrc();
+    const std::string cname = "gorc";
+    media.addSSRC(ssrc, cname, std::string("gorc-stream"), std::string("gorc-video"));
+    track->setDescription(std::move(media));
+
+    auto rtpConfig =
+        std::make_shared<rtc::RtpPacketizationConfig>(ssrc, cname, static_cast<uint8_t>(*chosen),
+                                                      rtc::H264RtpPacketizer::ClockRate);
+    track->setMediaHandler(std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, rtpConfig));
+    track->chainMediaHandler(std::make_shared<rtc::RtcpSrReporter>(rtpConfig));
+    track->chainMediaHandler(std::make_shared<rtc::RtcpNackResponder>());
+    std::weak_ptr<Peer> weak = weak_from_this();
+    track->chainMediaHandler(std::make_shared<rtc::PliHandler>([weak] {
+        if (auto self = weak.lock()) {
+            log::debug(kTag, "收到关键帧请求（PLI/FIR）");
+            self->requestSourceKeyframe();
+        }
+    }));
+    // 视频源可能早于轨道打开就开始编码，那之前的帧都被丢掉了：打开时立即补一个关键帧。
+    track->onOpen([weak] {
+        log::info(kTag, "视频轨已打开（发送）");
+        if (auto self = weak.lock()) self->requestSourceKeyframe();
+    });
+    log::info(kTag, "视频发送：H.264，负载类型 " + std::to_string(*chosen));
+}
+
+// ---- 信令 ----------------------------------------------------------------------------------------
+
+int Peer::createOffer(std::string &sdp) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (localDescriptionSet_) return GORC_ERR_INVALID_STATE;
+        localDescriptionSet_ = true;
+    }
+    pc_->setLocalDescription(rtc::Description::Type::Offer);
+    auto description = pc_->localDescription();
+    if (!description) return GORC_ERR_INTERNAL;
+    sdp = std::string(*description);
+    log::info(kTag, "已生成 offer");
+    return GORC_OK;
+}
+
+int Peer::createAnswer(const std::string &offer, std::string &sdp) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLED) return GORC_ERR_INVALID_STATE;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (remoteDescriptionSet_) return GORC_ERR_INVALID_STATE;
+    }
+    std::optional<rtc::Description> description;
+    if (!parseDescription(offer, rtc::Description::Type::Offer, description)) return GORC_ERR_INVALID_ARGUMENT;
+    applyRemoteDescription(std::move(*description));
+    configureSendTrack();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        localDescriptionSet_ = true;
+    }
+    pc_->setLocalDescription(rtc::Description::Type::Answer);
+    auto answer = pc_->localDescription();
+    if (!answer) return GORC_ERR_INTERNAL;
+    sdp = std::string(*answer);
+    log::info(kTag, "已生成 answer");
+    return GORC_OK;
+}
+
+int Peer::setRemoteAnswer(const std::string &answer) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!localDescriptionSet_ || remoteDescriptionSet_) return GORC_ERR_INVALID_STATE;
+    }
+    std::optional<rtc::Description> description;
+    if (!parseDescription(answer, rtc::Description::Type::Answer, description)) return GORC_ERR_INVALID_ARGUMENT;
+    applyRemoteDescription(std::move(*description));
+    log::info(kTag, "已设置 answer");
+    return GORC_OK;
+}
+
+// 设置远端描述，再补上之前暂存的候选：对端的候选经同一条加密通道到达，但可能先于 offer/answer 被处理。
+void Peer::applyRemoteDescription(rtc::Description description) {
+    pc_->setRemoteDescription(std::move(description));
+    std::vector<rtc::Candidate> pending;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        remoteDescriptionSet_ = true;
+        pending.swap(pendingCandidates_);
+    }
+    for (auto &candidate : pending) pc_->addRemoteCandidate(std::move(candidate));
+}
+
+int Peer::addRemoteCandidate(const std::string &candidate, const std::string &mid) {
+    if (candidate.empty()) return GORC_OK;  // 对端收集结束；libjuice 不需要显式的结束标记
+    std::optional<rtc::Candidate> parsedCandidate;
+    try {
+        parsedCandidate.emplace(candidate, mid);
+    } catch (const std::exception &) {
+        log::warn(kTag, "无法解析对端的候选");  // 不记原文：候选里有完整地址
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    rtc::Candidate parsed = std::move(*parsedCandidate);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!remoteDescriptionSet_) {
+            // 上限防止对端在 answer 之前灌入大量候选。
+            if (pendingCandidates_.size() >= 64) return GORC_ERR_INVALID_STATE;
+            pendingCandidates_.push_back(std::move(parsed));
+            return GORC_OK;
+        }
+    }
+    pc_->addRemoteCandidate(std::move(parsed));
+    bool resolvePath = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        resolvePath = connected_ && remoteTypeUnresolved_;
+    }
+    if (resolvePath) {
+        GateEntry entry(*this);
+        if (entry) reportPath();
+    }
+    return GORC_OK;
+}
+
+int Peer::remoteFingerprint(std::string &out) {
+    const auto fingerprint = pc_->remoteFingerprint();
+    if (fingerprint.value.empty()) return GORC_ERR_NOT_FOUND;
+    out = rtc::CertificateFingerprint::AlgorithmIdentifier(fingerprint.algorithm) + " " + fingerprint.value;
+    return GORC_OK;
+}
+
+void Peer::onStateChange(rtc::PeerConnection::State state) {
+    GateEntry entry(*this);
+    if (!entry) return;
+    const int mapped = toPeerState(state);
+    log::info(kTag, std::string("连接状态：") + stateName(mapped));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connected_ = state == rtc::PeerConnection::State::Connected;
+        if (!connected_) reportedPath_.reset();
+    }
+    if (callbacks_.on_state_changed != nullptr) callbacks_.on_state_changed(user_, mapped);
+    if (state == rtc::PeerConnection::State::Connected) reportPath();
+}
+
+// Trickle ICE 下对端的连通性检查常常先于它的候选到达，于是选中的远端候选是 prflx（对端反射），
+// 实际上可能就是对方的主机地址。用已收到的远端候选按地址与端口还原真实类型；候选晚到时再报一次（docs/02 §5.1）。
+void Peer::reportPath() {
+    rtc::Candidate local;
+    rtc::Candidate remote;
+    if (!pc_->getSelectedCandidatePair(&local, &remote)) return;
+    rtc::Candidate::Type remoteType = remote.type();
+    if (remoteType == rtc::Candidate::Type::PeerReflexive) {
+        if (auto description = pc_->remoteDescription()) {
+            for (const auto &candidate : description->candidates()) {
+                if (candidate.type() != rtc::Candidate::Type::PeerReflexive && candidate.address() == remote.address() &&
+                    candidate.port() == remote.port()) {
+                    remoteType = candidate.type();
+                    break;
+                }
+            }
+        }
+    }
+    const int path = pathOf(local.type(), remoteType);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_) return;
+        remoteTypeUnresolved_ = remoteType == rtc::Candidate::Type::PeerReflexive;
+        if (reportedPath_ == path) return;
+        reportedPath_ = path;
+    }
+    log::info(kTag, std::string("选中候选对：") + candidateTypeName(local.type()) + " / " + candidateTypeName(remoteType));
+    if (callbacks_.on_path_changed != nullptr) callbacks_.on_path_changed(user_, path);
+}
+
+// ---- 数据通道 ------------------------------------------------------------------------------------
+
+int Peer::send(int channelId, const std::byte *data, size_t length, bool binary) {
+    auto it = channels_.find(channelId);
+    if (it == channels_.end()) return GORC_ERR_NOT_FOUND;
+    const auto &channel = it->second;
+    if (!channel->isOpen()) return GORC_ERR_NOT_CONNECTED;
+    if (length > channel->maxMessageSize()) return GORC_ERR_INVALID_ARGUMENT;
+    if (binary) {
+        channel->send(data, length);
+    } else {
+        channel->send(std::string(reinterpret_cast<const char *>(data), length));
+    }
+    return GORC_OK;
+}
+
+int Peer::bufferedAmount(int channelId, size_t &out) {
+    auto it = channels_.find(channelId);
+    if (it == channels_.end()) return GORC_ERR_NOT_FOUND;
+    out = it->second->bufferedAmount();
+    return GORC_OK;
+}
+
+// ---- 视频发送 ------------------------------------------------------------------------------------
+
+int Peer::startVideoSender(const video::SenderOptions &options) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLED) return GORC_ERR_INVALID_STATE;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (source_) return GORC_ERR_INVALID_STATE;
+    }
+    std::weak_ptr<Peer> weak = weak_from_this();
+    std::unique_ptr<video::EncodedVideoSource> source;
+    const int result = video::startVideoSource(
+        options,
+        [weak](std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe) {
+            if (auto self = weak.lock()) self->sendVideoFrame(std::move(frame), timestampSeconds, keyframe);
+        },
+        source);
+    if (result != GORC_OK) return result;
+    std::unique_ptr<video::EncodedVideoSource> raced;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (source_) {
+            raced = std::move(source);  // 并发的两次 start：保留先到的，后来的停掉
+        } else {
+            source_ = std::move(source);
+        }
+    }
+    if (raced) {
+        raced->stop();
+        return GORC_ERR_INVALID_STATE;
+    }
+    log::info(kTag, "视频发送已开始（" + std::to_string(options.fps) + " fps，长边 ≤ " +
+                        std::to_string(options.maxLongSide) + "，" + std::to_string(options.bitrateKbps) + " kbps）");
+    return GORC_OK;
+}
+
+int Peer::stopVideoSender() {
+    std::unique_ptr<video::EncodedVideoSource> source;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        source = std::move(source_);
+    }
+    if (source) {
+        source->stop();
+        log::info(kTag, "视频发送已停止（共 " + std::to_string(framesSent_.load()) + " 帧）");
+    }
+    return GORC_OK;
+}
+
+int Peer::requestKeyframe() {
+    requestSourceKeyframe();
+    return GORC_OK;
+}
+
+void Peer::requestSourceKeyframe() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (source_) source_->requestKeyframe();
+}
+
+void Peer::sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe) {
+    std::shared_ptr<rtc::Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        track = videoTrack_;
+    }
+    // 轨道打开前（ICE/DTLS 未完成）编出的帧直接丢弃，打开时会补关键帧。
+    if (!track || !track->isOpen()) return;
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    // RTP 时间戳从 0 附近开始：单调时钟的绝对秒数乘以 90 kHz 会超出 32 位。
+    if (!firstFrameTimestamp_) firstFrameTimestamp_ = timestampSeconds;
+    rtc::FrameInfo info(std::chrono::duration<double>(std::max(0.0, timestampSeconds - *firstFrameTimestamp_)));
+    info.isKeyFrame = keyframe;
+    try {
+        track->sendFrame(std::move(frame), info);
+        framesSent_.fetch_add(1, std::memory_order_relaxed);
+        if (keyframe) keyframesSent_.fetch_add(1, std::memory_order_relaxed);
+    } catch (const std::exception &error) {
+        // 轨道在检查之后关闭等竞态：丢掉这一帧即可，不影响后续。
+        log::debug(kTag, std::string("视频帧发送失败：") + error.what());
+    }
+}
+
+// ---- 视频接收 ------------------------------------------------------------------------------------
+
+int Peer::startVideoReceiver(void *renderTarget) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (renderer_) {
+            renderer_->setRenderTarget(renderTarget);
+            return GORC_OK;
+        }
+    }
+    std::weak_ptr<Peer> weak = weak_from_this();
+    std::unique_ptr<video::VideoRenderer> renderer;
+    const int result = video::startVideoRenderer(
+        renderTarget,
+        [weak] {
+            auto self = weak.lock();
+            if (!self) return;
+            std::shared_ptr<rtc::Track> track;
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                track = self->videoTrack_;
+            }
+            try {
+                if (track && track->isOpen()) track->requestKeyframe();
+            } catch (const std::exception &error) {
+                log::debug(kTag, std::string("发送关键帧请求失败：") + error.what());
+            }
+        },
+        receiverCounters_, renderer);
+    if (result != GORC_OK) return result;
+    std::unique_ptr<video::VideoRenderer> raced;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (renderer_) {
+            renderer_->setRenderTarget(renderTarget);
+            raced = std::move(renderer);
+        } else {
+            renderer_ = std::move(renderer);
+        }
+    }
+    if (raced) raced->stop();
+    log::info(kTag, renderTarget != nullptr ? "视频接收已开始（渲染到图层）" : "视频接收已开始（只解码）");
+    return GORC_OK;
+}
+
+int Peer::stopVideoReceiver() {
+    std::unique_ptr<video::VideoRenderer> renderer;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        renderer = std::move(renderer_);
+    }
+    if (renderer) {
+        renderer->stop();
+        log::info(kTag, "视频接收已停止（解码 " + std::to_string(receiverCounters_->framesDecoded.load()) + " 帧）");
+    }
+    return GORC_OK;
+}
+
+void Peer::onVideoFrame(rtc::binary &&frame) {
+    receiverCounters_->framesReceived.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (renderer_) renderer_->submit(std::move(frame));
+}
+
+void Peer::videoStats(gorc_video_stats &out) {
+    out.frames_sent = framesSent_.load();
+    out.keyframes_sent = keyframesSent_.load();
+    out.frames_received = receiverCounters_->framesReceived.load();
+    out.frames_decoded = receiverCounters_->framesDecoded.load();
+    out.frames_dropped = receiverCounters_->framesDropped.load();
+    out.width = receiverCounters_->width.load();
+    out.height = receiverCounters_->height.load();
+}
+
+// ---- 销毁 ------------------------------------------------------------------------------
+
+void Peer::closeGate() {
+    std::unique_lock<std::mutex> lock(gateMutex_);
+    gateClosed_ = true;
+    // 调用方在本连接的回调里销毁它时，当前线程自己就占着一个在途计数，不能等自己。
+    const int self = dispatchingPeer == this ? 1 : 0;
+    gateCondition_.wait(lock, [&] { return inflight_ <= self; });
+}
+
+void Peer::destroy() {
+    closeGate();
+    stopVideoSender();
+    stopVideoReceiver();
+    for (auto &entry : channels_) entry.second->resetCallbacks();
+    std::shared_ptr<rtc::Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        track.swap(videoTrack_);
+    }
+    if (track) track->resetCallbacks();
+    pc_->resetCallbacks();
+    pc_->close();
+    // 在调用方线程上释放 libdatachannel 对象；Peer 本身可能稍后在网络线程上随最后一个回调析构，那时已无重资源。
+    track.reset();
+    channels_.clear();
+    pc_.reset();
+    log::info(kTag, "对端连接已关闭");
+}
+
+}  // namespace gorc::transport

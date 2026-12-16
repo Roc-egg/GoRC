@@ -1,0 +1,298 @@
+package com.go.rc.core.engine
+
+import cnames.structs.gorc_peer
+import com.go.rc.core.engine.cinterop.gorc_channel_buffered_amount
+import com.go.rc.core.engine.cinterop.gorc_channel_send
+import com.go.rc.core.engine.cinterop.gorc_channel_spec
+import com.go.rc.core.engine.cinterop.gorc_free
+import com.go.rc.core.engine.cinterop.gorc_ice_server
+import com.go.rc.core.engine.cinterop.gorc_peer_add_remote_candidate
+import com.go.rc.core.engine.cinterop.gorc_peer_callbacks
+import com.go.rc.core.engine.cinterop.gorc_peer_config
+import com.go.rc.core.engine.cinterop.gorc_peer_create
+import com.go.rc.core.engine.cinterop.gorc_peer_create_answer
+import com.go.rc.core.engine.cinterop.gorc_peer_create_offer
+import com.go.rc.core.engine.cinterop.gorc_peer_destroy
+import com.go.rc.core.engine.cinterop.gorc_peer_remote_fingerprint
+import com.go.rc.core.engine.cinterop.gorc_peer_set_remote_answer
+import com.go.rc.core.engine.cinterop.gorc_screen_capture_permission
+import com.go.rc.core.engine.cinterop.gorc_video_get_stats
+import com.go.rc.core.engine.cinterop.gorc_video_receiver_start
+import com.go.rc.core.engine.cinterop.gorc_video_receiver_stop
+import com.go.rc.core.engine.cinterop.gorc_video_sender_config
+import com.go.rc.core.engine.cinterop.gorc_video_sender_request_keyframe
+import com.go.rc.core.engine.cinterop.gorc_video_sender_start
+import com.go.rc.core.engine.cinterop.gorc_video_sender_stop
+import com.go.rc.core.engine.cinterop.gorc_video_stats
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointed
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.MemScope
+import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.UByteVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.asStableRef
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.cstr
+import kotlinx.cinterop.get
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import platform.posix.size_t
+import platform.posix.size_tVar
+
+// iOS 与鸿蒙经 cinterop 直接调用 engine.h 的对端连接 API。回调的 user 指针是 Kotlin 回调对象的 StableRef，
+// gorc_peer_destroy 返回后（不再有回调）才释放。
+@OptIn(ExperimentalForeignApi::class)
+private object CinteropEngineRtc : EngineRtc {
+    override fun createPeer(
+        config: EnginePeerConfig,
+        callbacks: EnginePeerCallbacks,
+    ): EnginePeer =
+        memScoped {
+            val servers = if (config.iceServers.isEmpty()) null else allocArray<gorc_ice_server>(config.iceServers.size)
+            config.iceServers.forEachIndexed { index, server ->
+                servers!![index].url = server.url.cstr.ptr
+                servers[index].username = server.username?.cstr?.ptr
+                servers[index].credential = server.credential?.cstr?.ptr
+            }
+            val channels = if (config.channels.isEmpty()) null else allocArray<gorc_channel_spec>(config.channels.size)
+            config.channels.forEachIndexed { index, spec ->
+                channels!![index].id = spec.id
+                channels[index].label = spec.label.cstr.ptr
+                channels[index].ordered = if (spec.ordered) 1 else 0
+                channels[index].max_retransmits = spec.maxRetransmits ?: -1
+            }
+            val nativeConfig = alloc<gorc_peer_config>()
+            nativeConfig.role = config.role
+            nativeConfig.ice_servers = servers
+            nativeConfig.ice_server_count = config.iceServers.size.convert()
+            nativeConfig.ice_transport_policy = config.icePolicy
+            nativeConfig.channels = channels
+            nativeConfig.channel_count = config.channels.size.convert()
+            nativeConfig.bind_address = config.bindAddress?.cstr?.ptr
+            val nativeCallbacks = callbackTable()
+            val out = alloc<CPointerVar<gorc_peer>>()
+            val ref = StableRef.create(callbacks)
+            val result = gorc_peer_create(nativeConfig.ptr, nativeCallbacks.ptr, ref.asCPointer(), out.ptr)
+            val peer = out.value
+            if (result != 0 || peer == null) {
+                ref.dispose()
+                checkRtcResult(if (result != 0) result else -3, "创建对端连接")
+            }
+            CinteropEnginePeer(checkNotNull(peer), ref)
+        }
+
+    override fun screenCapturePermission(request: Boolean): Boolean? {
+        val result = gorc_screen_capture_permission(if (request) 1 else 0)
+        if (result == GORC_ERR_NOT_SUPPORTED) return null
+        return checkRtcResult(result, "查询屏幕采集权限") == 1
+    }
+
+    private fun MemScope.callbackTable(): gorc_peer_callbacks {
+        val table = alloc<gorc_peer_callbacks>()
+        table.on_local_candidate = onLocalCandidate
+        table.on_state_changed = onStateChanged
+        table.on_path_changed = onPathChanged
+        table.on_channel_open = onChannelOpen
+        table.on_channel_closed = onChannelClosed
+        table.on_channel_message = onChannelMessage
+        return table
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private class CinteropEnginePeer(
+    private val peer: CPointer<gorc_peer>,
+    private val callbacks: StableRef<EnginePeerCallbacks>,
+) : EnginePeer {
+    private val guard =
+        HandleGuard {
+            gorc_peer_destroy(peer)
+            callbacks.dispose()
+        }
+
+    override fun createOffer(): String = guard.use { takeString("生成 offer") { out -> gorc_peer_create_offer(peer, out) } }
+
+    override fun createAnswer(offer: String): String =
+        guard.use { takeString("生成 answer") { out -> gorc_peer_create_answer(peer, offer, out) } }
+
+    override fun setRemoteAnswer(answer: String) {
+        guard.use { checkRtcResult(gorc_peer_set_remote_answer(peer, answer), "设置 answer") }
+    }
+
+    override fun addRemoteCandidate(
+        candidate: String,
+        mid: String,
+    ) {
+        guard.use { checkRtcResult(gorc_peer_add_remote_candidate(peer, candidate, mid), "添加对端候选") }
+    }
+
+    override fun remoteFingerprint(): String? =
+        guard.use {
+            memScoped {
+                val out = alloc<CPointerVar<ByteVar>>()
+                val result = gorc_peer_remote_fingerprint(peer, out.ptr)
+                val value = out.value
+                try {
+                    if (result == GORC_ERR_NOT_FOUND) return@memScoped null
+                    checkRtcResult(result, "读取对端指纹")
+                    value?.toKString()
+                } finally {
+                    gorc_free(value)
+                }
+            }
+        }
+
+    override fun send(
+        channelId: Int,
+        data: ByteArray,
+        binary: Boolean,
+    ): Boolean =
+        guard.use {
+            val flag = if (binary) 1 else 0
+            val result =
+                if (data.isEmpty()) {
+                    gorc_channel_send(peer, channelId, null, 0u, flag)
+                } else {
+                    data.usePinned { gorc_channel_send(peer, channelId, it.addressOf(0).reinterpret(), data.size.convert(), flag) }
+                }
+            if (result == GORC_ERR_NOT_CONNECTED) return@use false
+            checkRtcResult(result, "数据通道 $channelId 发送")
+            true
+        }
+
+    override fun bufferedAmount(channelId: Int): Long =
+        guard.use {
+            memScoped {
+                val out = alloc<size_tVar>()
+                checkRtcResult(gorc_channel_buffered_amount(peer, channelId, out.ptr), "读取发送缓冲")
+                out.value.toLong()
+            }
+        }
+
+    override fun startVideoSender(config: EngineVideoSenderConfig) {
+        guard.use {
+            memScoped {
+                val nativeConfig = alloc<gorc_video_sender_config>()
+                nativeConfig.source = config.source
+                nativeConfig.max_long_side = config.maxLongSide
+                nativeConfig.fps = config.fps
+                nativeConfig.bitrate_kbps = config.bitrateKbps
+                nativeConfig.show_cursor = if (config.showCursor) 1 else 0
+                checkRtcResult(gorc_video_sender_start(peer, nativeConfig.ptr), "开始视频发送")
+            }
+        }
+    }
+
+    override fun stopVideoSender() {
+        guard.use { checkRtcResult(gorc_video_sender_stop(peer), "停止视频发送") }
+    }
+
+    override fun requestKeyframe() {
+        guard.use { checkRtcResult(gorc_video_sender_request_keyframe(peer), "请求关键帧") }
+    }
+
+    override fun startVideoReceiver(renderTarget: Long) {
+        guard.use { checkRtcResult(gorc_video_receiver_start(peer, renderTarget.toCPointer<CPointed>()), "开始视频接收") }
+    }
+
+    override fun stopVideoReceiver() {
+        guard.use { checkRtcResult(gorc_video_receiver_stop(peer), "停止视频接收") }
+    }
+
+    override fun videoStats(): EngineVideoStats =
+        guard.use {
+            memScoped {
+                val stats = alloc<gorc_video_stats>()
+                checkRtcResult(gorc_video_get_stats(peer, stats.ptr), "读取视频统计")
+                EngineVideoStats(
+                    framesSent = stats.frames_sent.toLong(),
+                    keyframesSent = stats.keyframes_sent.toLong(),
+                    framesReceived = stats.frames_received.toLong(),
+                    framesDecoded = stats.frames_decoded.toLong(),
+                    framesDropped = stats.frames_dropped.toLong(),
+                    width = stats.width,
+                    height = stats.height,
+                )
+            }
+        }
+
+    override fun destroy() = guard.close()
+
+    /** 引擎分配的字符串：转成 Kotlin 字符串后立即用 gorc_free 释放。 */
+    private inline fun takeString(
+        operation: String,
+        call: (CPointer<CPointerVar<ByteVar>>) -> Int,
+    ): String =
+        memScoped {
+            val out = alloc<CPointerVar<ByteVar>>()
+            val result = call(out.ptr)
+            val value = out.value
+            try {
+                checkRtcResult(result, operation)
+                checkNotNull(value?.toKString()) { "引擎没有返回 $operation 的结果" }
+            } finally {
+                gorc_free(value)
+            }
+        }
+}
+
+internal actual fun platformEngineRtc(): EngineRtc? = CinteropEngineRtc
+
+// 以下回调在引擎线程上触发（Kotlin/Native 自动把外来线程登记到运行时）。异常不能穿过 C 边界，只记录。
+
+@OptIn(ExperimentalForeignApi::class)
+private inline fun dispatch(
+    user: COpaquePointer?,
+    block: (EnginePeerCallbacks) -> Unit,
+) {
+    val callbacks = user?.asStableRef<EnginePeerCallbacks>()?.get() ?: return
+    try {
+        block(callbacks)
+    } catch (error: Throwable) {
+        forwardEngineLog(3, "rtc", "对端连接回调抛出异常：${error::class.simpleName}: ${error.message}")
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private val onLocalCandidate =
+    staticCFunction { user: COpaquePointer?, candidate: CPointer<ByteVar>?, mid: CPointer<ByteVar>? ->
+        dispatch(user) { it.onLocalCandidate(candidate?.toKString().orEmpty(), mid?.toKString().orEmpty()) }
+    }
+
+@OptIn(ExperimentalForeignApi::class)
+private val onStateChanged =
+    staticCFunction { user: COpaquePointer?, state: Int -> dispatch(user) { it.onStateChanged(state) } }
+
+@OptIn(ExperimentalForeignApi::class)
+private val onPathChanged =
+    staticCFunction { user: COpaquePointer?, path: Int -> dispatch(user) { it.onPathChanged(path) } }
+
+@OptIn(ExperimentalForeignApi::class)
+private val onChannelOpen =
+    staticCFunction { user: COpaquePointer?, channelId: Int -> dispatch(user) { it.onChannelOpen(channelId) } }
+
+@OptIn(ExperimentalForeignApi::class)
+private val onChannelClosed =
+    staticCFunction { user: COpaquePointer?, channelId: Int -> dispatch(user) { it.onChannelClosed(channelId) } }
+
+@OptIn(ExperimentalForeignApi::class)
+private val onChannelMessage =
+    staticCFunction { user: COpaquePointer?, channelId: Int, data: CPointer<UByteVar>?, length: size_t, binary: Int ->
+        dispatch(user) {
+            val bytes = if (data == null || length == 0uL) ByteArray(0) else data.reinterpret<ByteVar>().readBytes(length.toInt())
+            it.onChannelMessage(channelId, bytes, binary != 0)
+        }
+    }

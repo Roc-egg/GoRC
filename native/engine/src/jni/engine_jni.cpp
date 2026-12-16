@@ -11,6 +11,7 @@
 
 #include "gorc/engine.h"
 #include "jni/crypto_jni.hpp"
+#include "jni/rtc_jni.hpp"
 
 namespace {
 
@@ -244,5 +245,6 @@ extern "C" GORC_API jint JNI_OnLoad(JavaVM *vm, void *) {
         return JNI_ERR;
     }
     if (gorc::jni::registerCryptoNatives(env) != JNI_OK) return JNI_ERR;
+    if (!gorc::jni::registerRtcNatives(env)) return JNI_ERR;
     return JNI_VERSION_1_6;
 }

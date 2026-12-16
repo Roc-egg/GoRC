@@ -1,0 +1,362 @@
+// 对端连接、数据通道与视频的 JNI 绑定（Android 与桌面 JVM 共用），对应 Kotlin 的 com.go.rc.core.engine.EngineRtcJni。
+//
+// 与 engine_jni.cpp 分开：那边是生命周期、日志与密码学，这里只有传输与媒体的控制面（视频帧不经过 JNI，ADR-003）。
+// 回调从 libdatachannel 的网络线程进来，首次时把线程附加到 JVM，线程退出时自动分离。
+#include "jni/rtc_jni.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "gorc/engine.h"
+#if defined(GORC_WITH_JAWT)
+#include "platform/apple/jawt_layer_macos.hpp"
+#endif
+
+namespace gorc::jni {
+namespace {
+
+constexpr const char *kBridgeClass = "com/go/rc/core/engine/EngineRtcJni";
+constexpr const char *kCallbacksClass = "com/go/rc/core/engine/JniPeerCallbacks";
+
+JavaVM *javaVm = nullptr;
+
+struct CallbackMethods {
+    jmethodID onLocalCandidate = nullptr;  // (String, String)
+    jmethodID onStateChanged = nullptr;    // (int)
+    jmethodID onPathChanged = nullptr;     // (int)
+    jmethodID onChannelOpen = nullptr;     // (int)
+    jmethodID onChannelClosed = nullptr;   // (int)
+    jmethodID onChannelMessage = nullptr;  // (int, byte[], boolean)
+} methods;
+
+struct ThreadAttachment {
+    bool attached = false;
+    ~ThreadAttachment() {
+        if (attached && javaVm != nullptr) javaVm->DetachCurrentThread();
+    }
+};
+
+JNIEnv *currentEnv() {
+    if (javaVm == nullptr) return nullptr;
+    JNIEnv *env = nullptr;
+    const jint status = javaVm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_OK) return env;
+    if (status != JNI_EDETACHED) return nullptr;
+    thread_local ThreadAttachment attachment;
+#if defined(__ANDROID__)
+    if (javaVm->AttachCurrentThreadAsDaemon(&env, nullptr) != JNI_OK) return nullptr;
+#else
+    if (javaVm->AttachCurrentThreadAsDaemon(reinterpret_cast<void **>(&env), nullptr) != JNI_OK) return nullptr;
+#endif
+    attachment.attached = true;
+    return env;
+}
+
+/** gorc_peer 的 user 指针：持有 Kotlin 回调对象的全局引用，随 peerDestroy 释放。 */
+struct JniPeer {
+    gorc_peer *peer = nullptr;
+    jobject callbacks = nullptr;
+};
+
+JniPeer *fromHandle(jlong handle) { return reinterpret_cast<JniPeer *>(static_cast<intptr_t>(handle)); }
+
+// Kotlin 回调抛出的异常不能留在引擎线程上，否则后续 JNI 调用都是未定义行为；Kotlin 侧自己负责记录。
+void clearException(JNIEnv *env) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void onLocalCandidate(void *user, const char *candidate, const char *mid) {
+    JNIEnv *env = currentEnv();
+    if (env == nullptr) return;
+    jstring jCandidate = env->NewStringUTF(candidate);
+    jstring jMid = env->NewStringUTF(mid);
+    if (jCandidate != nullptr && jMid != nullptr) {
+        env->CallVoidMethod(static_cast<JniPeer *>(user)->callbacks, methods.onLocalCandidate, jCandidate, jMid);
+    }
+    clearException(env);
+    if (jCandidate != nullptr) env->DeleteLocalRef(jCandidate);
+    if (jMid != nullptr) env->DeleteLocalRef(jMid);
+}
+
+void callInt(void *user, jmethodID method, int value) {
+    JNIEnv *env = currentEnv();
+    if (env == nullptr) return;
+    env->CallVoidMethod(static_cast<JniPeer *>(user)->callbacks, method, static_cast<jint>(value));
+    clearException(env);
+}
+
+void onStateChanged(void *user, int state) { callInt(user, methods.onStateChanged, state); }
+void onPathChanged(void *user, int path) { callInt(user, methods.onPathChanged, path); }
+void onChannelOpen(void *user, int id) { callInt(user, methods.onChannelOpen, id); }
+void onChannelClosed(void *user, int id) { callInt(user, methods.onChannelClosed, id); }
+
+void onChannelMessage(void *user, int id, const uint8_t *data, size_t length, int binary) {
+    JNIEnv *env = currentEnv();
+    if (env == nullptr) return;
+    const auto size = static_cast<jsize>(length);
+    jbyteArray array = env->NewByteArray(size);
+    if (array != nullptr) {
+        if (size > 0) env->SetByteArrayRegion(array, 0, size, reinterpret_cast<const jbyte *>(data));
+        env->CallVoidMethod(static_cast<JniPeer *>(user)->callbacks, methods.onChannelMessage, static_cast<jint>(id),
+                            array, binary != 0 ? JNI_TRUE : JNI_FALSE);
+        env->DeleteLocalRef(array);
+    }
+    clearException(env);
+}
+
+std::string toUtf8(JNIEnv *env, jstring text) {
+    if (text == nullptr) return {};
+    const char *chars = env->GetStringUTFChars(text, nullptr);
+    std::string result = chars != nullptr ? chars : "";
+    if (chars != nullptr) env->ReleaseStringUTFChars(text, chars);
+    return result;
+}
+
+// 可空字符串数组元素：null 映射为“没有”，与 C 结构体里的 NULL 对应。
+std::vector<std::string> stringArray(JNIEnv *env, jobjectArray array, std::vector<bool> &present) {
+    std::vector<std::string> values;
+    const jsize count = array != nullptr ? env->GetArrayLength(array) : 0;
+    for (jsize i = 0; i < count; ++i) {
+        auto element = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+        present.push_back(element != nullptr);
+        values.push_back(toUtf8(env, element));
+        if (element != nullptr) env->DeleteLocalRef(element);
+    }
+    return values;
+}
+
+jint peerCreate(JNIEnv *env, jclass, jint role, jobjectArray iceUrls, jobjectArray iceUsernames,
+                jobjectArray iceCredentials, jint icePolicy, jintArray channelIds, jobjectArray channelLabels,
+                jbooleanArray channelOrdered, jintArray channelMaxRetransmits, jstring bindAddress, jobject callbacks,
+                jlongArray handleOut) {
+    if (callbacks == nullptr || handleOut == nullptr || env->GetArrayLength(handleOut) < 1) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<bool> urlPresent, usernamePresent, credentialPresent, labelPresent;
+    const auto urls = stringArray(env, iceUrls, urlPresent);
+    const auto usernames = stringArray(env, iceUsernames, usernamePresent);
+    const auto credentials = stringArray(env, iceCredentials, credentialPresent);
+    if (usernames.size() != urls.size() || credentials.size() != urls.size()) return GORC_ERR_INVALID_ARGUMENT;
+    std::vector<gorc_ice_server> servers(urls.size());
+    for (size_t i = 0; i < urls.size(); ++i) {
+        if (!urlPresent[i]) return GORC_ERR_INVALID_ARGUMENT;
+        servers[i].url = urls[i].c_str();
+        servers[i].username = usernamePresent[i] ? usernames[i].c_str() : nullptr;
+        servers[i].credential = credentialPresent[i] ? credentials[i].c_str() : nullptr;
+    }
+
+    const auto labels = stringArray(env, channelLabels, labelPresent);
+    const jsize channelCount = channelIds != nullptr ? env->GetArrayLength(channelIds) : 0;
+    if (static_cast<size_t>(channelCount) != labels.size() || channelOrdered == nullptr ||
+        channelMaxRetransmits == nullptr || env->GetArrayLength(channelOrdered) != channelCount ||
+        env->GetArrayLength(channelMaxRetransmits) != channelCount) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<jint> ids(static_cast<size_t>(channelCount));
+    std::vector<jboolean> ordered(static_cast<size_t>(channelCount));
+    std::vector<jint> retransmits(static_cast<size_t>(channelCount));
+    if (channelCount > 0) {
+        env->GetIntArrayRegion(channelIds, 0, channelCount, ids.data());
+        env->GetBooleanArrayRegion(channelOrdered, 0, channelCount, ordered.data());
+        env->GetIntArrayRegion(channelMaxRetransmits, 0, channelCount, retransmits.data());
+    }
+    std::vector<gorc_channel_spec> channels(static_cast<size_t>(channelCount));
+    for (size_t i = 0; i < channels.size(); ++i) {
+        channels[i].id = static_cast<int>(ids[i]);
+        channels[i].label = labels[i].c_str();
+        channels[i].ordered = ordered[i] ? 1 : 0;
+        channels[i].max_retransmits = static_cast<int>(retransmits[i]);
+    }
+    const std::string bind = toUtf8(env, bindAddress);
+
+    gorc_peer_config config{};
+    config.role = static_cast<int>(role);
+    config.ice_servers = servers.data();
+    config.ice_server_count = servers.size();
+    config.ice_transport_policy = static_cast<int>(icePolicy);
+    config.channels = channels.data();
+    config.channel_count = channels.size();
+    config.bind_address = bindAddress != nullptr ? bind.c_str() : nullptr;
+
+    gorc_peer_callbacks peerCallbacks{};
+    peerCallbacks.on_local_candidate = onLocalCandidate;
+    peerCallbacks.on_state_changed = onStateChanged;
+    peerCallbacks.on_path_changed = onPathChanged;
+    peerCallbacks.on_channel_open = onChannelOpen;
+    peerCallbacks.on_channel_closed = onChannelClosed;
+    peerCallbacks.on_channel_message = onChannelMessage;
+
+    auto wrapper = std::make_unique<JniPeer>();
+    wrapper->callbacks = env->NewGlobalRef(callbacks);
+    if (wrapper->callbacks == nullptr) return GORC_ERR_INTERNAL;
+    const int result = gorc_peer_create(&config, &peerCallbacks, wrapper.get(), &wrapper->peer);
+    if (result != GORC_OK) {
+        env->DeleteGlobalRef(wrapper->callbacks);
+        return result;
+    }
+    const jlong handle = static_cast<jlong>(reinterpret_cast<intptr_t>(wrapper.release()));
+    env->SetLongArrayRegion(handleOut, 0, 1, &handle);
+    return GORC_OK;
+}
+
+// SDP 与指纹都是 ASCII，NewStringUTF 的 Modified UTF-8 不会出问题。
+jstring takeString(JNIEnv *env, int result, char *value, jintArray status) {
+    const jint code = result;
+    if (status != nullptr && env->GetArrayLength(status) > 0) env->SetIntArrayRegion(status, 0, 1, &code);
+    jstring text = result == GORC_OK && value != nullptr ? env->NewStringUTF(value) : nullptr;
+    gorc_free(value);
+    return text;
+}
+
+jstring peerCreateOffer(JNIEnv *env, jclass, jlong handle, jintArray status) {
+    char *sdp = nullptr;
+    const int result = gorc_peer_create_offer(fromHandle(handle)->peer, &sdp);
+    return takeString(env, result, sdp, status);
+}
+
+jstring peerCreateAnswer(JNIEnv *env, jclass, jlong handle, jstring offer, jintArray status) {
+    char *sdp = nullptr;
+    const int result = gorc_peer_create_answer(fromHandle(handle)->peer, toUtf8(env, offer).c_str(), &sdp);
+    return takeString(env, result, sdp, status);
+}
+
+jint peerSetRemoteAnswer(JNIEnv *env, jclass, jlong handle, jstring answer) {
+    return gorc_peer_set_remote_answer(fromHandle(handle)->peer, toUtf8(env, answer).c_str());
+}
+
+jint peerAddRemoteCandidate(JNIEnv *env, jclass, jlong handle, jstring candidate, jstring mid) {
+    return gorc_peer_add_remote_candidate(fromHandle(handle)->peer, toUtf8(env, candidate).c_str(),
+                                          toUtf8(env, mid).c_str());
+}
+
+jstring peerRemoteFingerprint(JNIEnv *env, jclass, jlong handle, jintArray status) {
+    char *fingerprint = nullptr;
+    const int result = gorc_peer_remote_fingerprint(fromHandle(handle)->peer, &fingerprint);
+    return takeString(env, result, fingerprint, status);
+}
+
+// 先销毁连接（返回后不再有回调），再释放回调对象的全局引用。
+void peerDestroy(JNIEnv *env, jclass, jlong handle) {
+    std::unique_ptr<JniPeer> wrapper(fromHandle(handle));
+    if (!wrapper) return;
+    gorc_peer_destroy(wrapper->peer);
+    env->DeleteGlobalRef(wrapper->callbacks);
+}
+
+jint channelSend(JNIEnv *env, jclass, jlong handle, jint channelId, jbyteArray data, jboolean binary) {
+    const jsize length = data != nullptr ? env->GetArrayLength(data) : 0;
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    if (length > 0) env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte *>(bytes.data()));
+    return gorc_channel_send(fromHandle(handle)->peer, static_cast<int>(channelId), bytes.data(), bytes.size(),
+                             binary ? 1 : 0);
+}
+
+jlong channelBufferedAmount(JNIEnv *, jclass, jlong handle, jint channelId) {
+    size_t amount = 0;
+    const int result = gorc_channel_buffered_amount(fromHandle(handle)->peer, static_cast<int>(channelId), &amount);
+    return result == GORC_OK ? static_cast<jlong>(amount) : static_cast<jlong>(result);
+}
+
+jint videoSenderStart(JNIEnv *, jclass, jlong handle, jint source, jint maxLongSide, jint fps, jint bitrateKbps,
+                      jboolean showCursor) {
+    gorc_video_sender_config config{};
+    config.source = static_cast<int>(source);
+    config.max_long_side = static_cast<int>(maxLongSide);
+    config.fps = static_cast<int>(fps);
+    config.bitrate_kbps = static_cast<int>(bitrateKbps);
+    config.show_cursor = showCursor ? 1 : 0;
+    return gorc_video_sender_start(fromHandle(handle)->peer, &config);
+}
+
+jint videoSenderStop(JNIEnv *, jclass, jlong handle) { return gorc_video_sender_stop(fromHandle(handle)->peer); }
+
+jint videoSenderRequestKeyframe(JNIEnv *, jclass, jlong handle) {
+    return gorc_video_sender_request_keyframe(fromHandle(handle)->peer);
+}
+
+jint videoReceiverStart(JNIEnv *, jclass, jlong handle, jlong renderTarget) {
+    return gorc_video_receiver_start(fromHandle(handle)->peer,
+                                     reinterpret_cast<void *>(static_cast<intptr_t>(renderTarget)));
+}
+
+jint videoReceiverStop(JNIEnv *, jclass, jlong handle) { return gorc_video_receiver_stop(fromHandle(handle)->peer); }
+
+// out：framesSent, keyframesSent, framesReceived, framesDecoded, framesDropped, width, height。
+jint videoStats(JNIEnv *env, jclass, jlong handle, jlongArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 7) return GORC_ERR_INVALID_ARGUMENT;
+    gorc_video_stats stats{};
+    const int result = gorc_video_get_stats(fromHandle(handle)->peer, &stats);
+    if (result != GORC_OK) return result;
+    const jlong values[] = {static_cast<jlong>(stats.frames_sent),     static_cast<jlong>(stats.keyframes_sent),
+                            static_cast<jlong>(stats.frames_received), static_cast<jlong>(stats.frames_decoded),
+                            static_cast<jlong>(stats.frames_dropped),  stats.width,
+                            stats.height};
+    env->SetLongArrayRegion(out, 0, 7, values);
+    return GORC_OK;
+}
+
+jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
+    return gorc_screen_capture_permission(request ? 1 : 0);
+}
+
+#define GORC_NATIVE(name, signature) \
+    { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
+
+const JNINativeMethod kMethods[] = {
+    GORC_NATIVE(peerCreate,
+                "(I[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;I[I[Ljava/lang/String;[Z[ILjava/lang/"
+                "String;Lcom/go/rc/core/engine/JniPeerCallbacks;[J)I"),
+    GORC_NATIVE(peerCreateOffer, "(J[I)Ljava/lang/String;"),
+    GORC_NATIVE(peerCreateAnswer, "(JLjava/lang/String;[I)Ljava/lang/String;"),
+    GORC_NATIVE(peerSetRemoteAnswer, "(JLjava/lang/String;)I"),
+    GORC_NATIVE(peerAddRemoteCandidate, "(JLjava/lang/String;Ljava/lang/String;)I"),
+    GORC_NATIVE(peerRemoteFingerprint, "(J[I)Ljava/lang/String;"),
+    GORC_NATIVE(peerDestroy, "(J)V"),
+    GORC_NATIVE(channelSend, "(JI[BZ)I"),
+    GORC_NATIVE(channelBufferedAmount, "(JI)J"),
+    GORC_NATIVE(videoSenderStart, "(JIIIIZ)I"),
+    GORC_NATIVE(videoSenderStop, "(J)I"),
+    GORC_NATIVE(videoSenderRequestKeyframe, "(J)I"),
+    GORC_NATIVE(videoReceiverStart, "(JJ)I"),
+    GORC_NATIVE(videoReceiverStop, "(J)I"),
+    GORC_NATIVE(videoStats, "(J[J)I"),
+    GORC_NATIVE(screenCapturePermission, "(Z)I"),
+};
+
+#undef GORC_NATIVE
+
+bool lookupCallbackMethods(JNIEnv *env) {
+    jclass callbacksClass = env->FindClass(kCallbacksClass);
+    if (callbacksClass == nullptr) return false;
+    methods.onLocalCandidate =
+        env->GetMethodID(callbacksClass, "onLocalCandidate", "(Ljava/lang/String;Ljava/lang/String;)V");
+    methods.onStateChanged = env->GetMethodID(callbacksClass, "onStateChanged", "(I)V");
+    methods.onPathChanged = env->GetMethodID(callbacksClass, "onPathChanged", "(I)V");
+    methods.onChannelOpen = env->GetMethodID(callbacksClass, "onChannelOpen", "(I)V");
+    methods.onChannelClosed = env->GetMethodID(callbacksClass, "onChannelClosed", "(I)V");
+    methods.onChannelMessage = env->GetMethodID(callbacksClass, "onChannelMessage", "(I[BZ)V");
+    env->DeleteLocalRef(callbacksClass);
+    return methods.onLocalCandidate != nullptr && methods.onStateChanged != nullptr &&
+           methods.onPathChanged != nullptr && methods.onChannelOpen != nullptr &&
+           methods.onChannelClosed != nullptr && methods.onChannelMessage != nullptr;
+}
+
+}  // namespace
+
+bool registerRtcNatives(JNIEnv *env) {
+    if (env->GetJavaVM(&javaVm) != JNI_OK) return false;
+    if (!lookupCallbackMethods(env)) return false;
+    jclass bridge = env->FindClass(kBridgeClass);
+    if (bridge == nullptr) return false;
+    const bool registered =
+        env->RegisterNatives(bridge, kMethods, sizeof(kMethods) / sizeof(kMethods[0])) == JNI_OK;
+    env->DeleteLocalRef(bridge);
+    if (!registered) return false;
+#if defined(GORC_WITH_JAWT)
+    if (!gorc::platform::registerJawtNatives(env)) return false;
+#endif
+    return true;
+}
+
+}  // namespace gorc::jni

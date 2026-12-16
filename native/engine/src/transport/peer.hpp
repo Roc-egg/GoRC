@@ -1,0 +1,113 @@
+// 对端连接（engine.h 的 gorc_peer_* / gorc_channel_* / gorc_video_*）：libdatachannel 的 PeerConnection、
+// 预协商数据通道与 H.264 视频轨，以及挂在视频轨上的平台视频源 / 渲染器。
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <rtc/rtc.hpp>
+#include <string>
+#include <vector>
+
+#include "gorc/engine.h"
+#include "video/video_pipeline.hpp"
+
+namespace gorc::transport {
+
+class Peer : public std::enable_shared_from_this<Peer> {
+public:
+    /** 校验配置并创建连接；失败返回 GORC_ERR_*。 */
+    static int create(const gorc_peer_config &config, const gorc_peer_callbacks &callbacks, void *user,
+                      std::shared_ptr<Peer> &out);
+
+private:
+    // 只有 create 能构造 Key：make_shared 需要公开的构造函数，用私有的 Key 限制调用方。
+    struct Key {
+        explicit Key() = default;
+    };
+
+public:
+    Peer(Key, int role, const gorc_peer_callbacks &callbacks, void *user);
+    ~Peer();
+    Peer(const Peer &) = delete;
+    Peer &operator=(const Peer &) = delete;
+
+    int createOffer(std::string &sdp);
+    int createAnswer(const std::string &offer, std::string &sdp);
+    int setRemoteAnswer(const std::string &answer);
+    int addRemoteCandidate(const std::string &candidate, const std::string &mid);
+    int remoteFingerprint(std::string &out);
+
+    int send(int channelId, const std::byte *data, size_t length, bool binary);
+    int bufferedAmount(int channelId, size_t &out);
+
+    int startVideoSender(const video::SenderOptions &options);
+    int stopVideoSender();
+    int requestKeyframe();
+    int startVideoReceiver(void *renderTarget);
+    int stopVideoReceiver();
+    void videoStats(gorc_video_stats &out);
+
+    /** 关闭连接、停止视频并等待在途回调结束（回调线程上调用时不等自己）；之后不再有回调。 */
+    void destroy();
+
+private:
+    void initialize(const rtc::Configuration &configuration, const std::vector<gorc_channel_spec> &channels,
+                    const std::vector<std::string> &labels);
+    void addReceiveTrack();
+    void configureSendTrack();
+    void applyRemoteDescription(rtc::Description description);
+    void onStateChange(rtc::PeerConnection::State state);
+    void reportPath();
+    void onVideoFrame(rtc::binary &&frame);
+    void sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe);
+    void requestSourceKeyframe();
+
+    // 回调闸门：gorc_peer_destroy 之后不得再回调调用方，又不能持锁回调（docs/05 §5）。
+    // 用在途计数代替锁：destroy 关闸后等计数归零。
+    // 回调线程上访问 pc_ 等成员的代码也要先进闸，destroy 才能安全地释放它们。
+    class GateEntry;
+    bool enterGate();
+    void leaveGate();
+    template <typename Body>
+    void dispatch(Body &&body);
+    void closeGate();
+
+    const int role_;
+    const gorc_peer_callbacks callbacks_;
+    void *const user_;
+
+    std::shared_ptr<rtc::PeerConnection> pc_;
+    // 创建后只读：通道在构造时全部建好，之后只查不改。
+    std::map<int, std::shared_ptr<rtc::DataChannel>> channels_;
+
+    std::mutex mutex_;
+    bool localDescriptionSet_ = false;
+    bool remoteDescriptionSet_ = false;
+    std::vector<rtc::Candidate> pendingCandidates_;
+    bool connected_ = false;
+    std::optional<int> reportedPath_;
+    bool remoteTypeUnresolved_ = false;
+    std::shared_ptr<rtc::Track> videoTrack_;
+    std::unique_ptr<video::EncodedVideoSource> source_;
+    std::unique_ptr<video::VideoRenderer> renderer_;
+
+    // 视频轨发送：编码回调可能来自不同线程，打包器内部的序号不是线程安全的。
+    std::mutex sendMutex_;
+    std::optional<double> firstFrameTimestamp_;
+
+    std::atomic<uint64_t> framesSent_{0};
+    std::atomic<uint64_t> keyframesSent_{0};
+    std::shared_ptr<video::ReceiverCounters> receiverCounters_;
+
+    std::mutex gateMutex_;
+    std::condition_variable gateCondition_;
+    bool gateClosed_ = false;
+    int inflight_ = 0;
+};
+
+}  // namespace gorc::transport

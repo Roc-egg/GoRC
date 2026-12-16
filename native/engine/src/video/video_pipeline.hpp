@@ -1,0 +1,76 @@
+// 视频发送与接收的平台无关接口（docs/02 §4.1 的 video/send、video/recv）。
+//
+// 传输层（transport/peer.cpp）只认识“编码好的 Annex-B 帧”：发送端由平台实现采集与硬件编码后交上来，
+// 接收端把组好的帧交给平台实现解码与渲染。各平台实现放在 platform/<平台>/，没有实现的平台由
+// platform/video_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace gorc::video {
+
+/** 发送端参数（engine.h 的 gorc_video_sender_config，已填好默认值）。 */
+struct SenderOptions {
+    int source = 0;  // GORC_VIDEO_SOURCE_*
+    int maxLongSide = 1920;
+    int fps = 60;
+    int bitrateKbps = 12000;
+    bool showCursor = true;
+};
+
+/**
+ * 编码帧出口：Annex-B（00 00 00 01 起始码）的一整帧，关键帧前面带 SPS/PPS；
+ * timestampSeconds 为采集时刻（单调时钟秒），决定 RTP 时间戳。在编码器回调线程上调用，不得阻塞。
+ */
+using EncodedFrameSink = std::function<void(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe)>;
+
+/** 一个正在运行的“采集 + 编码”源。 */
+class EncodedVideoSource {
+public:
+    virtual ~EncodedVideoSource() = default;
+    /** 让下一帧编为关键帧；画面静止时也要尽快重发最后一帧，接收端才能起播。 */
+    virtual void requestKeyframe() = 0;
+    /** 停止采集与编码；返回后不再调用 sink。 */
+    virtual void stop() = 0;
+};
+
+/** 创建并启动视频源；失败返回 GORC_ERR_*。 */
+int startVideoSource(const SenderOptions &options, EncodedFrameSink sink, std::unique_ptr<EncodedVideoSource> &out);
+
+/** 屏幕采集权限（engine.h 的 gorc_screen_capture_permission）。 */
+int screenCapturePermission(bool request);
+
+/** 接收端统计；解码器在自己的线程上更新，gorc_video_get_stats 随时读取。 */
+struct ReceiverCounters {
+    std::atomic<uint64_t> framesReceived{0};
+    std::atomic<uint64_t> framesDecoded{0};
+    std::atomic<uint64_t> framesDropped{0};
+    std::atomic<int> width{0};
+    std::atomic<int> height{0};
+};
+
+/** 一个正在运行的“解码 + 渲染”器。 */
+class VideoRenderer {
+public:
+    virtual ~VideoRenderer() = default;
+    /** 送入组好的一帧（Annex-B）；在网络线程上调用，实现方只入队、不解码。 */
+    virtual void submit(std::vector<std::byte> &&frame) = 0;
+    /** 更换渲染目标（平台图层），nullptr 表示只解码不显示。 */
+    virtual void setRenderTarget(void *target) = 0;
+    /** 停止解码并移除图层；返回后不再调用 requestKeyframe。 */
+    virtual void stop() = 0;
+};
+
+/**
+ * 创建解码渲染器。requestKeyframe 在需要关键帧时调用（起播、解码失败），由传输层发 PLI；
+ * counters 由调用方持有，生命周期长于渲染器。
+ */
+int startVideoRenderer(void *renderTarget, std::function<void()> requestKeyframe,
+                       std::shared_ptr<ReceiverCounters> counters, std::unique_ptr<VideoRenderer> &out);
+
+}  // namespace gorc::video

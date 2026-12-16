@@ -53,12 +53,12 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - `core/model`：`DeviceId`（Luhn）、`QualityMode`、`CodecNegotiation`、`DevicePlatform.capabilities`、`SessionPermission`
 - `core/protocol`：`SignalMessage`、`PeerMessage`/`SealedBody`、`ControlMessage`、`DataChannelSpec`、`realtime/RealtimeCodec`
 - `core/crypto`：`CryptoProvider`（原生经 `platformCryptoProvider()` 调引擎）、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`/`LockoutTracker`、`SafetyNumber`、`Spake2Plus`（RFC 9383）、`SealedChannel`、`IdentityProof`
-- `core/rtc`：`RtcEngine` 等 WebRTC 抽象
+- `core/rtc`：`RtcEngine` 等 WebRTC 抽象；`platformRtcEngine()`（engineBackedMain，经 core:engine 的 `EngineRtc` 绑定）
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）
 - `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）
 - `core/signal`：`SignalClient`（认证、心跳、重连、lookup、relay）、`SignalState`、`SignalUrl`（ws/wss 地址规则）、`SignalTransport` / `ktorSignalTransport()`
 - `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
 - `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
-- `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel、回环自检）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储）、`src/jni`、`test/`（ctest）
+- `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel：回环自检、对端连接 peer.cpp）、`src/video`（视频接口）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储；apple/ 的 macOS 采集、编解码、渲染与 JAWT 图层）、`src/jni`、`test/`（ctest）
 - `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包

@@ -1,0 +1,177 @@
+// C API 入口：对端连接、数据通道与视频（engine.h）。参数校验与异常拦截在这里，C++ 异常不得穿过 C 边界。
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+
+#include "gorc/engine.h"
+#include "transport/peer.hpp"
+#include "util/log.hpp"
+#include "video/video_pipeline.hpp"
+
+struct gorc_peer {
+    std::shared_ptr<gorc::transport::Peer> peer;
+};
+
+namespace {
+
+constexpr const char *kTag = "engine";
+
+template <typename Body>
+int guarded(const char *operation, Body body) {
+    try {
+        return body();
+    } catch (const std::exception &error) {
+        // libdatachannel 的异常消息可能带 SDP 片段或地址，只记操作名与异常类型的大致信息（地址会被打码）。
+        gorc::log::error(kTag, std::string(operation) + " 异常：" + error.what());
+    } catch (...) {
+        gorc::log::error(kTag, std::string(operation) + " 未知异常");
+    }
+    return GORC_ERR_INTERNAL;
+}
+
+// 交给调用方的字符串用 malloc 分配，由 gorc_free 释放：调用方（JNI、Kotlin/Native）不链接 C++ 运行时的 delete。
+int copyOut(const std::string &value, char **out) {
+    auto *buffer = static_cast<char *>(std::malloc(value.size() + 1));
+    if (buffer == nullptr) return GORC_ERR_INTERNAL;
+    std::memcpy(buffer, value.c_str(), value.size() + 1);
+    *out = buffer;
+    return GORC_OK;
+}
+
+}  // namespace
+
+extern "C" {
+
+GORC_API int gorc_peer_create(const gorc_peer_config *config, const gorc_peer_callbacks *callbacks, void *user,
+                              gorc_peer **out) {
+    if (config == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    *out = nullptr;
+    return guarded("创建对端连接", [&] {
+        gorc_peer_callbacks copied{};
+        if (callbacks != nullptr) copied = *callbacks;
+        std::shared_ptr<gorc::transport::Peer> peer;
+        const int result = gorc::transport::Peer::create(*config, copied, user, peer);
+        if (result != GORC_OK) return result;
+        auto handle = std::make_unique<gorc_peer>();
+        handle->peer = std::move(peer);
+        *out = handle.release();
+        return GORC_OK;
+    });
+}
+
+GORC_API int gorc_peer_create_offer(gorc_peer *peer, char **sdp_out) {
+    if (peer == nullptr || sdp_out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    *sdp_out = nullptr;
+    return guarded("生成 offer", [&] {
+        std::string sdp;
+        const int result = peer->peer->createOffer(sdp);
+        return result == GORC_OK ? copyOut(sdp, sdp_out) : result;
+    });
+}
+
+GORC_API int gorc_peer_create_answer(gorc_peer *peer, const char *offer_sdp, char **sdp_out) {
+    if (peer == nullptr || offer_sdp == nullptr || sdp_out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    *sdp_out = nullptr;
+    return guarded("生成 answer", [&] {
+        std::string sdp;
+        const int result = peer->peer->createAnswer(offer_sdp, sdp);
+        return result == GORC_OK ? copyOut(sdp, sdp_out) : result;
+    });
+}
+
+GORC_API int gorc_peer_set_remote_answer(gorc_peer *peer, const char *answer_sdp) {
+    if (peer == nullptr || answer_sdp == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("设置 answer", [&] { return peer->peer->setRemoteAnswer(answer_sdp); });
+}
+
+GORC_API int gorc_peer_add_remote_candidate(gorc_peer *peer, const char *candidate, const char *mid) {
+    if (peer == nullptr || candidate == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("添加对端候选",
+                   [&] { return peer->peer->addRemoteCandidate(candidate, mid != nullptr ? mid : ""); });
+}
+
+GORC_API int gorc_peer_remote_fingerprint(gorc_peer *peer, char **out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    *out = nullptr;
+    return guarded("读取对端指纹", [&] {
+        std::string fingerprint;
+        const int result = peer->peer->remoteFingerprint(fingerprint);
+        return result == GORC_OK ? copyOut(fingerprint, out) : result;
+    });
+}
+
+GORC_API void gorc_peer_destroy(gorc_peer *peer) {
+    if (peer == nullptr) return;
+    std::unique_ptr<gorc_peer> handle(peer);
+    guarded("关闭对端连接", [&] {
+        handle->peer->destroy();
+        return GORC_OK;
+    });
+}
+
+GORC_API void gorc_free(void *pointer) { std::free(pointer); }
+
+GORC_API int gorc_channel_send(gorc_peer *peer, int channel_id, const uint8_t *data, size_t length, int binary) {
+    if (peer == nullptr || (data == nullptr && length > 0)) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("数据通道发送", [&] {
+        return peer->peer->send(channel_id, reinterpret_cast<const std::byte *>(data), length, binary != 0);
+    });
+}
+
+GORC_API int gorc_channel_buffered_amount(gorc_peer *peer, int channel_id, size_t *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取发送缓冲", [&] { return peer->peer->bufferedAmount(channel_id, *out); });
+}
+
+GORC_API int gorc_video_sender_start(gorc_peer *peer, const gorc_video_sender_config *config) {
+    if (peer == nullptr || config == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    if (config->source != GORC_VIDEO_SOURCE_SCREEN && config->source != GORC_VIDEO_SOURCE_TEST_PATTERN) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    gorc::video::SenderOptions options;
+    options.source = config->source;
+    // 上限防止误传的大数让编码器建不起来；ADR-023 阶段分辨率与码率先固定，后续由画质控制器下发。
+    if (config->max_long_side > 0) options.maxLongSide = std::min(config->max_long_side, 7680);
+    if (config->fps > 0) options.fps = std::min(config->fps, 240);
+    if (config->bitrate_kbps > 0) options.bitrateKbps = std::min(config->bitrate_kbps, 200000);
+    options.showCursor = config->show_cursor != 0;
+    return guarded("开始视频发送", [&] { return peer->peer->startVideoSender(options); });
+}
+
+GORC_API int gorc_video_sender_stop(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("停止视频发送", [&] { return peer->peer->stopVideoSender(); });
+}
+
+GORC_API int gorc_video_sender_request_keyframe(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("请求关键帧", [&] { return peer->peer->requestKeyframe(); });
+}
+
+GORC_API int gorc_video_receiver_start(gorc_peer *peer, void *render_target) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("开始视频接收", [&] { return peer->peer->startVideoReceiver(render_target); });
+}
+
+GORC_API int gorc_video_receiver_stop(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("停止视频接收", [&] { return peer->peer->stopVideoReceiver(); });
+}
+
+GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取视频统计", [&] {
+        *out = gorc_video_stats{};
+        peer->peer->videoStats(*out);
+        return GORC_OK;
+    });
+}
+
+GORC_API int gorc_screen_capture_permission(int request) {
+    return guarded("查询屏幕采集权限", [&] { return gorc::video::screenCapturePermission(request != 0); });
+}
+
+}  // extern "C"

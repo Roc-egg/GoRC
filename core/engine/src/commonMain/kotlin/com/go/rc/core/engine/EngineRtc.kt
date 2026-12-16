@@ -1,0 +1,228 @@
+package com.go.rc.core.engine
+
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+
+/**
+ * 原生引擎的对端连接与视频（engine.h 的 `gorc_peer_*`、`gorc_channel_*`、`gorc_video_*`）。
+ *
+ * 只是 C API 的薄绑定：参数与回调都是基本类型，会话语义（角色、通道规格、链路类型）由 core:rtc 在其上实现。
+ * 视频帧不经过这里（ADR-003）：采集、编码、传输、解码与渲染都在引擎内完成，Kotlin 只发控制指令。
+ */
+interface EngineRtc {
+    /** 创建对端连接；回调在引擎线程上触发，实现方只做转发、不得阻塞（docs/02 §4.3）。 */
+    fun createPeer(
+        config: EnginePeerConfig,
+        callbacks: EnginePeerCallbacks,
+    ): EnginePeer
+
+    /**
+     * 屏幕采集权限：已授权返回 true；[request] 为 true 且未授权时弹出系统授权提示（macOS“屏幕录制”，
+     * 授权后通常要重启应用才生效）。不支持被控的平台返回 null。
+     */
+    fun screenCapturePermission(request: Boolean): Boolean?
+}
+
+/** engine.h 的 `gorc_peer_config`。 */
+class EnginePeerConfig(
+    /** [PEER_ROLE_CONTROLLER] 或 [PEER_ROLE_CONTROLLED]。 */
+    val role: Int,
+    val iceServers: List<EngineIceServer>,
+    /** [ICE_POLICY_ALL] 或 [ICE_POLICY_RELAY]。 */
+    val icePolicy: Int,
+    val channels: List<EngineChannelSpec>,
+    /** 只在该地址上收集主机候选；null 为所有网卡。只用于诊断与测试（如 "127.0.0.1"）。 */
+    val bindAddress: String? = null,
+)
+
+/** 一个 STUN/TURN 服务器地址；一组多地址的配置由调用方展开成多个。 */
+class EngineIceServer(
+    val url: String,
+    val username: String? = null,
+    val credential: String? = null,
+)
+
+/** 一条预协商数据通道；[maxRetransmits] 为 null 表示可靠传输。 */
+class EngineChannelSpec(
+    val id: Int,
+    val label: String,
+    val ordered: Boolean,
+    val maxRetransmits: Int?,
+)
+
+/** 对端连接回调（engine.h 的 `gorc_peer_callbacks`），在引擎线程上触发。 */
+interface EnginePeerCallbacks {
+    fun onLocalCandidate(
+        candidate: String,
+        mid: String,
+    )
+
+    /** [PEER_STATE_NEW] … [PEER_STATE_CLOSED]。 */
+    fun onStateChanged(state: Int)
+
+    /** [PATH_LAN_DIRECT]、[PATH_P2P] 或 [PATH_RELAY]。 */
+    fun onPathChanged(path: Int)
+
+    fun onChannelOpen(channelId: Int)
+
+    fun onChannelClosed(channelId: Int)
+
+    /** [binary] 为 false 时 [data] 是 UTF-8 文本。 */
+    fun onChannelMessage(
+        channelId: Int,
+        data: ByteArray,
+        binary: Boolean,
+    )
+}
+
+/**
+ * 一条原生对端连接。方法线程安全；[destroy] 之后调用其他方法抛 [IllegalStateException]。
+ * 失败抛 [EngineException]（错误码见 engine.h）。
+ */
+interface EnginePeer {
+    /** 主控端：生成 offer。 */
+    fun createOffer(): String
+
+    /** 被控端：设置远端 offer 并生成 answer。 */
+    fun createAnswer(offer: String): String
+
+    /** 主控端：设置 answer。 */
+    fun setRemoteAnswer(answer: String)
+
+    /** 远端描述设置前到达的候选由引擎暂存。 */
+    fun addRemoteCandidate(
+        candidate: String,
+        mid: String,
+    )
+
+    /** DTLS 握手中对端出示的证书指纹（"sha-256 AB:CD:…"）；握手完成前为 null。 */
+    fun remoteFingerprint(): String?
+
+    /** 发送一条消息；通道未打开返回 false。 */
+    fun send(
+        channelId: Int,
+        data: ByteArray,
+        binary: Boolean,
+    ): Boolean
+
+    fun bufferedAmount(channelId: Int): Long
+
+    /** 被控端：开始推流（可能等待系统枚举显示器，不要在界面线程调用）。 */
+    fun startVideoSender(config: EngineVideoSenderConfig)
+
+    fun stopVideoSender()
+
+    fun requestKeyframe()
+
+    /** 主控端：开始接收并解码；[renderTarget] 为平台图层指针（macOS 为 CALayer *），0 只解码。已开始时只更换渲染目标。 */
+    fun startVideoReceiver(renderTarget: Long)
+
+    fun stopVideoReceiver()
+
+    fun videoStats(): EngineVideoStats
+
+    /** 关闭并释放；返回后（在途调用结束后）不再有回调。可以重复调用。 */
+    fun destroy()
+}
+
+/** engine.h 的 `gorc_video_sender_config`；≤ 0 的数值取引擎默认值（1920、60 fps、12 Mbps）。 */
+class EngineVideoSenderConfig(
+    /** [VIDEO_SOURCE_SCREEN] 或 [VIDEO_SOURCE_TEST_PATTERN]。 */
+    val source: Int = VIDEO_SOURCE_SCREEN,
+    val maxLongSide: Int = 0,
+    val fps: Int = 0,
+    val bitrateKbps: Int = 0,
+    val showCursor: Boolean = true,
+)
+
+/** engine.h 的 `gorc_video_stats`。 */
+data class EngineVideoStats(
+    val framesSent: Long,
+    val keyframesSent: Long,
+    val framesReceived: Long,
+    val framesDecoded: Long,
+    val framesDropped: Long,
+    val width: Int,
+    val height: Int,
+)
+
+const val PEER_ROLE_CONTROLLER: Int = 0
+const val PEER_ROLE_CONTROLLED: Int = 1
+const val ICE_POLICY_ALL: Int = 0
+const val ICE_POLICY_RELAY: Int = 1
+const val PEER_STATE_NEW: Int = 0
+const val PEER_STATE_CLOSED: Int = 5
+const val PATH_LAN_DIRECT: Int = 0
+const val PATH_P2P: Int = 1
+const val PATH_RELAY: Int = 2
+const val VIDEO_SOURCE_SCREEN: Int = 0
+const val VIDEO_SOURCE_TEST_PATTERN: Int = 1
+
+/** engine.h 中传输与媒体的错误码（从 -20 起）。 */
+const val GORC_ERR_NOT_CONNECTED: Int = -20
+const val GORC_ERR_PERMISSION_DENIED: Int = -21
+const val GORC_ERR_INVALID_STATE: Int = -22
+
+/** 加载引擎并返回对端连接绑定；Web 返回 null。 */
+fun Engines.loadRtc(): EngineRtc? {
+    load() ?: return null
+    return platformEngineRtc()
+}
+
+/** 平台实现：JNI（Android、桌面）或 cinterop（iOS、鸿蒙）；没有原生引擎的平台返回 null。 */
+internal expect fun platformEngineRtc(): EngineRtc?
+
+/** 传输与媒体错误码的说明；其余交给 [checkEngineResult]。 */
+internal fun checkRtcResult(
+    result: Int,
+    operation: String,
+): Int {
+    val reason =
+        when (result) {
+            GORC_ERR_NOT_CONNECTED -> "连接或通道未打开"
+            GORC_ERR_PERMISSION_DENIED -> "系统权限未授予"
+            GORC_ERR_INVALID_STATE -> "调用顺序不对"
+            else -> return checkEngineResult(result, operation)
+        }
+    throw EngineException(result, "$operation 失败：$reason（$result）")
+}
+
+/**
+ * 原生句柄的引用计数：持有者 1 + 在途调用数。[close] 去掉持有者引用并拒绝新调用，计数归零时才真正释放，
+ * 所以别的线程上正在进行的调用不会用到已释放的句柄，也不用加锁等待。
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal class HandleGuard(
+    private val release: () -> Unit,
+) {
+    private val state = AtomicInt(1)
+
+    fun <T> use(block: () -> T): T {
+        while (true) {
+            val current = state.load()
+            check((current and CLOSED) == 0) { "对端连接已关闭" }
+            if (state.compareAndSet(current, current + 1)) break
+        }
+        try {
+            return block()
+        } finally {
+            if (state.addAndFetch(-1) == CLOSED) release()
+        }
+    }
+
+    fun close() {
+        while (true) {
+            val current = state.load()
+            if ((current and CLOSED) != 0) return
+            val next = (current - 1) or CLOSED
+            if (state.compareAndSet(current, next)) {
+                if (next == CLOSED) release()
+                return
+            }
+        }
+    }
+
+    private companion object {
+        const val CLOSED = 1 shl 30
+    }
+}

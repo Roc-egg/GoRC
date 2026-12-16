@@ -1,0 +1,322 @@
+package com.go.rc.core.rtc
+
+import com.go.rc.core.engine.EngineChannelSpec
+import com.go.rc.core.engine.EngineException
+import com.go.rc.core.engine.EngineIceServer
+import com.go.rc.core.engine.EnginePeer
+import com.go.rc.core.engine.EnginePeerCallbacks
+import com.go.rc.core.engine.EnginePeerConfig
+import com.go.rc.core.engine.EngineRtc
+import com.go.rc.core.engine.EngineVideoSenderConfig
+import com.go.rc.core.engine.Engines
+import com.go.rc.core.engine.GORC_ERR_NOT_SUPPORTED
+import com.go.rc.core.engine.GORC_ERR_PERMISSION_DENIED
+import com.go.rc.core.engine.ICE_POLICY_ALL
+import com.go.rc.core.engine.ICE_POLICY_RELAY
+import com.go.rc.core.engine.PATH_LAN_DIRECT
+import com.go.rc.core.engine.PATH_P2P
+import com.go.rc.core.engine.PATH_RELAY
+import com.go.rc.core.engine.PEER_ROLE_CONTROLLED
+import com.go.rc.core.engine.PEER_ROLE_CONTROLLER
+import com.go.rc.core.engine.VIDEO_SOURCE_SCREEN
+import com.go.rc.core.engine.VIDEO_SOURCE_TEST_PATTERN
+import com.go.rc.core.engine.loadRtc
+import com.go.rc.core.log.Logger
+import com.go.rc.core.model.ConnectionPath
+import com.go.rc.core.protocol.ChannelFormat
+import com.go.rc.core.protocol.DataChannelSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+
+actual fun platformRtcEngine(): RtcEngine? = Engines.loadRtc()?.let(::NativeRtcEngine)
+
+private val log = Logger("rtc")
+
+/** 原生引擎（libdatachannel）上的 [RtcEngine]：Android、iOS、鸿蒙、Windows、macOS 共用。 */
+internal class NativeRtcEngine(
+    private val engine: EngineRtc,
+) : RtcEngine {
+    override fun createPeer(
+        config: PeerConfig,
+        listener: PeerListener,
+    ): RtcPeer {
+        require(config.certificate == null) { "原生引擎只使用每次会话生成的一次性证书（docs/03 §6.6）" }
+        return NativeRtcPeer(engine, config, listener)
+    }
+
+    override fun screenCapturePermission(request: Boolean): Boolean? = engine.screenCapturePermission(request)
+}
+
+@OptIn(ExperimentalAtomicApi::class)
+private class NativeRtcPeer(
+    engine: EngineRtc,
+    config: PeerConfig,
+    private val listener: PeerListener,
+) : RtcPeer {
+    private val channels: Map<Int, NativeDataChannel> = DataChannelSpec.entries.associate { it.streamId to NativeDataChannel(it, this) }
+    private val closed = AtomicBoolean(false)
+
+    // 全部 5 条通道在创建时就交给引擎：预协商通道两端各自建好，SDP 里只需一条 application 媒体行（docs/03 §9.1）。
+    private val peer: EnginePeer =
+        rtcCall("创建对端连接") {
+            engine.createPeer(
+                EnginePeerConfig(
+                    role = if (config.role == PeerRole.CONTROLLER) PEER_ROLE_CONTROLLER else PEER_ROLE_CONTROLLED,
+                    iceServers =
+                        config.iceServers.flatMap { server ->
+                            server.urls.map { EngineIceServer(it, server.username, server.credential) }
+                        },
+                    icePolicy = if (config.iceTransportPolicy == IceTransportPolicy.RELAY_ONLY) ICE_POLICY_RELAY else ICE_POLICY_ALL,
+                    channels =
+                        DataChannelSpec.entries.map {
+                            EngineChannelSpec(id = it.streamId, label = it.label, ordered = it.ordered, maxRetransmits = it.maxRetransmits)
+                        },
+                    bindAddress = config.bindAddress,
+                ),
+                Callbacks(),
+            )
+        }
+
+    override suspend fun createOffer(): String = withContext(Dispatchers.Default) { rtcCall("生成 offer") { peer.createOffer() } }
+
+    override suspend fun createAnswer(remoteOffer: String): String =
+        withContext(Dispatchers.Default) { rtcCall("生成 answer") { peer.createAnswer(remoteOffer) } }
+
+    override suspend fun setRemoteAnswer(answer: String) {
+        withContext(Dispatchers.Default) { rtcCall("设置 answer") { peer.setRemoteAnswer(answer) } }
+    }
+
+    override fun addRemoteCandidate(
+        candidate: String,
+        mid: String,
+    ) {
+        rtcCall("添加对端候选") { peer.addRemoteCandidate(candidate, mid) }
+    }
+
+    override fun openChannel(spec: DataChannelSpec): RtcDataChannel = checkNotNull(channels[spec.streamId]) { "未知通道 ${spec.label}" }
+
+    override fun remoteFingerprint(): String? = rtcCall("读取对端指纹") { peer.remoteFingerprint() }
+
+    override fun startVideoSender(config: VideoSenderConfig): VideoStartResult =
+        videoStart("开始视频发送") {
+            peer.startVideoSender(
+                EngineVideoSenderConfig(
+                    source = if (config.source == VideoSource.TEST_PATTERN) VIDEO_SOURCE_TEST_PATTERN else VIDEO_SOURCE_SCREEN,
+                    maxLongSide = config.maxLongSide,
+                    fps = config.fps,
+                    bitrateKbps = config.bitrateKbps,
+                    showCursor = config.showCursor,
+                ),
+            )
+        }
+
+    override fun stopVideoSender() = ignoreWhenClosed { peer.stopVideoSender() }
+
+    override fun requestKeyframe() = ignoreWhenClosed { peer.requestKeyframe() }
+
+    override fun startVideoReceiver(renderTarget: Long): VideoStartResult = videoStart("开始视频接收") { peer.startVideoReceiver(renderTarget) }
+
+    override fun stopVideoReceiver() = ignoreWhenClosed { peer.stopVideoReceiver() }
+
+    override fun videoStats(): VideoStats {
+        if (closed.load()) return VideoStats()
+        val stats =
+            try {
+                peer.videoStats()
+            } catch (_: IllegalStateException) {
+                return VideoStats()
+            }
+        return VideoStats(
+            framesSent = stats.framesSent,
+            keyframesSent = stats.keyframesSent,
+            framesReceived = stats.framesReceived,
+            framesDecoded = stats.framesDecoded,
+            framesDropped = stats.framesDropped,
+            width = stats.width,
+            height = stats.height,
+        )
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        peer.destroy()
+        log.i { "对端连接已关闭" }
+    }
+
+    fun send(
+        spec: DataChannelSpec,
+        bytes: ByteArray,
+        binary: Boolean,
+    ): Boolean {
+        if (closed.load()) return false
+        return try {
+            peer.send(spec.streamId, bytes, binary)
+        } catch (_: IllegalStateException) {
+            false // 与 close 并发：连接已关闭
+        } catch (error: EngineException) {
+            log.w(error) { "通道 ${spec.label} 发送失败" }
+            false
+        }
+    }
+
+    fun bufferedAmount(spec: DataChannelSpec): Long =
+        try {
+            if (closed.load()) 0 else peer.bufferedAmount(spec.streamId)
+        } catch (_: IllegalStateException) {
+            0
+        }
+
+    private fun videoStart(
+        operation: String,
+        block: () -> Unit,
+    ): VideoStartResult {
+        if (closed.load()) return VideoStartResult.FAILED
+        return try {
+            block()
+            VideoStartResult.STARTED
+        } catch (error: EngineException) {
+            when (error.code) {
+                GORC_ERR_PERMISSION_DENIED -> {
+                    VideoStartResult.PERMISSION_DENIED
+                }
+
+                GORC_ERR_NOT_SUPPORTED -> {
+                    VideoStartResult.NOT_SUPPORTED
+                }
+
+                else -> {
+                    log.w(error) { "$operation 失败" }
+                    VideoStartResult.FAILED
+                }
+            }
+        } catch (_: IllegalStateException) {
+            VideoStartResult.FAILED
+        }
+    }
+
+    private inline fun ignoreWhenClosed(block: () -> Unit) {
+        if (closed.load()) return
+        try {
+            block()
+        } catch (_: IllegalStateException) {
+            // 与 close 并发
+        } catch (error: EngineException) {
+            log.w(error) { "视频控制失败" }
+        }
+    }
+
+    /** 引擎回调：只做类型转换与转发（docs/05 §3：引擎回调线程上不做耗时工作）。 */
+    private inner class Callbacks : EnginePeerCallbacks {
+        override fun onLocalCandidate(
+            candidate: String,
+            mid: String,
+        ) = listener.onLocalCandidate(candidate, mid)
+
+        override fun onStateChanged(state: Int) {
+            val mapped = PeerState.entries.getOrNull(state) ?: PeerState.FAILED
+            log.i { "连接状态：$mapped" }
+            listener.onStateChanged(mapped)
+        }
+
+        override fun onPathChanged(path: Int) {
+            val mapped =
+                when (path) {
+                    PATH_LAN_DIRECT -> ConnectionPath.LAN_DIRECT
+                    PATH_P2P -> ConnectionPath.P2P
+                    PATH_RELAY -> ConnectionPath.RELAY
+                    else -> return
+                }
+            log.i { "链路：$mapped" }
+            listener.onPathChanged(mapped)
+        }
+
+        override fun onChannelOpen(channelId: Int) {
+            channels[channelId]?.onOpen()
+        }
+
+        override fun onChannelClosed(channelId: Int) {
+            channels[channelId]?.onClosed()
+        }
+
+        override fun onChannelMessage(
+            channelId: Int,
+            data: ByteArray,
+            binary: Boolean,
+        ) {
+            channels[channelId]?.onMessage(data, binary)
+        }
+    }
+}
+
+/** 引擎错误转成 [RtcException]，调用方不必依赖 core:engine 的类型。 */
+private inline fun <T> rtcCall(
+    operation: String,
+    block: () -> T,
+): T =
+    try {
+        block()
+    } catch (error: EngineException) {
+        throw RtcException("$operation 失败（${error.code}）", error)
+    }
+
+@OptIn(ExperimentalAtomicApi::class)
+private class NativeDataChannel(
+    override val spec: DataChannelSpec,
+    private val peer: NativeRtcPeer,
+) : RtcDataChannel {
+    /** 每个监听器只收到一次 onOpen：通道打开与设置监听器可能在两个线程上同时发生。 */
+    private class Subscription(
+        val listener: DataChannelListener,
+    ) {
+        val openDelivered = AtomicBoolean(false)
+    }
+
+    private val subscription = AtomicReference<Subscription?>(null)
+    private val open = AtomicBoolean(false)
+
+    override val bufferedAmount: Long get() = peer.bufferedAmount(spec)
+
+    override fun send(bytes: ByteArray): Boolean = peer.send(spec, bytes, binary = true)
+
+    override fun send(text: String): Boolean = peer.send(spec, text.encodeToByteArray(), binary = false)
+
+    override fun setListener(listener: DataChannelListener?) {
+        val next = listener?.let(::Subscription)
+        subscription.store(next)
+        if (next != null && open.load()) deliverOpen(next)
+    }
+
+    override fun close() {
+        subscription.store(null)
+    }
+
+    fun onOpen() {
+        open.store(true)
+        subscription.load()?.let(::deliverOpen)
+    }
+
+    fun onClosed() {
+        open.store(false)
+        subscription.load()?.listener?.onClosed()
+    }
+
+    fun onMessage(
+        data: ByteArray,
+        binary: Boolean,
+    ) {
+        val listener = subscription.load()?.listener ?: return
+        // JSON 通道按文本收发；对端用错类型时仍按通道格式解释，由上层的解析做校验。
+        if (!binary || spec.format == ChannelFormat.JSON) {
+            listener.onText(data.decodeToString())
+        } else {
+            listener.onBinary(data)
+        }
+    }
+
+    private fun deliverOpen(subscription: Subscription) {
+        if (subscription.openDelivered.compareAndSet(false, true)) subscription.listener.onOpen()
+    }
+}

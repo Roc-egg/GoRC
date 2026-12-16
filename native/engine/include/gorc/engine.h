@@ -236,6 +236,191 @@ GORC_API int gorc_p256_sub(const uint8_t *a, const uint8_t *b, uint8_t *point_ou
 /** 校验 65 字节 SEC1 非压缩点：在曲线上且不是无穷远点返回 1，否则返回 0；参数为 NULL 返回负数错误码。 */
 GORC_API int gorc_p256_point_check(const uint8_t *point);
 
+/* ---------------------------------------------------------------------------------------------
+ * 对端连接（docs/02 §4.2、docs/03 §6.6、§9.1；ADR-023 P1/P2）
+ *
+ * 一个 gorc_peer 对应一条 WebRTC 连接（libdatachannel）：创建时按调用方给的规格打开全部预协商数据通道
+ * （negotiated = true，两端用同一组 stream id，建链后无需 DCEP 往返）；主控端的 offer 带一条 recvonly 的
+ * H.264 视频，被控端的 answer 为 sendonly。每个连接生成一次性 DTLS 证书（ECDSA P-256），不复用。
+ *
+ * 信令流程：主控端 gorc_peer_create_offer → 经加密通道发给被控端 → 被控端 gorc_peer_create_answer →
+ * 主控端 gorc_peer_set_remote_answer；双方的本地候选经 on_local_candidate 逐条发出（Trickle ICE），
+ * 收到对端候选调用 gorc_peer_add_remote_candidate。远端描述设置之前收到的候选由引擎暂存，
+ * 因此调用方不必关心 offer/answer 与候选到达的先后顺序。
+ *
+ * 传输与媒体的错误码从 -20 起，与其他分组错开。
+ * ------------------------------------------------------------------------------------------- */
+
+/** 连接已关闭，或数据通道尚未打开 / 已关闭。 */
+#define GORC_ERR_NOT_CONNECTED (-20)
+/** 系统权限未授予（如 macOS“屏幕录制”）；调用方引导用户到系统设置开启。 */
+#define GORC_ERR_PERMISSION_DENIED (-21)
+/** 调用顺序不对（如被控端调用 create_offer、重复设置远端描述）。 */
+#define GORC_ERR_INVALID_STATE (-22)
+
+/** 会话角色，与 Kotlin PeerRole 声明顺序一致。 */
+#define GORC_PEER_ROLE_CONTROLLER 0
+#define GORC_PEER_ROLE_CONTROLLED 1
+
+/** ICE 候选策略，与 Kotlin IceTransportPolicy 声明顺序一致。 */
+#define GORC_ICE_POLICY_ALL 0
+#define GORC_ICE_POLICY_RELAY 1
+
+/** 连接状态，与 Kotlin PeerState 声明顺序一致（语义同 RTCPeerConnectionState）。 */
+#define GORC_PEER_STATE_NEW 0
+#define GORC_PEER_STATE_CONNECTING 1
+#define GORC_PEER_STATE_CONNECTED 2
+#define GORC_PEER_STATE_DISCONNECTED 3
+#define GORC_PEER_STATE_FAILED 4
+#define GORC_PEER_STATE_CLOSED 5
+
+/** 选中候选对的链路类型（docs/02 §5.1），与 Kotlin ConnectionPath 声明顺序一致。 */
+#define GORC_PATH_LAN_DIRECT 0
+#define GORC_PATH_P2P 1
+#define GORC_PATH_RELAY 2
+
+/** 对端连接句柄。 */
+typedef struct gorc_peer gorc_peer;
+
+/** 一个 STUN/TURN 服务器；url 形如 stun:host:port、turn:host:port?transport=udp、turns:host:443。 */
+typedef struct gorc_ice_server {
+    const char *url;
+    const char *username;   /* 可为 NULL */
+    const char *credential; /* 可为 NULL */
+} gorc_ice_server;
+
+/** 一条预协商数据通道（docs/03 §9.1 的 DataChannelSpec）。 */
+typedef struct gorc_channel_spec {
+    int id;              /* SCTP stream id，0–1023，两端必须一致 */
+    const char *label;   /* 只用于诊断 */
+    int ordered;         /* 非 0：有序 */
+    int max_retransmits; /* < 0：可靠传输；≥ 0：最多重传次数（0 = 不重传） */
+} gorc_channel_spec;
+
+typedef struct gorc_peer_config {
+    int role;                 /* GORC_PEER_ROLE_* */
+    const gorc_ice_server *ice_servers;
+    size_t ice_server_count;
+    int ice_transport_policy; /* GORC_ICE_POLICY_* */
+    const gorc_channel_spec *channels;
+    size_t channel_count;     /* 最多 16 条 */
+    /** 只在该地址上收集主机候选；NULL 为所有网卡。诊断与测试用 "127.0.0.1"（本机 TUN 代理会让主机候选互不相通）。 */
+    const char *bind_address;
+} gorc_peer_config;
+
+/**
+ * 对端连接回调。全部在引擎线程触发（docs/02 §4.3），只做转发、不得阻塞；
+ * 字符串与数据只在回调期间有效。任一回调可为 NULL。gorc_peer_destroy 返回后不再有任何回调。
+ */
+typedef struct gorc_peer_callbacks {
+    /** 本地 ICE 候选（SDP 的 a=candidate 行去掉 "a=" 前缀）与其 mid，经加密通道发给对端。 */
+    void (*on_local_candidate)(void *user, const char *candidate, const char *mid);
+    /** GORC_PEER_STATE_*。 */
+    void (*on_state_changed)(void *user, int state);
+    /**
+     * 连接建立时报告链路类型 GORC_PATH_*。对端候选晚于连通性检查到达时先报 P2P（prflx），候选到达后改报真实类型，
+     * 这一次回调发生在调用 gorc_peer_add_remote_candidate 的线程上。
+     */
+    void (*on_path_changed)(void *user, int path);
+    void (*on_channel_open)(void *user, int channel_id);
+    void (*on_channel_closed)(void *user, int channel_id);
+    /** binary 非 0 为二进制消息，否则为 UTF-8 文本（不含结尾 0）。 */
+    void (*on_channel_message)(void *user, int channel_id, const uint8_t *data, size_t length, int binary);
+} gorc_peer_callbacks;
+
+/** 创建对端连接；callbacks 与 config 中的内容在调用期间复制，user 原样传给回调。 */
+GORC_API int gorc_peer_create(const gorc_peer_config *config, const gorc_peer_callbacks *callbacks, void *user,
+                              gorc_peer **out);
+
+/** 主控端：生成 offer 并设为本地描述，开始收集候选。*sdp_out 由 gorc_free 释放。 */
+GORC_API int gorc_peer_create_offer(gorc_peer *peer, char **sdp_out);
+
+/** 被控端：设置远端 offer，生成 answer 并设为本地描述。*sdp_out 由 gorc_free 释放。 */
+GORC_API int gorc_peer_create_answer(gorc_peer *peer, const char *offer_sdp, char **sdp_out);
+
+/** 主控端：设置被控端的 answer。 */
+GORC_API int gorc_peer_set_remote_answer(gorc_peer *peer, const char *answer_sdp);
+
+/** 添加对端候选；candidate 为空串表示对端收集结束（忽略）。远端描述设置前到达的候选先暂存。 */
+GORC_API int gorc_peer_add_remote_candidate(gorc_peer *peer, const char *candidate, const char *mid);
+
+/**
+ * DTLS 握手中对端实际出示的证书指纹，格式与 SDP 的 a=fingerprint 值相同（"sha-256 AB:CD:…"）。
+ * 握手完成前返回 GORC_ERR_NOT_FOUND。调用方必须与已认证 SDP 中的指纹比对（docs/03 §6.6）。*out 由 gorc_free 释放。
+ */
+GORC_API int gorc_peer_remote_fingerprint(gorc_peer *peer, char **out);
+
+/** 关闭连接并释放句柄；返回后不再有回调（在其他线程上正在执行的回调会先等它结束）。 */
+GORC_API void gorc_peer_destroy(gorc_peer *peer);
+
+/** 释放引擎分配并交给调用方的内存（SDP、指纹）；NULL 忽略。 */
+GORC_API void gorc_free(void *pointer);
+
+/** 发送一条消息；通道未打开返回 GORC_ERR_NOT_CONNECTED，id 不存在返回 GORC_ERR_NOT_FOUND。 */
+GORC_API int gorc_channel_send(gorc_peer *peer, int channel_id, const uint8_t *data, size_t length, int binary);
+
+/** 发送缓冲中尚未发出的字节数；指针通道超过阈值时调用方应丢弃旧位置。 */
+GORC_API int gorc_channel_buffered_amount(gorc_peer *peer, int channel_id, size_t *out);
+
+/* ---------------------------------------------------------------------------------------------
+ * 视频（docs/04）：采集、编码、RTP 打包与接收端组帧、解码、渲染都在引擎内完成，帧不交给调用方（ADR-003）。
+ * 当前只有 macOS 实现（ScreenCaptureKit + VideoToolbox，ADR-023 P2），其他平台返回 GORC_ERR_NOT_SUPPORTED。
+ * ------------------------------------------------------------------------------------------- */
+
+/** 视频源：主显示器，或合成测试画面（不需要屏幕录制权限，用于自检与测试）。 */
+#define GORC_VIDEO_SOURCE_SCREEN 0
+#define GORC_VIDEO_SOURCE_TEST_PATTERN 1
+
+typedef struct gorc_video_sender_config {
+    int source;        /* GORC_VIDEO_SOURCE_* */
+    int max_long_side; /* 长边上限（像素），≤ 0 取 1920 */
+    int fps;           /* ≤ 0 取 60 */
+    int bitrate_kbps;  /* ≤ 0 取 12000 */
+    int show_cursor;   /* 非 0：光标画进画面（gorc-cursor 通道实现之前的过渡做法） */
+} gorc_video_sender_config;
+
+/**
+ * 被控端：开始采集并推流。可以在连接建立前调用，视频轨打开后才真正发送，并在打开时与收到 PLI 时出关键帧。
+ * 已在推流时返回 GORC_ERR_INVALID_STATE；屏幕录制未授权返回 GORC_ERR_PERMISSION_DENIED。
+ * 首次调用会等待系统枚举显示器（通常数十毫秒），不要在界面线程调用。
+ */
+GORC_API int gorc_video_sender_start(gorc_peer *peer, const gorc_video_sender_config *config);
+
+/** 停止推流；未推流时也返回 GORC_OK。 */
+GORC_API int gorc_video_sender_stop(gorc_peer *peer);
+
+/** 请求下一帧为关键帧（IDR，前面带 SPS/PPS）。 */
+GORC_API int gorc_video_sender_request_keyframe(gorc_peer *peer);
+
+/**
+ * 主控端：开始接收、解码并渲染；已在接收时只更换渲染目标。
+ * render_target 为平台图层：macOS 为 CALayer *（引擎在其中添加一个铺满的子图层，并自行持有引用）；
+ * NULL 表示只解码不显示（诊断与测试）。图层操作在主线程异步完成，可以从任意线程调用。
+ */
+GORC_API int gorc_video_receiver_start(gorc_peer *peer, void *render_target);
+
+/** 停止接收并从渲染目标上移除子图层；未接收时也返回 GORC_OK。 */
+GORC_API int gorc_video_receiver_stop(gorc_peer *peer);
+
+/** 视频统计（自会话开始累计）；发送端只填 frames_sent/keyframes_sent，接收端只填其余字段。 */
+typedef struct gorc_video_stats {
+    uint64_t frames_sent;
+    uint64_t keyframes_sent;
+    uint64_t frames_received; /* 组好的帧 */
+    uint64_t frames_decoded;
+    uint64_t frames_dropped; /* 等待关键帧期间丢弃或解码失败 */
+    int width;               /* 最近一次解码输出的尺寸 */
+    int height;
+} gorc_video_stats;
+
+GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
+
+/**
+ * 屏幕采集权限：返回 1 已授权、0 未授权；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ * request 非 0 且未授权时会弹出系统授权提示（macOS“屏幕录制”，用户授权后通常要重启应用才生效）。
+ */
+GORC_API int gorc_screen_capture_permission(int request);
+
 #ifdef __cplusplus
 }
 #endif

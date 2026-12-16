@@ -53,7 +53,9 @@ endif()
 
 target_sources(gorc_engine PRIVATE
     engine/src/api/engine.cpp
+    engine/src/api/peer.cpp
     engine/src/transport/loopback.cpp
+    engine/src/transport/peer.cpp
     engine/src/transport/rtc_logging.cpp
     engine/src/api/secret.cpp
     engine/src/crypto/primitives.cpp
@@ -78,6 +80,24 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/secret_store_unsupported.cpp)
 endif()
+# 视频采集、编解码与渲染（engine.h：gorc_video_*）。ADR-023 先做 macOS（ScreenCaptureKit + VideoToolbox），
+# 其他平台的视频接口返回 GORC_ERR_NOT_SUPPORTED，传输与数据通道不受影响。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    enable_language(OBJCXX)
+    set(GORC_APPLE_VIDEO_SOURCES
+        engine/src/platform/apple/h264_encoder_apple.mm
+        engine/src/platform/apple/video_source_macos.mm
+        engine/src/platform/apple/video_renderer_apple.mm)
+    target_sources(gorc_engine PRIVATE ${GORC_APPLE_VIDEO_SOURCES})
+    # Objective-C++ 用 ARC 管理 Objective-C 对象（与 C++ 的 RAII 一致，不手写 retain/release）。
+    set_source_files_properties(${GORC_APPLE_VIDEO_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gorc_engine PRIVATE "-framework Foundation" "-framework CoreGraphics"
+        "-framework ScreenCaptureKit" "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo"
+        "-framework QuartzCore" "-framework AVFoundation")
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/video_unsupported.cpp)
+endif()
+
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)
 target_compile_definitions(gorc_engine PRIVATE GORC_ENGINE_BUILDING=1
                            GORC_ENGINE_VERSION_STRING="${PROJECT_VERSION}")
@@ -94,8 +114,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
 endif()
 
 if(GORC_WITH_JNI)
-    target_sources(gorc_engine PRIVATE engine/src/jni/engine_jni.cpp)
-    target_sources(gorc_engine PRIVATE engine/src/jni/crypto_jni.cpp)
+    target_sources(gorc_engine PRIVATE engine/src/jni/engine_jni.cpp engine/src/jni/crypto_jni.cpp engine/src/jni/rtc_jni.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        # 桌面 macOS 的远程画面经 JAWT 挂到 AWT 窗口；libjawt 在运行时 dlsym，不在链接期依赖。
+        target_sources(gorc_engine PRIVATE engine/src/platform/apple/jawt_layer_macos.mm)
+        set_source_files_properties(engine/src/platform/apple/jawt_layer_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
+    endif()
     if(NOT ANDROID)
         # 桌面只需要 JNI 头文件，不链接 libjvm：函数都通过 JNIEnv 函数表调用。
         if(NOT JAVA_HOME)
@@ -146,6 +171,11 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_crypto_test engine/test/crypto_test.c)
     target_link_libraries(gorc_crypto_test PRIVATE gorc_engine)
     add_test(NAME crypto COMMAND gorc_crypto_test)
+
+    # 两个对端在 127.0.0.1 上建链：5 条预协商数据通道收发；macOS 上再用合成画面走一遍 H.264 编码、RTP、组帧与解码。
+    add_executable(gorc_peer_test engine/test/peer_test.cpp)
+    target_link_libraries(gorc_peer_test PRIVATE gorc_engine)
+    add_test(NAME peer COMMAND gorc_peer_test)
 
     add_executable(gorc_secret_test engine/test/secret_test.c)
     target_link_libraries(gorc_secret_test PRIVATE gorc_engine)

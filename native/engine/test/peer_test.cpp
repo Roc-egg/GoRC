@@ -1,0 +1,346 @@
+// 经公开 C API 建立两个对端连接（127.0.0.1，不经服务器）：
+// 1. offer/answer 与 Trickle ICE 候选直接在进程内交换，主控端的候选先于 answer 到达被控端，验证引擎的暂存；
+// 2. 5 条预协商数据通道两端都打开，并在每条上双向收发；
+// 3. 对端 DTLS 指纹与对方 SDP 中的 a=fingerprint 一致（docs/03 §6.6）；
+// 4. 支持视频的平台（macOS）上，被控端用合成画面走 VideoToolbox H.264 编码 → RTP，主控端组帧并解码成功若干帧；
+// 5. 日志里没有未打码的地址。
+// 不做真实屏幕采集：那会弹出系统“屏幕录制”授权窗口。只用标准 C++ 线程原语，Windows 上同样运行（视频部分跳过）。
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "gorc/engine.h"
+
+namespace {
+
+constexpr int kChannelCount = 5;
+
+const gorc_channel_spec kChannels[kChannelCount] = {
+    {0, "gorc-control", 1, -1}, {1, "gorc-input", 1, -1}, {2, "gorc-pointer", 0, 0},
+    {3, "gorc-cursor", 0, 0},   {4, "gorc-aux", 1, -1},
+};
+
+struct Side {
+    const char *name = "";
+    gorc_peer *peer = nullptr;
+    Side *other = nullptr;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int state = -1;
+    int path = -1;
+    bool open[kChannelCount] = {};
+    int received[kChannelCount] = {};
+    int wrongMessages = 0;
+    int candidates = 0;
+    int candidateErrors = 0;
+
+    template <typename Update>
+    void update(Update body) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            body();
+        }
+        changed.notify_all();
+    }
+
+    bool waitFor(const std::function<bool()> &predicate, int timeoutMs) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return changed.wait_for(lock, std::chrono::milliseconds(timeoutMs), predicate);
+    }
+};
+
+std::atomic<int> unredacted{0};
+
+// 粗略检查：出现形如 "192.168.1." 的三段数字前缀，说明第三段没有被打码。
+bool hasThreeOctets(const char *message) {
+    int dots = 0;
+    int digits = 0;
+    for (const char *p = message; *p != '\0'; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            ++digits;
+        } else if (*p == '.' && digits > 0) {
+            if (++dots == 3) return true;
+            digits = 0;
+        } else {
+            dots = 0;
+            digits = 0;
+        }
+    }
+    return false;
+}
+
+void onLog(int, const char *tag, const char *message, void *) {
+    if (hasThreeOctets(message)) {
+        std::fprintf(stderr, "日志里有未打码的地址：[%s] %s\n", tag, message);
+        ++unredacted;
+    }
+}
+
+int channelIndex(int id) {
+    for (int i = 0; i < kChannelCount; ++i) {
+        if (kChannels[i].id == id) return i;
+    }
+    return -1;
+}
+
+std::string messageFor(const Side &sender, int id) { return std::string(sender.name) + "-" + std::to_string(id); }
+
+void onLocalCandidate(void *user, const char *candidate, const char *mid) {
+    auto *side = static_cast<Side *>(user);
+    // 直接交给对方：此时对方可能还没有远端描述，引擎应暂存而不是报错。
+    const int result = gorc_peer_add_remote_candidate(side->other->peer, candidate, mid);
+    side->update([&] {
+        ++side->candidates;
+        if (result != GORC_OK) ++side->candidateErrors;
+    });
+}
+
+void onStateChanged(void *user, int state) {
+    auto *side = static_cast<Side *>(user);
+    side->update([&] { side->state = state; });
+}
+
+void onPathChanged(void *user, int path) {
+    auto *side = static_cast<Side *>(user);
+    side->update([&] { side->path = path; });
+}
+
+void onChannelOpen(void *user, int id) {
+    auto *side = static_cast<Side *>(user);
+    side->update([&] {
+        const int index = channelIndex(id);
+        if (index >= 0) side->open[index] = true;
+    });
+}
+
+void onChannelClosed(void *, int) {}
+
+// 期望内容："<发送方>-<通道 id>"；控制通道是文本，其余是二进制。
+void onChannelMessage(void *user, int id, const uint8_t *data, size_t length, int binary) {
+    auto *side = static_cast<Side *>(user);
+    const std::string expected = messageFor(*side->other, id);
+    const int index = channelIndex(id);
+    const bool matches = index >= 0 && std::string(reinterpret_cast<const char *>(data), length) == expected &&
+                         binary == (id == 0 ? 0 : 1);
+    side->update([&] {
+        if (matches) {
+            ++side->received[index];
+        } else {
+            ++side->wrongMessages;
+        }
+    });
+}
+
+const gorc_peer_callbacks kCallbacks = {
+    onLocalCandidate, onStateChanged, onPathChanged, onChannelOpen, onChannelClosed, onChannelMessage,
+};
+
+int createSide(Side &side, const char *name, int role) {
+    side.name = name;
+    gorc_peer_config config{};
+    config.role = role;
+    config.ice_transport_policy = GORC_ICE_POLICY_ALL;
+    config.channels = kChannels;
+    config.channel_count = kChannelCount;
+    // 只用回环地址：本机有 TUN 代理时主机候选互不相通，测试结果不应受本机网络影响。
+    config.bind_address = "127.0.0.1";
+    return gorc_peer_create(&config, &kCallbacks, &side, &side.peer);
+}
+
+// 取 SDP 中 a=fingerprint: 之后的值（"sha-256 AB:…"）。
+std::string sdpFingerprint(const std::string &sdp) {
+    const std::string key = "a=fingerprint:";
+    const size_t start = sdp.find(key);
+    if (start == std::string::npos) return {};
+    const size_t end = sdp.find_first_of("\r\n", start);
+    return sdp.substr(start + key.size(), end - start - key.size());
+}
+
+bool checkFingerprint(Side &side, const std::string &remoteSdp) {
+    const std::string expected = sdpFingerprint(remoteSdp);
+    char *actual = nullptr;
+    const int result = gorc_peer_remote_fingerprint(side.peer, &actual);
+    const bool matches = !expected.empty() && result == GORC_OK && actual != nullptr && expected == actual;
+    if (!matches) std::fprintf(stderr, "%s：对端指纹不一致（%d）\n", side.name, result);
+    gorc_free(actual);
+    return matches;
+}
+
+bool sendAll(Side &side) {
+    for (const auto &channel : kChannels) {
+        const std::string message = messageFor(side, channel.id);
+        const int result = gorc_channel_send(side.peer, channel.id, reinterpret_cast<const uint8_t *>(message.data()),
+                                             message.size(), channel.id == 0 ? 0 : 1);
+        if (result != GORC_OK) {
+            std::fprintf(stderr, "%s：通道 %d 发送失败（%d）\n", side.name, channel.id, result);
+            return false;
+        }
+    }
+    return true;
+}
+
+enum class VideoResult { Passed, Failed, Skipped };
+
+VideoResult testVideo(Side &controller, Side &controlled) {
+    gorc_video_sender_config config{};
+    config.source = GORC_VIDEO_SOURCE_TEST_PATTERN;
+    config.max_long_side = 640;
+    config.fps = 30;
+    config.bitrate_kbps = 2000;
+    if (gorc_video_sender_start(controller.peer, &config) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "主控端不应能推流\n");
+        return VideoResult::Failed;
+    }
+    int result = gorc_video_receiver_start(controller.peer, nullptr);
+    if (result == GORC_ERR_NOT_SUPPORTED) return VideoResult::Skipped;
+    if (result != GORC_OK) {
+        std::fprintf(stderr, "开始视频接收失败：%d\n", result);
+        return VideoResult::Failed;
+    }
+    result = gorc_video_sender_start(controlled.peer, &config);
+    if (result != GORC_OK) {
+        std::fprintf(stderr, "开始视频发送失败：%d\n", result);
+        return VideoResult::Failed;
+    }
+    gorc_video_stats received{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        gorc_video_get_stats(controller.peer, &received);
+        if (received.frames_decoded >= 15) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    gorc_video_stats sent{};
+    gorc_video_get_stats(controlled.peer, &sent);
+    gorc_video_sender_stop(controlled.peer);
+    gorc_video_receiver_stop(controller.peer);
+    std::printf("视频：发送 %llu 帧（关键帧 %llu），接收 %llu 帧，解码 %llu 帧，丢弃 %llu 帧，%d×%d\n",
+                static_cast<unsigned long long>(sent.frames_sent), static_cast<unsigned long long>(sent.keyframes_sent),
+                static_cast<unsigned long long>(received.frames_received),
+                static_cast<unsigned long long>(received.frames_decoded),
+                static_cast<unsigned long long>(received.frames_dropped), received.width, received.height);
+    if (received.frames_decoded < 15) {
+        std::fprintf(stderr, "10 秒内没有解码出 15 帧\n");
+        return VideoResult::Failed;
+    }
+    if (received.width != 640 || received.height != 360 || sent.keyframes_sent < 1) {
+        std::fprintf(stderr, "视频参数不对\n");
+        return VideoResult::Failed;
+    }
+    return VideoResult::Passed;
+}
+
+int run() {
+    Side controller;
+    Side controlled;
+    controller.other = &controlled;
+    controlled.other = &controller;
+    if (createSide(controller, "c", GORC_PEER_ROLE_CONTROLLER) != GORC_OK ||
+        createSide(controlled, "s", GORC_PEER_ROLE_CONTROLLED) != GORC_OK) {
+        std::fprintf(stderr, "创建对端连接失败\n");
+        return 1;
+    }
+    char *offerText = nullptr;
+    char *answerText = nullptr;
+    if (gorc_peer_create_offer(controlled.peer, &offerText) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "被控端不应能生成 offer\n");
+        return 1;
+    }
+    if (gorc_peer_create_offer(controller.peer, &offerText) != GORC_OK) {
+        std::fprintf(stderr, "生成 offer 失败\n");
+        return 1;
+    }
+    const std::string offer = offerText;
+    gorc_free(offerText);
+    if (offer.find("m=video") == std::string::npos || offer.find("H264/90000") == std::string::npos ||
+        offer.find("a=recvonly") == std::string::npos) {
+        std::fprintf(stderr, "offer 不对\n");
+        return 1;
+    }
+    // 让主控端的候选先到被控端：它们此时只能被暂存。
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (gorc_peer_create_answer(controlled.peer, offer.c_str(), &answerText) != GORC_OK) {
+        std::fprintf(stderr, "生成 answer 失败\n");
+        return 1;
+    }
+    const std::string answer = answerText;
+    gorc_free(answerText);
+    if (answer.find("a=sendonly") == std::string::npos || answer.find("a=ssrc:") == std::string::npos) {
+        std::fprintf(stderr, "answer 不对\n");
+        return 1;
+    }
+    if (gorc_peer_set_remote_answer(controller.peer, answer.c_str()) != GORC_OK) {
+        std::fprintf(stderr, "设置 answer 失败\n");
+        return 1;
+    }
+
+    auto connected = [](Side &side) { return [&side] { return side.state == GORC_PEER_STATE_CONNECTED; }; };
+    if (!controller.waitFor(connected(controller), 15000) || !controlled.waitFor(connected(controlled), 15000)) {
+        std::fprintf(stderr, "15 秒内没有连上（主控端 %d，被控端 %d）\n", controller.state, controlled.state);
+        return 1;
+    }
+    // 远端候选晚于连通性检查到达时，先报 P2P（prflx），候选到达后应改报局域网直连。
+    auto lanDirect = [](Side &side) { return [&side] { return side.path == GORC_PATH_LAN_DIRECT; }; };
+    if (!controller.waitFor(lanDirect(controller), 5000) || !controlled.waitFor(lanDirect(controlled), 5000) ||
+        controller.candidateErrors > 0 || controlled.candidateErrors > 0 || controller.candidates == 0) {
+        std::fprintf(stderr, "链路或候选不对（链路 %d，候选 %d，错误 %d/%d）\n", controller.path, controller.candidates,
+                     controller.candidateErrors, controlled.candidateErrors);
+        return 1;
+    }
+    auto allOpen = [](Side &side) {
+        return [&side] {
+            for (bool open : side.open) {
+                if (!open) return false;
+            }
+            return true;
+        };
+    };
+    if (!controller.waitFor(allOpen(controller), 10000) || !controlled.waitFor(allOpen(controlled), 10000)) {
+        std::fprintf(stderr, "数据通道没有全部打开\n");
+        return 1;
+    }
+    if (!checkFingerprint(controller, answer) || !checkFingerprint(controlled, offer)) return 1;
+    if (!sendAll(controller) || !sendAll(controlled)) return 1;
+    auto allReceived = [](Side &side) {
+        return [&side] {
+            for (int count : side.received) {
+                if (count < 1) return false;
+            }
+            return true;
+        };
+    };
+    if (!controller.waitFor(allReceived(controller), 10000) || !controlled.waitFor(allReceived(controlled), 10000)) {
+        std::fprintf(stderr, "数据通道消息没有全部收到\n");
+        return 1;
+    }
+    if (controller.wrongMessages > 0 || controlled.wrongMessages > 0) {
+        std::fprintf(stderr, "收到了内容不对的消息\n");
+        return 1;
+    }
+
+    const VideoResult video = testVideo(controller, controlled);
+    gorc_peer_destroy(controller.peer);
+    gorc_peer_destroy(controlled.peer);
+    if (video == VideoResult::Failed) return 1;
+    std::printf("peer_test：通过（数据通道 %d 条双向收发%s）\n", kChannelCount,
+                video == VideoResult::Skipped ? "；本平台不支持视频，已跳过" : "；视频编码、传输与解码正常");
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    gorc_set_log_callback(onLog, nullptr, GORC_LOG_DEBUG);
+    const int result = run();
+    gorc_set_log_callback(nullptr, nullptr, GORC_LOG_INFO);
+    if (result == 0 && unredacted.load() > 0) {
+        std::fprintf(stderr, "日志里有 %d 条未打码的地址\n", unredacted.load());
+        return 1;
+    }
+    return result;
+}

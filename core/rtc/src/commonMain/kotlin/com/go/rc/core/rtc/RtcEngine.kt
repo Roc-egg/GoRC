@@ -9,7 +9,7 @@ import com.go.rc.core.protocol.IceServerConfig
  *
  * - Android、桌面 JVM：JNI 调用原生引擎 libgorc_engine（libdatachannel）；
  * - iOS、HarmonyOS：cinterop 调用同一引擎的 C API；
- * - Web：浏览器 RTCPeerConnection。
+ * - Web：浏览器 RTCPeerConnection（B8，尚未实现，[platformRtcEngine] 返回 null）。
  *
  * 视频帧不经过 Kotlin：采集、编码、RTP 打包与接收端解码、渲染都在原生引擎（Web 为浏览器）内完成，
  * Kotlin 只负责 SDP/ICE 信令、数据通道消息与媒体参数控制。
@@ -19,7 +19,19 @@ interface RtcEngine {
         config: PeerConfig,
         listener: PeerListener,
     ): RtcPeer
+
+    /**
+     * 被控端的屏幕采集权限：已授权返回 true；[request] 为 true 且未授权时弹出系统授权提示
+     * （macOS“屏幕录制”，授权后通常要重启应用才生效）。不支持被控的平台返回 null。
+     */
+    fun screenCapturePermission(request: Boolean): Boolean?
 }
+
+/**
+ * 当前平台的 [RtcEngine]：有原生引擎的平台加载引擎（找不到引擎库时抛出 core:engine 的 EngineUnavailableException），
+ * Web 暂未实现，返回 null。
+ */
+expect fun platformRtcEngine(): RtcEngine?
 
 /** 建立一条对端连接所需的配置。 */
 data class PeerConfig(
@@ -27,8 +39,10 @@ data class PeerConfig(
     val iceTransportPolicy: IceTransportPolicy = IceTransportPolicy.ALL,
     /** 本端在会话中的角色，决定创建哪些媒体收发方向。 */
     val role: PeerRole,
-    /** 本端 DTLS 证书指纹必须与认证握手中交换的一致；为 null 时由引擎生成一次性证书。 */
+    /** 本端 DTLS 证书指纹必须与认证握手中交换的一致；为 null 时由引擎生成一次性证书（原生引擎目前只支持 null）。 */
     val certificate: DtlsCertificate? = null,
+    /** 只在该地址上收集主机候选；null 为所有网卡。只用于诊断与测试（如 "127.0.0.1"），正式会话不要设置。 */
+    val bindAddress: String? = null,
 )
 
 /** 会话角色。 */
@@ -55,12 +69,22 @@ class DtlsCertificate(
     val fingerprintSha256: String,
 )
 
-/** 一条对端连接。所有方法线程安全；回调在引擎线程上触发，实现方不得在回调里阻塞。 */
+/**
+ * 一条对端连接。所有方法线程安全；回调在引擎线程上触发，实现方不得在回调里阻塞，
+ * 也不要在回调里同步调用 [close]（投递到会话的事件通道后再关）。
+ *
+ * 信令顺序（docs/03 §6.1）：主控端 [createOffer] → 经 Sealed 消息发给被控端 → 被控端 [createAnswer] →
+ * 主控端 [setRemoteAnswer]；双方的 [PeerListener.onLocalCandidate] 逐条经 Sealed 消息发给对方，收到后 [addRemoteCandidate]。
+ * 候选与 offer/answer 的到达先后不影响结果：远端描述设置前到达的候选由引擎暂存。
+ */
 interface RtcPeer {
+    /** 主控端：生成 offer（含 5 条预协商数据通道与 recvonly 的 H.264 视频）。 */
     suspend fun createOffer(): String
 
+    /** 被控端：设置远端 offer 并生成 answer（视频 sendonly）。 */
     suspend fun createAnswer(remoteOffer: String): String
 
+    /** 主控端：设置被控端的 answer。 */
     suspend fun setRemoteAnswer(answer: String)
 
     fun addRemoteCandidate(
@@ -68,12 +92,42 @@ interface RtcPeer {
         mid: String,
     )
 
-    /** 打开 [DataChannelSpec] 定义的预协商通道。 */
+    /**
+     * 取 [DataChannelSpec] 定义的预协商通道。全部通道在创建连接时就已建好，这里只返回同一个对象；
+     * 监听器应在交换 SDP 之前设置。
+     */
     fun openChannel(spec: DataChannelSpec): RtcDataChannel
 
-    /** 当前对端 DTLS 证书指纹；连接建立后必须与已认证 SDP 中的指纹比对一致。 */
+    /**
+     * DTLS 握手中对端出示的证书指纹（`sha-256 AB:CD:…`，与 SDP 的 a=fingerprint 值同格式）；握手完成前为 null。
+     * 连接建立后必须与已认证 SDP 中的指纹比对一致，否则按 SECURITY_VIOLATION 中止（docs/03 §6.6）。
+     */
     fun remoteFingerprint(): String?
 
+    /**
+     * 被控端：开始采集并推流（docs/04）。连接建立前调用也可以，视频轨打开后才真正发送并补关键帧。
+     * 会等待系统枚举显示器（通常数十毫秒），不要在界面线程调用。
+     */
+    fun startVideoSender(config: VideoSenderConfig = VideoSenderConfig()): VideoStartResult
+
+    fun stopVideoSender()
+
+    /** 被控端：下一帧编为关键帧。 */
+    fun requestKeyframe()
+
+    /**
+     * 主控端：开始接收、解码并渲染到 [renderTarget]——平台原生图层的指针（macOS 为 CALayer *，
+     * 桌面由 core:engine 的 DesktopVideoLayer 提供）；0 表示只解码不显示。已开始时只更换渲染目标，
+     * 因此画面组件出现、消失时用它挂上或摘下图层即可。
+     */
+    fun startVideoReceiver(renderTarget: Long = 0): VideoStartResult
+
+    fun stopVideoReceiver()
+
+    /** 视频统计（自会话开始累计），用于“等待首帧”提示与诊断。 */
+    fun videoStats(): VideoStats
+
+    /** 关闭连接并停止视频；之后不再有任何回调。可以重复调用。 */
     fun close()
 }
 
@@ -107,16 +161,20 @@ interface RtcDataChannel {
     /** 发送缓冲中尚未发出的字节数；指针通道超过阈值时应丢弃旧位置而不是继续排队。 */
     val bufferedAmount: Long
 
-    fun send(bytes: ByteArray)
+    /** 发送二进制消息；通道未打开或连接已关闭返回 false（消息被丢弃）。 */
+    fun send(bytes: ByteArray): Boolean
 
-    fun send(text: String)
+    /** 发送 UTF-8 文本消息（`gorc-control` 的 JSON）。 */
+    fun send(text: String): Boolean
 
+    /** 设置监听器；通道已经打开时立即回调一次 [DataChannelListener.onOpen]。 */
     fun setListener(listener: DataChannelListener?)
 
+    /** 停止向监听器投递消息。预协商通道随连接一起关闭，单独关闭一条没有意义。 */
     fun close()
 }
 
-/** 数据通道事件。 */
+/** 数据通道事件，在引擎线程上触发。 */
 interface DataChannelListener {
     fun onOpen()
 
@@ -126,3 +184,55 @@ interface DataChannelListener {
 
     fun onClosed()
 }
+
+/** 被控端视频源。 */
+enum class VideoSource {
+    /** 主显示器（macOS ScreenCaptureKit），需要“屏幕录制”权限。 */
+    SCREEN,
+
+    /** 合成测试画面，不需要权限，用于自检与测试。 */
+    TEST_PATTERN,
+}
+
+/**
+ * 推流参数。ADR-023 阶段分辨率、帧率、码率固定，画质控制器（docs/04 §3.5）接入后改为动态下发。
+ * [showCursor]：gorc-cursor 通道实现之前先把光标画进画面，主控端才看得到远端光标。
+ */
+data class VideoSenderConfig(
+    val source: VideoSource = VideoSource.SCREEN,
+    val maxLongSide: Int = 1920,
+    val fps: Int = 60,
+    val bitrateKbps: Int = 12_000,
+    val showCursor: Boolean = true,
+)
+
+/** 启动视频收发的结果；权限与平台能力是可预期的失败，用返回值表达（docs/05 §3）。 */
+enum class VideoStartResult {
+    STARTED,
+
+    /** 没有“屏幕录制”等系统权限：引导用户到系统设置开启（[RtcEngine.screenCapturePermission]）。 */
+    PERMISSION_DENIED,
+
+    /** 本平台还没有视频实现（ADR-023 先做 macOS）。 */
+    NOT_SUPPORTED,
+
+    /** 已在推流、角色不对或引擎内部错误，详见日志。 */
+    FAILED,
+}
+
+/** 视频统计；发送端只有 [framesSent]、[keyframesSent]，接收端只有其余字段。 */
+data class VideoStats(
+    val framesSent: Long = 0,
+    val keyframesSent: Long = 0,
+    val framesReceived: Long = 0,
+    val framesDecoded: Long = 0,
+    val framesDropped: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+/** 传输层操作失败（如 SDP 无法解析、调用顺序不对）。 */
+class RtcException(
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
