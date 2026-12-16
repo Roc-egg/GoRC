@@ -1,0 +1,312 @@
+package com.go.rc.core.session.link
+
+import com.go.rc.core.log.Logger
+import com.go.rc.core.log.Redact
+import com.go.rc.core.model.ConnectionPath
+import com.go.rc.core.protocol.IceServerConfig
+import com.go.rc.core.protocol.SealedBody
+import com.go.rc.core.rtc.PeerConfig
+import com.go.rc.core.rtc.PeerListener
+import com.go.rc.core.rtc.PeerRole
+import com.go.rc.core.rtc.PeerState
+import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.RtcPeer
+import com.go.rc.core.rtc.VideoSenderConfig
+import com.go.rc.core.rtc.VideoSource
+import com.go.rc.core.rtc.VideoStartResult
+import com.go.rc.core.session.CloseReason
+import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.handshake.SessionRole
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 媒体连接的状态，界面据此显示“正在连接”、链路类型或结束。 */
+sealed interface LinkState {
+    data object Connecting : LinkState
+
+    /** DTLS 指纹已与已认证 SDP 核对一致；[path] 为选中候选对的链路类型，尚未报告时为 null。 */
+    data class Connected(
+        val path: ConnectionPath?,
+    ) : LinkState
+
+    data object Closed : LinkState
+}
+
+/** 被控端屏幕采集的结果，被控提示条据此提示授权。 */
+enum class CaptureStatus {
+    NOT_STARTED,
+    STREAMING,
+
+    /** 没有“屏幕录制”等系统权限：已弹出系统授权，用户允许后通常要重启应用。 */
+    PERMISSION_REQUIRED,
+
+    /** 本平台还没有视频实现（ADR-023 先做 macOS）。 */
+    UNSUPPORTED,
+    FAILED,
+}
+
+/**
+ * 加密会话之上的 WebRTC 连接（docs/03 §6.1、§6.6；ADR-023 P1/P2）：
+ *
+ * 1. 主控端生成 offer，经 [SecureSession] 加密发给被控端；被控端回 answer；双方候选同样只走加密通道；
+ * 2. 连接建立后把 DTLS 实际出示的证书指纹与已认证 SDP 中的 `a=fingerprint` 比对，不一致按
+ *    [CloseReason.SECURITY_VIOLATION] 中止（不自动重试）；
+ * 3. 被控端创建连接后立即开始采集推流（视频轨打开时引擎自动补关键帧），主控端核对指纹后开始解码，
+ *    画面组件出现时再把平台图层交给引擎。
+ *
+ * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
+ * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
+ */
+class PeerLink(
+    private val secure: SecureSession,
+    private val engine: RtcEngine,
+    iceServers: List<IceServerConfig>,
+    /** 只在该地址上收集主机候选，仅供诊断（如本机多开时绕开 TUN 代理）；正式会话为 null。 */
+    bindAddress: String?,
+    scope: CoroutineScope,
+    private val videoSource: VideoSource = VideoSource.SCREEN,
+) {
+    private val log = Logger("link")
+    private val events = Channel<Event>(Channel.UNLIMITED)
+    private val mutableState = MutableStateFlow<LinkState>(LinkState.Connecting)
+    private val mutableCapture = MutableStateFlow(CaptureStatus.NOT_STARTED)
+
+    val state: StateFlow<LinkState> = mutableState.asStateFlow()
+
+    /** 被控端的采集状态；主控端始终为 [CaptureStatus.NOT_STARTED]。 */
+    val capture: StateFlow<CaptureStatus> = mutableCapture.asStateFlow()
+
+    val peer: RtcPeer =
+        engine.createPeer(
+            PeerConfig(
+                iceServers = iceServers,
+                role = if (secure.role == SessionRole.CONTROLLER) PeerRole.CONTROLLER else PeerRole.CONTROLLED,
+                bindAddress = bindAddress,
+            ),
+            object : PeerListener {
+                override fun onLocalCandidate(
+                    candidate: String,
+                    mid: String,
+                ) {
+                    events.trySend(Event.LocalCandidate(candidate, mid))
+                }
+
+                override fun onStateChanged(state: PeerState) {
+                    events.trySend(Event.State(state))
+                }
+
+                override fun onPathChanged(path: ConnectionPath) {
+                    events.trySend(Event.Path(path))
+                }
+            },
+        )
+
+    /** 已认证的对方 SDP（被控端收到的 offer / 主控端收到的 answer），用于核对 DTLS 指纹。 */
+    private var remoteSdp: String? = null
+    private var path: ConnectionPath? = null
+
+    init {
+        scope.launch { run() }
+    }
+
+    private suspend fun run() {
+        try {
+            coroutineScope {
+                launch {
+                    // 会话结束时 incoming 随之结束（bye、篡改、本方 close 都会走到这里）。
+                    secure.incoming.collect { events.send(Event.Remote(it)) }
+                    events.send(Event.SessionEnded)
+                }
+                when (secure.role) {
+                    SessionRole.CONTROLLER -> secure.send(SealedBody.Offer(peer.createOffer()))
+                    SessionRole.CONTROLLED -> startCapture()
+                }
+                for (event in events) {
+                    if (!handle(event)) break
+                }
+                coroutineContext.cancelChildren()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.w(e) { "媒体连接出错，结束会话 ${Redact.sessionId(secure.sessionId)}" }
+            secure.abort(CloseReason.NETWORK_FAILED, "connection-failed")
+        } finally {
+            withContext(NonCancellable) {
+                peer.close()
+                mutableState.value = LinkState.Closed
+            }
+        }
+    }
+
+    /** 处理一个事件；返回 false 表示连接应结束。 */
+    private suspend fun handle(event: Event): Boolean {
+        when (event) {
+            is Event.LocalCandidate -> {
+                secure.send(SealedBody.Candidate(event.candidate, event.mid))
+            }
+
+            is Event.Remote -> {
+                onRemote(event.body)
+            }
+
+            is Event.Path -> {
+                path = event.path
+                val current = mutableState.value
+                if (current is LinkState.Connected) mutableState.value = current.copy(path = event.path)
+            }
+
+            is Event.State -> {
+                return onState(event.state)
+            }
+
+            Event.SessionEnded -> {
+                return false
+            }
+        }
+        return true
+    }
+
+    private suspend fun onRemote(body: SealedBody) {
+        when (body) {
+            is SealedBody.Offer -> {
+                if (secure.role != SessionRole.CONTROLLED || remoteSdp != null) {
+                    log.w { "忽略多余的 offer" }
+                    return
+                }
+                remoteSdp = body.sdp
+                secure.send(SealedBody.Answer(peer.createAnswer(body.sdp)))
+            }
+
+            is SealedBody.Answer -> {
+                if (secure.role != SessionRole.CONTROLLER || remoteSdp != null) {
+                    log.w { "忽略多余的 answer" }
+                    return
+                }
+                remoteSdp = body.sdp
+                peer.setRemoteAnswer(body.sdp)
+            }
+
+            is SealedBody.Candidate -> {
+                // 空候选表示对方收集结束，引擎不需要。
+                if (body.candidate.isNotBlank()) peer.addRemoteCandidate(body.candidate, body.mid)
+            }
+
+            else -> {
+                log.d { "会话中忽略 ${body::class.simpleName}" }
+            }
+        }
+    }
+
+    private suspend fun onState(state: PeerState): Boolean {
+        log.i { "对端连接状态 $state" }
+        when (state) {
+            PeerState.CONNECTED -> {
+                if (mutableState.value is LinkState.Connected) return true
+                if (!fingerprintMatches()) {
+                    log.w { "DTLS 指纹与已认证 SDP 不一致，按安全违规中止" }
+                    secure.abort(CloseReason.SECURITY_VIOLATION, "security-violation")
+                    return false
+                }
+                mutableState.value = LinkState.Connected(path)
+                // 主控端先只解码，画面组件挂上图层后引擎直接渲染（只更换渲染目标）。
+                if (secure.role == SessionRole.CONTROLLER) {
+                    val result = withContext(Dispatchers.Default) { peer.startVideoReceiver() }
+                    if (result != VideoStartResult.STARTED) log.w { "视频接收未启动：$result" }
+                }
+            }
+
+            PeerState.FAILED, PeerState.CLOSED -> {
+                secure.abort(CloseReason.NETWORK_FAILED, "connection-failed")
+                return false
+            }
+
+            // 短暂断开可能自行恢复；ICE restart 属于补齐阶段（ADR-023）。
+            PeerState.NEW, PeerState.CONNECTING, PeerState.DISCONNECTED -> {}
+        }
+        return true
+    }
+
+    /** docs/03 §6.6 第 3 条：实际出示的证书指纹必须与已认证 SDP 中声明的一致。 */
+    private fun fingerprintMatches(): Boolean {
+        val expected = remoteSdp?.let(::sdpFingerprints).orEmpty()
+        val actual = peer.remoteFingerprint()?.let(::normalizeFingerprint) ?: return false
+        // SDP 可以在会话级与媒体级都写指纹，但必须是同一个；出现多个不同值也按不一致处理。
+        return expected.size == 1 && expected.single() == actual
+    }
+
+    /** 被控端：开始采集推流。没有权限时弹出系统授权，会话继续（对方先看到黑屏），提示条提示授权后重启。 */
+    private suspend fun startCapture() {
+        val result = withContext(Dispatchers.Default) { peer.startVideoSender(VideoSenderConfig(source = videoSource)) }
+        mutableCapture.value =
+            when (result) {
+                VideoStartResult.STARTED -> {
+                    CaptureStatus.STREAMING
+                }
+
+                VideoStartResult.PERMISSION_DENIED -> {
+                    withContext(Dispatchers.Default) { engine.screenCapturePermission(request = true) }
+                    CaptureStatus.PERMISSION_REQUIRED
+                }
+
+                VideoStartResult.NOT_SUPPORTED -> {
+                    CaptureStatus.UNSUPPORTED
+                }
+
+                VideoStartResult.FAILED -> {
+                    CaptureStatus.FAILED
+                }
+            }
+        log.i { "屏幕采集：${mutableCapture.value}" }
+    }
+
+    private sealed interface Event {
+        class LocalCandidate(
+            val candidate: String,
+            val mid: String,
+        ) : Event
+
+        class Remote(
+            val body: SealedBody,
+        ) : Event
+
+        class State(
+            val state: PeerState,
+        ) : Event
+
+        class Path(
+            val path: ConnectionPath,
+        ) : Event
+
+        data object SessionEnded : Event
+    }
+}
+
+/** SDP 中全部 `a=fingerprint:` 的值（去重、规范化）。 */
+internal fun sdpFingerprints(sdp: String): Set<String> =
+    sdp
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.startsWith(FINGERPRINT_ATTRIBUTE) }
+        .map { normalizeFingerprint(it.removePrefix(FINGERPRINT_ATTRIBUTE)) }
+        .toSet()
+
+/** `sha-256 AB:CD:…`：哈希名与十六进制都不区分大小写，空白合并为一个空格。 */
+internal fun normalizeFingerprint(value: String): String =
+    value
+        .trim()
+        .split(Regex("\\s+"))
+        .joinToString(" ")
+        .lowercase()
+
+private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"

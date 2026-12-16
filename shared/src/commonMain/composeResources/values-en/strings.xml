@@ -94,7 +94,8 @@
     <string name="common_cancel">Cancel</string>
     <string name="remote_secure_established">End-to-end encrypted session established</string>
     <string name="remote_safety_number">Safety number %1$s</string>
-    <string name="remote_video_pending">Remote video is coming soon.</string>
+    <string name="remote_link_connecting">Establishing connection…</string>
+    <string name="remote_waiting_video">Waiting for video…</string>
     <string name="approval_title">“%1$s” wants to control this device</string>
     <string name="approval_subtitle">%1$s · Device ID %2$s</string>
     <string name="approval_safety_number">Safety number %1$s</string>
@@ -103,6 +104,9 @@
     <string name="approval_accept_countdown">Accept (%1$d)</string>
     <string name="controlled_banner">Being controlled by %1$s</string>
     <string name="controlled_disconnect">Disconnect</string>
+    <string name="controlled_capture_permission">The other side can\'t see your screen yet: allow GoRC in System Settings → Privacy &amp; Security → Screen Recording, then restart the app</string>
+    <string name="controlled_capture_unsupported">Screen sharing isn\'t supported on this device yet; the other side can\'t see your screen</string>
+    <string name="controlled_capture_failed">Screen capture failed; the other side can\'t see your screen right now</string>
     <string name="permission_view">View screen</string>
     <string name="permission_control">Keyboard &amp; mouse</string>
     <string name="permission_clipboard">Clipboard</string>

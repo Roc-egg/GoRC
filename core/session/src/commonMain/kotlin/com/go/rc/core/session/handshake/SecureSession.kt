@@ -94,6 +94,21 @@ class SecureSession internal constructor(
         }
     }
 
+    /**
+     * 本方因传输或安全问题中止会话（如 DTLS 指纹与已认证 SDP 不一致，docs/03 §6.6）：通知对方后以 [reason] 结束，
+     * 界面据此提示原因；[CloseReason.SECURITY_VIOLATION] 不得自动重试。
+     */
+    internal suspend fun abort(
+        reason: CloseReason,
+        byeReason: String,
+    ) {
+        if (mutableEnded.value != null) return
+        withContext(NonCancellable) {
+            send(SealedBody.Bye(byeReason))
+            finish(reason)
+        }
+    }
+
     // 管道关闭（本方 close 注销了路由）时 receive 返回 null，循环随之结束。
     private suspend fun receiveLoop() {
         try {

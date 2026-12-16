@@ -1,5 +1,6 @@
 package com.go.rc.ui.controlled
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -13,39 +14,70 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.go.rc.core.session.link.CaptureStatus
+import com.go.rc.core.session.link.PeerLink
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
+import gorc.shared.generated.resources.controlled_capture_failed
+import gorc.shared.generated.resources.controlled_capture_permission
+import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
 
 /**
  * 被控提示条（docs/01 §8.4 会话浮条的简化版）：会话期间常驻应用顶部，显示对方名称与“断开”，不能关闭。
+ * 屏幕采集没有开始（缺少“屏幕录制”权限、平台未实现、失败）时在下面一行说明，免得被控端以为对方能看到画面。
  * 系统级置顶浮条随各平台被控实现（B7）补上。
  */
 @Composable
 internal fun ControlledBanner(
     peerName: String,
+    link: PeerLink?,
     onDisconnect: () -> Unit,
 ) {
+    val capture by (link?.capture ?: NoCapture).collectAsState()
+    val captureProblem =
+        when (capture) {
+            CaptureStatus.PERMISSION_REQUIRED -> Res.string.controlled_capture_permission
+            CaptureStatus.UNSUPPORTED -> Res.string.controlled_capture_unsupported
+            CaptureStatus.FAILED -> Res.string.controlled_capture_failed
+            CaptureStatus.NOT_STARTED, CaptureStatus.STREAMING -> null
+        }
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            // 只避开顶部与两侧的系统栏：提示条在页面最上方，底部由导航栏自己处理。
-            modifier =
-                Modifier
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(Res.string.controlled_banner, peerName),
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
+        Column {
+            Row(
+                // 只避开顶部与两侧的系统栏：提示条在页面最上方，底部由导航栏自己处理。
+                modifier =
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(Res.string.controlled_banner, peerName),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
+            }
+            captureProblem?.let { problem ->
+                Text(
+                    stringResource(problem),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                )
+            }
         }
     }
 }
+
+private val NoCapture: StateFlow<CaptureStatus> = MutableStateFlow(CaptureStatus.NOT_STARTED)

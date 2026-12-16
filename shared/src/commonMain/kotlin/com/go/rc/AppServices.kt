@@ -14,6 +14,8 @@ import com.go.rc.core.log.LogSink
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.platformRtcEngine
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.ControlledEndpoint
 import com.go.rc.core.session.handshake.ControllerHandshake
@@ -22,6 +24,7 @@ import com.go.rc.core.session.handshake.HandshakeStage
 import com.go.rc.core.session.handshake.LocalDevice
 import com.go.rc.core.session.handshake.PeerHub
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.KtorSignalTransport
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.core.signal.SignalClient
@@ -42,6 +45,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -97,7 +101,7 @@ private sealed interface SignalMode {
  * 每次 [App] 进入组合时创建一份，离开时 [close]。
  */
 internal class AppServices(
-    environment: AppEnvironment,
+    private val environment: AppEnvironment,
 ) {
     /** 有应用目录的平台写本地滚动日志（docs/02 §8）；浏览器不写文件。 */
     private val fileLog: RollingFileLogSink? = environment.directories?.let { RollingFileLogSink(it.logDir) }
@@ -171,6 +175,15 @@ internal class AppServices(
             null
         }
 
+    /** WebRTC 传输（原生引擎）；Web 尚未实现、或引擎不可用时为 null，此时不能发起或接受连接。 */
+    private val rtc: RtcEngine? =
+        try {
+            platformRtcEngine()
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, e) { "WebRTC 传输不可用，远程连接功能关闭" }
+            null
+        }
+
     /** 经信令 relay 收发握手与会话消息。 */
     private val hub: PeerHub? = signal?.let { PeerHub(SignalPeerTransport(it), scope) }
 
@@ -187,7 +200,7 @@ internal class AppServices(
     private val approvals = ApprovalBridge()
 
     private val endpoint: ControlledEndpoint? =
-        if (hub != null && crypto != null && localDevice != null && password != null) {
+        if (hub != null && crypto != null && localDevice != null && password != null && rtc != null) {
             ControlledEndpoint(hub, crypto, localDevice, scope, password::currentVerifier, approvals)
         } else {
             null
@@ -202,8 +215,13 @@ internal class AppServices(
     /** 正在被控的会话（被控提示条）。 */
     val controlledSession: StateFlow<SecureSession?> = endpoint?.activeSession ?: MutableStateFlow(null)
 
-    /** 本机能否发起加密连接（Web 端握手原语接入前为 false）。 */
-    val canConnect: Boolean get() = controller != null
+    private val mutableControlledLink = MutableStateFlow<PeerLink?>(null)
+
+    /** 被控会话的媒体连接（提示条据此提示屏幕录制授权）。 */
+    val controlledLink: StateFlow<PeerLink?> = mutableControlledLink.asStateFlow()
+
+    /** 本机能否发起加密连接（Web 端握手原语与传输接入前为 false）。 */
+    val canConnect: Boolean get() = controller != null && rtc != null
 
     init {
         password?.refresh()
@@ -213,6 +231,28 @@ internal class AppServices(
                 // 每次被控会话结束后更换临时密码（docs/03 §7）。
                 controlled.sessionEnded.collect { password?.refresh() }
             }
+            // 被控会话建立后立即建媒体连接：offer 在会话里排队，被控端开始采集推流。
+            scope.launch {
+                controlled.activeSession.collect { session ->
+                    mutableControlledLink.value = session?.let(::openLink)
+                }
+            }
+        }
+    }
+
+    /**
+     * 在加密会话之上建立 WebRTC 连接（主控端在握手成功后调用，被控端自动调用）。
+     * ICE 服务器取信令服务器下发的 STUN/TURN；创建失败时结束会话。
+     */
+    fun openLink(secure: SecureSession): PeerLink? {
+        val engine = rtc ?: return null
+        val iceServers = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
+        return try {
+            PeerLink(secure, engine, iceServers, environment.rtcBindAddress, scope)
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, e) { "无法创建媒体连接" }
+            scope.launch { secure.close("connection-failed") }
+            null
         }
     }
 

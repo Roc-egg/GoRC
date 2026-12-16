@@ -94,7 +94,8 @@
     <string name="common_cancel">取消</string>
     <string name="remote_secure_established">已建立端到端加密会话</string>
     <string name="remote_safety_number">安全码 %1$s</string>
-    <string name="remote_video_pending">远程画面即将接入。</string>
+    <string name="remote_link_connecting">正在建立连接…</string>
+    <string name="remote_waiting_video">等待画面…</string>
     <string name="approval_title">“%1$s”请求远程控制本机</string>
     <string name="approval_subtitle">%1$s · 设备码 %2$s</string>
     <string name="approval_safety_number">安全码 %1$s</string>
@@ -103,6 +104,9 @@
     <string name="approval_accept_countdown">接受（%1$d）</string>
     <string name="controlled_banner">正在被 %1$s 控制</string>
     <string name="controlled_disconnect">断开</string>
+    <string name="controlled_capture_permission">对方暂时看不到画面：请在“系统设置 → 隐私与安全性 → 屏幕录制”中允许 GoRC，然后重启应用</string>
+    <string name="controlled_capture_unsupported">本机暂不支持共享屏幕，对方看不到画面</string>
+    <string name="controlled_capture_failed">屏幕采集失败，对方暂时看不到画面</string>
     <string name="permission_view">查看屏幕</string>
     <string name="permission_control">控制键鼠</string>
     <string name="permission_clipboard">剪贴板</string>

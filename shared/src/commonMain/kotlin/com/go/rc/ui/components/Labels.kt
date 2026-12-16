@@ -1,8 +1,12 @@
 package com.go.rc.ui.components
 
+import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.path_lan
+import gorc.shared.generated.resources.path_p2p
+import gorc.shared.generated.resources.path_relay
 import gorc.shared.generated.resources.permission_audio
 import gorc.shared.generated.resources.permission_clipboard
 import gorc.shared.generated.resources.permission_control
@@ -39,4 +43,13 @@ val DevicePlatform.label: StringResource
             DevicePlatform.WINDOWS -> Res.string.platform_windows
             DevicePlatform.MACOS -> Res.string.platform_macos
             DevicePlatform.WEB -> Res.string.platform_web
+        }
+
+/** 链路类型的界面文案（docs/02 §5.1）。 */
+val ConnectionPath.label: StringResource
+    get() =
+        when (this) {
+            ConnectionPath.LAN_DIRECT -> Res.string.path_lan
+            ConnectionPath.P2P -> Res.string.path_p2p
+            ConnectionPath.RELAY -> Res.string.path_relay
         }

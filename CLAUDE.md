@@ -33,7 +33,7 @@ tools/native/build.sh android-arm64-v8a android-x86_64 ios-arm64 ohos-arm64-v8a 
 ./gradlew iosSimulatorArm64Test                           # iOS 模拟器测试（需要 iossim-arm64 引擎）
 ./gradlew :core:crypto:wasmJsNodeTest                     # Web 端密码学（@noble/curves）在 Node.js 中的已知答案测试
 ./gradlew :server:run                                     # 本机信令服务端（ws://127.0.0.1:21880）；测试包可用 -Pgorc.defaultSignalServer=ws://… 内置地址
-./gradlew :desktopApp:run -Pgorc.profile=b             # 本机多开：独立目录与设备身份（另开一个实例联调主控/被控）
+./gradlew :desktopApp:run -Pgorc.profile=b -Pgorc.rtc.bindAddress=127.0.0.1   # 本机多开联调主控/被控：独立目录与设备身份，候选只绑回环
 ./gradlew :server:loadTest                                # 信令服务端压测（先启动服务端，见 deploy/README.md）
 ./gradlew :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin :shared:compileKotlinIosSimulatorArm64
 ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
@@ -55,7 +55,7 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - `core/crypto`：`CryptoProvider`（原生经 `platformCryptoProvider()` 调引擎）、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`/`LockoutTracker`、`SafetyNumber`、`Spake2Plus`（RFC 9383）、`SealedChannel`、`IdentityProof`
 - `core/rtc`：`RtcEngine` 等 WebRTC 抽象；`platformRtcEngine()`（engineBackedMain，经 core:engine 的 `EngineRtc` 绑定）
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）
-- `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）
+- `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）；`link/PeerLink`（加密会话上交换 SDP/候选、核对 DTLS 指纹、被控端推流）
 - `core/signal`：`SignalClient`（认证、心跳、重连、lookup、relay）、`SignalState`、`SignalUrl`（ws/wss 地址规则）、`SignalTransport` / `ktorSignalTransport()`
 - `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
 - `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`

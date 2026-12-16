@@ -13,7 +13,16 @@ import java.io.File
 
 /** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main() {
-    val environment = desktopEnvironment(desktopProfile())
+    val environment =
+        desktopEnvironment(desktopProfile()).copy(
+            // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。
+            rtcBindAddress =
+                (
+                    System.getProperty(
+                        "gorc.rtc.bindAddress",
+                    ) ?: System.getenv("GORC_RTC_BIND_ADDRESS")
+                )?.trim()?.ifEmpty { null },
+        )
     application {
         Window(
             onCloseRequest = ::exitApplication,

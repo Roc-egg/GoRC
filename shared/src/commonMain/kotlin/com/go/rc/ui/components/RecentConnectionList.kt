@@ -18,12 +18,8 @@ import com.go.rc.data.RecentConnection
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.devices_recent_empty
-import gorc.shared.generated.resources.path_lan
-import gorc.shared.generated.resources.path_p2p
-import gorc.shared.generated.resources.path_relay
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -72,14 +68,6 @@ fun RecentConnectionList(
         }
     }
 }
-
-private val ConnectionPath.label: StringResource
-    get() =
-        when (this) {
-            ConnectionPath.LAN_DIRECT -> Res.string.path_lan
-            ConnectionPath.P2P -> Res.string.path_p2p
-            ConnectionPath.RELAY -> Res.string.path_relay
-        }
 
 private val ConnectionPath.color: Color
     get() =

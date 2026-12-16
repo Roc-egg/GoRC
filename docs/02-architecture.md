@@ -346,7 +346,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 - 目录由宿主提供（`AppDirectories`）：Android `filesDir`/`cacheDir`；iOS 沙箱的 Application Support/Caches；鸿蒙应用上下文的 filesDir/cacheDir；Windows `%APPDATA%\GoRC` 与 `%LOCALAPPDATA%\GoRC\Cache`；macOS `~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`。
 - 文件读写用 kotlinx-io（鸿蒙用社区版）；写入先写 `.tmp` 再原子改名，进程中途被杀时旧内容保持完整。
 - 文档格式 `{"version":N,"data":…}`（`VersionedStore`）：旧版本按迁移函数逐级升级；遇到更高版本（用户装回旧版应用）时读默认值且不覆盖；内容损坏时读默认值，原文另存为 `<名称>-corrupt`。
-- 本机多开（桌面）：系统属性 `gorc.profile`（或环境变量 `GORC_PROFILE`，1～16 位小写字母或数字）为 `<名称>` 时，目录改为 `GoRC-<名称>`，安全存储条目加 `<名称>.` 前缀（`ProfileSecretStore`），每个实例有独立的设备身份与设备码。用于在一台电脑上同时运行主控端与被控端做联调；macOS 钥匙串的服务名固定，不加前缀时两个实例会共用同一个身份。开发时用 `./gradlew :desktopApp:run -Pgorc.profile=<名称>`。
+- 本机多开（桌面）：系统属性 `gorc.profile`（或环境变量 `GORC_PROFILE`，1～16 位小写字母或数字）为 `<名称>` 时，目录改为 `GoRC-<名称>`，安全存储条目加 `<名称>.` 前缀（`ProfileSecretStore`），每个实例有独立的设备身份与设备码。用于在一台电脑上同时运行主控端与被控端做联调；macOS 钥匙串的服务名固定，不加前缀时两个实例会共用同一个身份。开发时用 `./gradlew :desktopApp:run -Pgorc.profile=<名称>`。同一台电脑上的 TUN 代理等虚拟网卡会让主机候选互不相通，此时两个实例都加 `-Pgorc.rtc.bindAddress=127.0.0.1`（系统属性 `gorc.rtc.bindAddress` 或环境变量 `GORC_RTC_BIND_ADDRESS`，仅诊断，只用该地址收集主机候选）。打包后的应用用环境变量，例如 `open -n GoRC.app --env GORC_PROFILE=b --env GORC_RTC_BIND_ADDRESS=127.0.0.1`；从应用包启动时 macOS 的“屏幕录制”权限记在 GoRC 名下，从终端启动则记在终端名下。
 - 安全存储（`SecretStore`）：Android 为 AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密、密文在 `<dataDir>/secrets/`；iOS 为 Keychain（`AfterFirstUnlockThisDeviceOnly`）；Web 为 IndexedDB 中不可导出的 WebCrypto 密钥加密、密文在 `secrets` 表；桌面与鸿蒙经原生引擎实现。Web 端文档也放 IndexedDB 而不是 localStorage，因为不可导出的 CryptoKey 只能存进 IndexedDB，两者放同一个库，清除站点数据时一起消失。
 
 ## 9. 鸿蒙构建流程

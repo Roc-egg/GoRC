@@ -33,6 +33,7 @@ import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.RecentConnection
 import com.go.rc.ui.connect.PasswordDialog
@@ -118,6 +119,7 @@ fun App(environment: AppEnvironment) {
         val temporaryPassword by services.temporaryPassword.collectAsState()
         val pendingApproval by services.pendingApproval.collectAsState()
         val controlledSession by services.controlledSession.collectAsState()
+        val controlledLink by services.controlledLink.collectAsState()
         var connectStatus by remember { mutableStateOf<ConnectStatus>(ConnectStatus.Idle) }
         var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
         var connectJob by remember { mutableStateOf<Job?>(null) }
@@ -184,7 +186,7 @@ fun App(environment: AppEnvironment) {
                     connectStatus =
                         when (outcome) {
                             is HandshakeOutcome.Established -> {
-                                session = RemoteSession(prompt.request, outcome.session)
+                                session = RemoteSession(prompt.request, outcome.session, services.openLink(outcome.session))
                                 ConnectStatus.Idle
                             }
 
@@ -211,7 +213,11 @@ fun App(environment: AppEnvironment) {
 
         Column(modifier = Modifier.fillMaxSize()) {
             controlledSession?.let { controlled ->
-                ControlledBanner(peerName = controlled.peer.name, onDisconnect = { scope.launch { controlled.close() } })
+                ControlledBanner(
+                    peerName = controlled.peer.name,
+                    link = controlledLink,
+                    onDisconnect = { scope.launch { controlled.close() } },
+                )
             }
             Box(modifier = Modifier.weight(1f)) {
                 if (activeSession != null) {
@@ -219,6 +225,7 @@ fun App(environment: AppEnvironment) {
                         request = activeSession.request,
                         safetyNumber = activeSession.secure.safetyNumber,
                         viewOnly = SessionPermission.CONTROL_INPUT !in activeSession.secure.granted,
+                        link = activeSession.link,
                         qualityMode = settings.qualityMode,
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
                         onDisconnect = {
@@ -283,10 +290,11 @@ private class PasswordPrompt(
     val publicKey: String,
 )
 
-/** 主控端已建立的加密会话。 */
+/** 主控端已建立的加密会话与其上的媒体连接（本机没有传输实现时 [link] 为 null）。 */
 private class RemoteSession(
     val request: ConnectRequest,
     val secure: SecureSession,
+    val link: PeerLink?,
 )
 
 /** 窄屏用底部导航栏，宽屏（平板横屏、桌面、浏览器）用侧边导航栏。 */

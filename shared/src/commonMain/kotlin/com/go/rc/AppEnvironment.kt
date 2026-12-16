@@ -17,4 +17,9 @@ data class AppEnvironment(
      * 宿主同时要给出独立的 [directories]。null 为默认配置，条目名不变。
      */
     val profile: String? = null,
+    /**
+     * 只在该地址上收集 ICE 主机候选，仅供诊断（桌面 `gorc.rtc.bindAddress`，docs/02 §8）：本机多开联调时绑 127.0.0.1，
+     * 避开 TUN 代理等虚拟网卡让主机候选互不相通。正式使用为 null。
+     */
+    val rtcBindAddress: String? = null,
 )
