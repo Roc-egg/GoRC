@@ -1,0 +1,192 @@
+package com.go.rc.core.protocol
+
+import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.model.SessionPermission
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/**
+ * 主控端与被控端之间的握手消息，经信令服务器 [SignalMessage.Relay] 或局域网直连 WebSocket 传递
+ * （docs/03-protocol-and-security.md §6）。
+ *
+ * 口令认证阶段（connect → pake-*）按 SPAKE2+ 设计可在不可信通道上明文传输；
+ * 认证完成后的一切内容（SDP、ICE 候选、授权结果）都放进 [Sealed] 用会话密钥加密。
+ */
+@Serializable
+sealed interface PeerMessage {
+    /** 同一次连接尝试的随机标识（16 字节 base64url），用于关联消息并进入密钥派生的上下文。 */
+    val sessionId: String
+
+    /** 主控端发起连接。 */
+    @Serializable
+    @SerialName("connect")
+    data class Connect(
+        override val sessionId: String,
+        val protocol: Int,
+        val controller: PeerIdentity,
+        val method: AuthMethod,
+        val requested: Set<SessionPermission>,
+    ) : PeerMessage
+
+    /** 被控端返回口令派生参数；同一口令的参数不变，主控端可以缓存以省一次往返。 */
+    @Serializable
+    @SerialName("pake-params")
+    data class PakeParams(
+        override val sessionId: String,
+        val salt: String,
+        val kdf: KdfParams,
+    ) : PeerMessage
+
+    /** 主控端（SPAKE2+ 证明方）的公开份额 shareP。 */
+    @Serializable
+    @SerialName("pake-share")
+    data class PakeShare(
+        override val sessionId: String,
+        val shareP: String,
+    ) : PeerMessage
+
+    /** 被控端（SPAKE2+ 验证方）的公开份额 shareV 与确认值 confirmV，并公开自己的身份。 */
+    @Serializable
+    @SerialName("pake-reply")
+    data class PakeReply(
+        override val sessionId: String,
+        val controlled: PeerIdentity,
+        val shareV: String,
+        val confirmV: String,
+    ) : PeerMessage
+
+    /** 主控端确认值 confirmP；被控端校验通过后双方得到同一会话密钥。 */
+    @Serializable
+    @SerialName("pake-confirm")
+    data class PakeConfirm(
+        override val sessionId: String,
+        val confirmP: String,
+    ) : PeerMessage
+
+    /** 任一方拒绝或中止本次连接。 */
+    @Serializable
+    @SerialName("reject")
+    data class Reject(
+        override val sessionId: String,
+        val reason: RejectReason,
+        val retryAfterSeconds: Int? = null,
+    ) : PeerMessage
+
+    /** 用会话密钥 AEAD 加密的 [SealedBody]；[seq] 每个方向从 0 递增，参与 nonce 构造并用于防重放。 */
+    @Serializable
+    @SerialName("sealed")
+    data class Sealed(
+        override val sessionId: String,
+        val seq: Long,
+        val ciphertext: String,
+    ) : PeerMessage
+}
+
+/** 一端的身份信息；仅局域网模式下没有服务器分配的设备码。 */
+@Serializable
+data class PeerIdentity(
+    val deviceId: DeviceId? = null,
+    /** Ed25519 身份公钥，32 字节 base64url。 */
+    val publicKey: String,
+    val name: String,
+    val platform: DevicePlatform,
+)
+
+/** 认证方式。 */
+@Serializable
+enum class AuthMethod {
+    /** 临时或固定访问密码，走 SPAKE2+。 */
+    @SerialName("password")
+    PASSWORD,
+
+    /** 已互相信任的设备凭身份密钥签名认证（V1.x，见协议文档 §6.4）。 */
+    @SerialName("trusted")
+    TRUSTED_DEVICE,
+}
+
+/** 口令派生参数（Argon2id）。 */
+@Serializable
+data class KdfParams(
+    val algorithm: String = "argon2id",
+    val memoryKiB: Int,
+    val iterations: Int,
+    val parallelism: Int,
+)
+
+/** 拒绝原因。 */
+@Serializable
+enum class RejectReason {
+    @SerialName("bad_password")
+    BAD_PASSWORD,
+
+    @SerialName("user_declined")
+    USER_DECLINED,
+
+    @SerialName("locked_out")
+    LOCKED_OUT,
+
+    @SerialName("busy")
+    BUSY,
+
+    @SerialName("protocol_unsupported")
+    PROTOCOL_UNSUPPORTED,
+
+    @SerialName("not_allowed")
+    NOT_ALLOWED,
+
+    @SerialName("timeout")
+    TIMEOUT,
+}
+
+/** [PeerMessage.Sealed] 解密后的内容。 */
+@Serializable
+sealed interface SealedBody {
+    /**
+     * 身份证明：用 Ed25519 身份私钥对 `"GoRC-identity-v1" ‖ 0x00 ‖ SHA-256(SPAKE2+ 转录 TT)` 的签名。
+     *
+     * SPAKE2+ 只证明对方知道口令，不证明它持有所声明的身份公钥；双方认证后第一条 Sealed 消息必须是它，
+     * 验签失败按安全违规中止。信任设备、安全码都依赖这一步（docs/03-protocol-and-security.md §6.3）。
+     */
+    @Serializable
+    @SerialName("identity-proof")
+    data class IdentityProof(
+        val signature: String,
+    ) : SealedBody
+
+    /** 被控端用户（或无人值守策略）批准连接，并告知最终授予的权限。 */
+    @Serializable
+    @SerialName("accepted")
+    data class Accepted(
+        val granted: Set<SessionPermission>,
+    ) : SealedBody
+
+    /** 主控端的 SDP offer；其中的 DTLS 指纹因此得到会话密钥的认证。 */
+    @Serializable
+    @SerialName("offer")
+    data class Offer(
+        val sdp: String,
+    ) : SealedBody
+
+    /** 被控端的 SDP answer。 */
+    @Serializable
+    @SerialName("answer")
+    data class Answer(
+        val sdp: String,
+    ) : SealedBody
+
+    /** Trickle ICE 候选；[candidate] 为空串表示收集结束。 */
+    @Serializable
+    @SerialName("candidate")
+    data class Candidate(
+        val candidate: String,
+        val mid: String,
+    ) : SealedBody
+
+    /** 结束会话。 */
+    @Serializable
+    @SerialName("bye")
+    data class Bye(
+        val reason: String,
+    ) : SealedBody
+}

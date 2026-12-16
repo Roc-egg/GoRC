@@ -1,0 +1,10 @@
+TEAM_ID=
+DEVELOPMENT_TEAM_ID=
+#include? "Local.xcconfig"
+
+PRODUCT_NAME=GoRC
+PRODUCT_BUNDLE_IDENTIFIER=com.go.rc$(TEAM_ID)
+
+// 与 gradle/libs.versions.toml 中的 app-versionCode / app-versionName 保持一致。
+CURRENT_PROJECT_VERSION=1
+MARKETING_VERSION=0.1.0

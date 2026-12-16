@@ -1,0 +1,330 @@
+# 协议与安全设计
+
+文档状态：协议 v1 草案（B0），B3 完成跨平台测试向量后冻结
+更新日期：2026-12-15
+关键决策：ADR-007（身份模型）、ADR-008（E2EE）、ADR-011（数据通道）、ADR-017（密码学实现）
+代码：`core/protocol`（消息定义与编解码）、`core/crypto`（口令规则、安全码、原语接口）
+
+## 1. 安全目标与威胁模型
+
+### 1.1 保护对象
+
+画面、声音、键鼠/触控输入、剪贴板、文件；访问密码；设备身份私钥；双方的 IP 地址（强制中继模式下）。
+
+### 1.2 攻击者与结论
+
+| 攻击者 | 能力 | 设计保证 |
+|---|---|---|
+| 网络窃听者 | 读取所有流量 | 只能看到 DTLS/SRTP/SCTP 密文与可公开的 SPAKE2+ 消息 |
+| 主动中间人（含被攻破或恶意的信令服务器） | 篡改、伪造、重放信令 | 不知道密码就无法完成 SPAKE2+；无法替换 DTLS 指纹（SDP 已认证）；最多造成拒绝服务 |
+| 恶意 TURN 中继 | 转发、丢弃、篡改中继流量 | 只见密文；篡改导致 DTLS/SRTP 认证失败 |
+| 在线猜密码者 | 反复发起连接 | 每次猜测都要完整跑一次 SPAKE2+；被控端锁定 + 服务端限速 + 临时密码轮换（§7） |
+| 窃取服务器数据库者 | 拿到设备码与公钥 | 不含任何密码材料与会话内容 |
+| 社会工程（电信诈骗） | 诱骗用户报出设备码与密码 | 产品层防护：首次连接防诈提醒、常驻被控浮条、一键断开（docs/01 §8.4） |
+| 被控端本机恶意软件 | 读取进程内存 | 不在保护范围；固定密码只保存验证值，降低泄露后果 |
+
+### 1.3 非目标
+
+- 不隐藏“谁在什么时候连接了谁”这类元数据对信令服务器的可见性（可通过自托管或仅局域网模式规避）。
+- 不防御已经控制了任一端操作系统的攻击者。
+
+## 2. 协议版本与兼容
+
+- 协议主版本 `ProtocolVersion.CURRENT = 1`，出现在 `hello`、`connect` 中；主版本不同直接拒绝（`protocol_unsupported`）。
+- 同一主版本内只允许：追加 JSON 字段（接收端 `ignoreUnknownKeys`）、追加消息类型（未知 `type` 记录日志后忽略）、在二进制帧末尾追加字段（§9.3）。
+- 字段改名、改语义、删字段、改二进制既有布局，都必须升主版本。
+
+## 3. 密码学原语
+
+| 用途 | 算法 | 原生端 | Web 端 |
+|---|---|---|---|
+| 设备身份签名 | Ed25519 | OpenSSL 3.5 | WebCrypto Ed25519 |
+| 口令认证 | SPAKE2+（RFC 9383）P-256 / SHA-256 / HKDF-SHA256 / HMAC-SHA256 | OpenSSL EC 点运算 | `@noble/curves` p256 |
+| 口令派生 | Argon2id（m = 19456 KiB，t = 2，p = 1，输出 80 字节） | OpenSSL 3.5 `ARGON2ID` | `@noble/hashes` argon2id |
+| 密钥派生 | HKDF-SHA256（RFC 5869） | OpenSSL | WebCrypto |
+| 握手后消息加密 | AES-256-GCM | OpenSSL | WebCrypto |
+| 媒体与数据通道 | DTLS 1.2（ECDHE-ECDSA-AES128-GCM-SHA256 等）+ SRTP AEAD_AES_128_GCM | libdatachannel + OpenSSL | 浏览器 |
+| 随机数 | 操作系统 CSPRNG | `RAND_bytes` | `crypto.getRandomValues` |
+
+Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin 中自行实现密码算法（ADR-017）。
+
+编码约定：二进制字段在 JSON 中一律用 **base64url 无填充**；EC 点用 SEC1 非压缩格式（65 字节）；整数长度前缀为 8 字节小端（与 RFC 9383 一致）。
+
+## 4. 设备身份与设备码
+
+### 4.1 身份密钥
+
+- 首次启动生成 Ed25519 密钥对。私钥由平台安全存储保护：Android Keystore 包装密钥加密、iOS/macOS Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）、HarmonyOS HUKS / Asset Store Kit、Windows DPAPI（当前用户）、Web 不可导出的 `CryptoKey`（IndexedDB）。
+- 身份指纹 = SHA-256(公钥) 的前 8 字节十六进制，用于 mDNS 广播与日志（不暴露完整公钥）。
+- “重置设备身份”会生成新密钥、换新设备码，并清除所有信任关系。
+
+### 4.2 设备码
+
+- 9 位十进制：8 位随机主体（首位 1–9）+ 1 位 Luhn 校验位；格式上允许 9–12 位以便扩容。实现：`DeviceId`。
+- 由信令服务器在设备首次登记时分配，并与身份公钥一对一绑定；同一公钥重新登记得到同一设备码。
+- 设备码只用于寻址，**不是秘密**，也不参与认证。
+
+## 5. 信令协议
+
+### 5.1 连接与认证
+
+传输：`wss://<服务器>/v1/signal`，每条 WebSocket 文本帧一条 `SignalMessage` JSON（`type` 区分）。
+
+```text
+客户端                                     信令服务器
+  │── hello {protocol, publicKey, platform, appVersion, deviceId?} ──▶│
+  │◀── challenge {nonce(32B), serverTime} ─────────────────────────────│
+  │── auth {signature} ─────────────────────────────────────────────▶│  验证 Ed25519 签名
+  │◀── welcome {deviceId, iceServers[], heartbeatSeconds} ────────────│  新公钥分配设备码
+```
+
+签名内容：`"GoRC-signal-auth-v1" ‖ 0x00 ‖ 服务器主机名（UTF-8） ‖ 0x00 ‖ nonce ‖ publicKey`。包含主机名，防止把一台服务器的挑战转发给另一台。
+
+### 5.2 消息表（`SignalMessage`）
+
+| type | 方向 | 字段 | 说明 |
+|---|---|---|---|
+| `hello` | C→S | protocol, publicKey, platform, appVersion, deviceId? | 第一条消息 |
+| `challenge` | S→C | nonce, serverTime | |
+| `auth` | C→S | signature | |
+| `welcome` | S→C | deviceId, iceServers, heartbeatSeconds | iceServers 含临时 TURN 凭据 |
+| `lookup` | C→S | requestId, deviceId | 查询在线 |
+| `presence` | S→C | requestId, deviceId, online, publicKey? | 在线时返回登记公钥 |
+| `relay` | 双向 | to / from, payload | 服务器用已认证身份覆盖 `from`；payload 为 `PeerMessage` JSON 的 UTF-8 字节的 base64url |
+| `ping` / `pong` | 双向 | timestamp | 心跳，默认 25 秒 |
+| `error` | S→C | code, message, requestId? | 错误码见 `SignalErrorCode` |
+
+### 5.3 限制
+
+| 项 | 限制 |
+|---|---|
+| 单条消息 | 64 KiB |
+| `hello` | 每 IP 每分钟 10 次 |
+| `lookup` | 每连接每分钟 60 次 |
+| `relay` | 每连接每秒 50 条 |
+| 指向同一目标设备的 `connect` | 每分钟 30 次（所有来源合计），配合 §7 被控端锁定 |
+| 未认证连接 | 10 秒内未完成认证即断开 |
+
+## 6. 连接握手
+
+### 6.1 总览
+
+```text
+主控端 C（SPAKE2+ 证明方）              经信令 relay 或局域网 WS              被控端 S（验证方）
+  │── connect {sessionId, protocol, controller, method=password, requested} ─────────▶│
+  │◀────────────────────────────────── pake-params {salt, kdf} ──────────────────────│
+  │   (w0, w1) ← Argon2id(密码, salt)                                                  │
+  │── pake-share {shareP = X} ───────────────────────────────────────────────────────▶│
+  │◀──────────────────── pake-reply {controlled, shareV = Y, confirmV} ──────────────│
+  │   验证 confirmV                                                                    │
+  │── pake-confirm {confirmP} ───────────────────────────────────────────────────────▶│ 验证 confirmP
+  │════════════════ 以下全部为 sealed（AES-256-GCM，会话密钥）══════════════════════════│
+  │── identity-proof ─────────────────────────────────────────────────────────────────▶│
+  │◀──────────────────────────────────────────────────────────────── identity-proof ──│
+  │                                         （被控端用户点击接受，或按策略自动接受）        │
+  │◀───────────────────────────────────────────────────────── accepted {granted} ────│
+  │── offer {sdp} ───────────────────────────────────────────────────────────────────▶│
+  │◀──────────────────────────────────────────────────────────────── answer {sdp} ────│
+  │◀─────────────────────────── candidate × n（双向 Trickle ICE）──────────────────────▶│
+  │═══════════════════ ICE → DTLS（校验指纹）→ SRTP 媒体 + SCTP 数据通道 ═════════════════│
+```
+
+- `sessionId`：主控端生成的 16 字节随机数（base64url），整个握手共用。
+- 任何一步失败或超时，发送 `reject` 并中止；被控端不在认证完成前弹出确认窗口，避免陌生人用错误密码骚扰用户。
+- 主控端发 offer、被控端答 answer：offer 中的解码能力排序体现主控端偏好，被控端按 `CodecNegotiation` 选定编码。
+
+### 6.2 SPAKE2+ 口令认证
+
+密码套件：`SPAKE2+-P256-SHA256-HKDF-SHA256-HMAC-SHA256`（RFC 9383），常量 M、N 取 RFC 给出的 P-256 值，余因子 h = 1。
+
+**注册（被控端设置密码时，或生成临时密码时）**
+
+```text
+salt ← 随机 16 字节
+w0s ‖ w1s ← Argon2id(password, salt, m=19456 KiB, t=2, p=1, len=80)   // 各 40 字节
+w0 = w0s mod n；w1 = w1s mod n
+被控端保存：salt、kdf 参数、w0、L = w1·P        // 不保存密码与 w1
+```
+
+密码输入：临时密码先经 `AccessPassword.normalizeTemporary`（去空白、转小写）；固定密码按用户输入的 UTF-8 字节原样使用。
+
+**在线阶段**
+
+```text
+C: x ← [0, n)；X = x·P + w0·M                         → shareP = X
+S: y ← [0, n)；Y = y·P + w0·N
+   Z = y·(X − w0·M)；V = y·L                           → shareV = Y
+C: Z = x·(Y − w0·N)；V = w1·(Y − w0·N)
+
+Context    = "GoRC-SPAKE2+-v1" ‖ sessionId（16 字节）
+idProver   = 主控端 Ed25519 公钥（32 字节）
+idVerifier = 被控端 Ed25519 公钥（32 字节）
+TT = len‖Context ‖ len‖idProver ‖ len‖idVerifier ‖ len‖M ‖ len‖N
+     ‖ len‖shareP ‖ len‖shareV ‖ len‖Z ‖ len‖V ‖ len‖w0
+K_main = SHA-256(TT)
+K_confirmP ‖ K_confirmV = HKDF(salt=空, ikm=K_main, info="ConfirmationKeys", 64)
+K_shared = HKDF(salt=空, ikm=K_main, info="SharedKey", 32)
+confirmV = HMAC(K_confirmV, shareP)；confirmP = HMAC(K_confirmP, shareV)
+```
+
+- 收到的点必须校验在曲线上且不是无穷远点，否则中止。
+- `confirm` 比较必须常量时间。
+- 主控端在发 `pake-share` 之前就需要 `idVerifier`：经服务器时取自 `presence.publicKey`，局域网时取自直连 WebSocket 上被控端的首条消息。即使服务器给了假公钥，转录不一致也会让确认失败。
+- 主控端可按（设备码, salt）缓存 Argon2id 结果（只在内存中、会话结束清除）以加速重连。
+
+### 6.3 会话密钥与 Sealed 消息
+
+```text
+k_c2s = HKDF(ikm=K_shared, salt=sessionId, info="GoRC-v1 sealed c2s", 32)
+k_s2c = HKDF(ikm=K_shared, salt=sessionId, info="GoRC-v1 sealed s2c", 32)
+nonce = 0x00000000 ‖ seq（u64 大端）                 // 每个方向独立的 seq，从 0 开始
+AAD   = "GoRC-sealed-v1" ‖ sessionId ‖ seq（u64 大端）
+ciphertext = AES-256-GCM(k_方向, nonce, UTF-8(JSON(SealedBody)), AAD)
+```
+
+- 接收端要求 `seq` 严格递增，重复或回退的消息丢弃并中止会话。
+- 认证后的第一条 Sealed 消息必须是 `identity-proof`：签名内容 `"GoRC-identity-v1" ‖ 0x00 ‖ SHA-256(TT)`，用各自的 Ed25519 身份私钥签名，对方用 `idProver` / `idVerifier` 验证。SPAKE2+ 只证明对方知道口令，这一步证明对方确实持有所声明的身份密钥。
+- 会话结束后立即清零 K_main、K_shared 与方向密钥。
+
+### 6.4 信任设备（V1.x）
+
+一次口令会话成功且双方完成 `identity-proof` 后，被控端用户可选择“信任此设备”，双方保存对方公钥。之后可用 `method = trusted` 免密连接：
+
+```text
+C → S: connect {method=trusted, controller, ephemeral = eC（X25519 公钥）, nonceC}
+S → C: trust-reply {controlled, ephemeral = eS, sigS = Sign_S("GoRC-trust-v1" ‖ 转录)}
+C → S: trust-confirm {sigC = Sign_C("GoRC-trust-v1" ‖ 转录)}
+K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 trusted", 32)
+```
+
+转录 = sessionId ‖ 双方身份公钥 ‖ eC ‖ eS ‖ nonceC。之后与 §6.3 相同。消息类型 `trust-reply`、`trust-confirm` 在实现该功能时加入 `PeerMessage`。
+
+### 6.5 安全码
+
+`SafetyNumber.format(SHA-256(SafetyNumber.transcript(公钥A, 公钥B)))`，得到 6 组 4 位数字（约 80 位）。显示在被控端确认窗口与会话信息中；建立信任前提示双方核对。
+
+### 6.6 SDP 认证与 DTLS 指纹绑定
+
+1. SDP 只在 Sealed 消息中传输，因此其中的 `a=fingerprint:sha-256 …` 已被会话密钥认证。
+2. DTLS 握手时引擎（libdatachannel / 浏览器）按 SDP 指纹校验对方证书，指纹不符直接失败。
+3. 原生端在连接后再调用 `RtcPeer.remoteFingerprint()` 与已认证 SDP 中的指纹比对，不一致按 `SECURITY_VIOLATION` 中止，且不自动重试。
+4. 每次会话生成一次性 DTLS 证书（ECDSA P-256），不复用。
+
+结论：DTLS-SRTP（媒体）与 DTLS-SCTP（数据通道）的密钥只在两端之间协商，信令服务器与中继都无法解密，即端到端加密。
+
+## 7. 访问密码与防暴力破解
+
+| 项 | 规则（实现：`AccessPassword`、`LockoutPolicy`） |
+|---|---|
+| 临时密码 | 8 位，字符集 `23456789abcdefghjkmnpqrstuvwxyz`（31 个，去掉 0/o/1/l/i），约 39.6 位熵；拒绝采样生成 |
+| 临时密码轮换 | 默认每次会话结束后更换；可选每天 / 手动；全局失败触发阈值时强制更换 |
+| 固定密码 | ≥ 8 位、不少于 4 种不同字符、不能是纯数字；只保存 SPAKE2+ 验证值 |
+| 单来源锁定 | 同一主控端公钥连续失败 5 次后锁定 30 秒，之后每次翻倍，上限 1 小时；成功清零 |
+| 全局锁定 | 10 分钟内所有来源累计失败 ≥ 20 次：临时密码立即更换，口令认证暂停 10 分钟（每次触发翻倍），并通知被控端用户；信任设备不受影响 |
+| 服务端限速 | 指向同一设备的 `connect` 每分钟 ≤ 30 次（§5.3） |
+
+攻击者更换公钥可以绕过单来源锁定，所以真正的上限由全局锁定与服务端限速保证：在线猜测速率被限制在每分钟数十次量级，8 位临时密码在轮换周期内不可能被猜中。
+
+## 8. 权限模型与被控端确认
+
+- 权限（`SessionPermission`）：`view`（必选）、`control`、`clipboard`、`file`、`audio`、`system`。主控端在 `connect.requested` 中申请，被控端在确认窗口中勾选，最终结果在 `accepted.granted` 中返回；会话中可经 `permissions` 控制消息收回。
+- **授权只在被控端执行**：被控端收到未授权的输入帧、剪贴板或文件数据时直接丢弃，不依赖主控端自觉。
+- 平台能力不支持的权限（如 iOS 被控的 `control`）在 `accepted` 中自动剔除，主控端据此显示“仅查看”。
+- 同一时间只允许一个主控端控制（V1）；第二个请求收到 `reject {busy}`。
+
+## 9. 数据通道协议
+
+### 9.1 通道列表（`DataChannelSpec`）
+
+全部 `negotiated = true`，固定 stream id，建链后立即可用。
+
+| 标签 | stream id | 可靠性 | 格式 | 方向 | 内容 |
+|---|---|---|---|---|---|
+| `gorc-control` | 0 | 可靠有序 | JSON | 双向 | 能力、画质、显示器、时钟对齐、编码状态、权限 |
+| `gorc-input` | 1 | 可靠有序 | 实时二进制 | C→S | 按钮、按键、滚轮、文本、触控按下/抬起 |
+| `gorc-pointer` | 2 | 不可靠无序（不重传） | 实时二进制 | C→S | 指针移动、触控移动 |
+| `gorc-cursor` | 3 | 不可靠无序（不重传） | 实时二进制 | S→C | 光标位置与形状编号 |
+| `gorc-aux` | 4 | 可靠有序 | 分块二进制 | 双向 | 光标形状、剪贴板；文件在 V1.x 另开通道 |
+
+视频走 RTP 媒体轨（H.265/H.264，payload type 动态协商），声音（V1.x）走 Opus 轨。
+
+### 9.2 控制消息（`ControlMessage`，JSON）
+
+| type | 方向 | 字段 |
+|---|---|---|
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate? |
+| `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
+| `displays` | S→C | displays[], active |
+| `select-display` | C→S | index |
+| `clock-ping` / `clock-pong` | C→S / S→C | t0 / t0, t1, t2 |
+| `video-state` | S→C | codec, width, height, fps, bitrateKbps |
+| `permissions` | S→C | granted[] |
+
+时钟对齐：主控端收到 pong 的时刻记为 t3，偏差 θ = ((t1 − t0) + (t2 − t3)) / 2，往返 δ = (t3 − t0) − (t2 − t1)；每 2 秒一次，取 δ 最小的样本。用于把被控端的采集时间戳换算到本地，估计端到端延迟。
+
+### 9.3 实时二进制帧（`RealtimeCodec`）
+
+小端序。帧头 8 字节：
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 1 | type |
+| 1 | 1 | flags（v1 未定义，发送 0，接收忽略） |
+| 2 | 2 | sequence（u16，通道内递增，回绕） |
+| 4 | 4 | timestampMs（发送端单调时钟毫秒的低 32 位） |
+
+负载（坐标均为相对当前显示器的归一化值 0–65535）：
+
+| type | 名称 | 负载布局 | 长度 |
+|---|---|---|---|
+| 0x01 | PointerMove | u16 x, u16 y, u8 buttons | 5 |
+| 0x02 | PointerMoveRelative | i16 dx, i16 dy, u8 buttons | 5 |
+| 0x03 | PointerButton | u8 button（0 左 1 右 2 中 3 后退 4 前进）, u8 pressed, u16 x, u16 y | 6 |
+| 0x04 | Wheel | i16 deltaX, i16 deltaY（1/120 格） | 4 |
+| 0x05 | Key | u16 usage（USB HID 0x07 页）, u8 flags（bit0 按下, bit1 重复）, u8 保留, u16 modifiers | 6 |
+| 0x06 | Text | u16 字节数（≤ 1024）, UTF-8 字节 | 2 + n |
+| 0x07 | Touch | u8 action（0 按下 1 移动 2 抬起 3 取消）, u8 pointerId, u16 x, u16 y | 6 |
+| 0x20 | CursorPosition | u16 x, u16 y, u8 visible, u32 shapeId | 9 |
+
+- `buttons` 位图：bit0 左、bit1 右、bit2 中、bit3 后退、bit4 前进。
+- `modifiers` 位图：bit0–7 与 USB HID 启动键盘修饰键字节相同（左 Ctrl/Shift/Alt/Meta，右 Ctrl/Shift/Alt/Meta），bit8 CapsLock、bit9 NumLock。
+- 按键使用物理键位（HID usage），被控端按自己的键盘布局解释；输入法上屏文本用 `Text` 发送。
+- 接收规则：未知 type 整帧忽略；负载比已知布局长时忽略多出的字节；不可靠通道上 sequence 落后于已处理值（按 16 位回绕比较）的指针帧丢弃。
+
+### 9.4 `gorc-aux` 分块格式
+
+```text
+u8  kind        1 = 光标形状，2 = 剪贴板文本，3 = 剪贴板图片（PNG）
+u8  flags       bit0 = 最后一块
+u16 保留
+u32 transferId  同一次传输的各块相同
+u32 totalLength 整个对象的字节数（≤ 16 MiB）
+...             本块数据（≤ 16 KiB）
+```
+
+光标形状对象：`u16 width, u16 height, u16 hotX, u16 hotY` + RGBA8 像素（预乘 alpha，宽高 ≤ 256）；`shapeId` 为对象 SHA-256 的前 4 字节（小端 u32），主控端按 shapeId 缓存。
+
+## 10. 局域网直连协议
+
+- mDNS 服务类型 `_gorc._tcp.local`，端口为直连信令端口（默认 21900）。
+- TXT 记录：`v=1`、`id=<设备码，可为空>`、`fp=<身份指纹 16 位十六进制>`、`p=<平台>`、`n=<设备名>`。用户可在设置中关闭局域网发现。
+- 直连信令：`ws://<ip>:<port>/v1/lan`，每帧一条 `PeerMessage` JSON，握手与 §6 完全相同；被控端在连接建立后先发送一条 `hello {publicKey}`（与信令 `hello` 同构，仅含身份），供主控端作为 `idVerifier`。
+- 直连信令端口同样受 §7 锁定策略约束，并限制同一 IP 每分钟 10 次新连接。
+
+## 11. 隐私与数据最小化
+
+| 数据 | 信令服务器 | TURN 中继 | 对方设备 |
+|---|---|---|---|
+| 设备码、身份公钥、平台、版本 | 保存 | — | 握手时可见 |
+| 在线时间 | 仅保存最近一次 | — | — |
+| IP 地址 | 访问日志 7 天 | 中继期间 | 非强制中继时可见（ICE 候选） |
+| 访问密码 | 永不接触 | — | 被控端只存验证值 |
+| 画面、输入、剪贴板、文件 | 永不接触 | 只见密文 | — |
+
+## 12. 安全开发要求
+
+1. 所有对外部输入的解析器（`RealtimeCodec`、JSON 消息、SDP、aux 分块）都要有越界测试，并在 CI 中做模糊测试（Kotlin：基于属性的测试；C++：libFuzzer）。
+2. 密钥、口令派生值在使用后清零（原生端 `OPENSSL_cleanse`，Kotlin 端 `ByteArray.fill(0)`）；不得写入日志、崩溃报告和分析数据。
+3. 比较 MAC、确认值使用常量时间比较。
+4. SPAKE2+、HKDF、Sealed 消息在六端用同一组测试向量验证（RFC 9383 附录向量 + 项目自有向量，放在 `core/crypto/src/commonTest/resources`）。
+5. V1.0 发布前完成一次第三方安全审计；漏洞报告流程见根目录 `SECURITY.md`。

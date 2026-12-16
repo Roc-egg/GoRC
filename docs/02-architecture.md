@@ -1,0 +1,322 @@
+# 技术架构
+
+文档状态：开发基线 v0.1（B0）
+更新日期：2026-12-16
+关键决策：ADR-002（KMP+CMP）、ADR-003（原生数据面）、ADR-004（libdatachannel）、ADR-005（拥塞控制）、ADR-009（连接路径）、ADR-010（Ktor 信令）
+
+## 1. 总体架构
+
+```text
+┌────────────────────────────── 客户端（六端） ──────────────────────────────┐
+│                                                                          │
+│  平台宿主   androidApp │ iosApp │ harmonyApp │ desktopApp │ webApp          │
+│  (薄壳)     Activity    SwiftUI   ArkTS+NAPI   JVM Window   Wasm 入口       │
+│                 │          │          │            │           │          │
+│  ┌──────────────▼──────────▼──────────▼────────────▼───────────▼───────┐  │
+│  │ shared  Compose 界面（首页 / 会话 / 设备 / 设置）+ 应用装配              │  │
+│  ├─────────────────────────────────────────────────────────────────────┤  │
+│  │ core:session  会话编排：状态机、超时、重连、画质控制器                    │  │
+│  │ core:protocol 信令 / 握手 / 控制消息（JSON）+ 实时二进制帧               │  │
+│  │ core:crypto   SPAKE2+ 流程、密钥派生、Sealed 消息（原语走 CryptoProvider）│  │
+│  │ core:media    画质策略（自动/流畅/原画）、媒体统计                       │  │
+│  │ core:rtc      WebRTC 抽象（RtcEngine / RtcPeer / RtcDataChannel）       │  │
+│  │ core:model    设备码、平台能力、编码、权限、链路等领域模型               │  │
+│  └───────────────┬──────────────────────────────────────┬──────────────┘  │
+│        JNI / cinterop（控制、回调）                  浏览器 API（Web）        │
+│  ┌───────────────▼──────────────────────────┐  ┌────────▼───────────────┐  │
+│  │ native: libgorc_engine（C++17，C API）      │  │ RTCPeerConnection      │  │
+│  │ 传输 libdatachannel · TWCC/GCC · RTP H.26x  │  │ <video> · WebCrypto    │  │
+│  │ 采集 · 硬件编解码 · 渲染 · 输入注入 · OpenSSL │  │ @noble/curves|hashes   │  │
+│  └───────────────┬──────────────────────────┘  └────────┬───────────────┘  │
+└──────────────────┼──────────────────────────────────────┼──────────────────┘
+                   │  ① 信令 wss（加密握手）  ② 媒体/数据 DTLS-SRTP/SCTP over ICE
+        ┌──────────▼───────────┐            ┌──────────────────────┐
+        │ server：Ktor 信令服务   │            │ TURN 中继（coturn）     │
+        │ 设备登记·在线·转发·凭据 │            │ 只转发密文             │
+        └──────────────────────┘            └──────────────────────┘
+```
+
+核心原则：**视频帧永不进入 Kotlin**。Kotlin 负责“决定做什么”（信令、握手、权限、画质目标、输入事件编码），原生引擎负责“每一帧每一包怎么做”。
+
+## 2. 仓库结构与模块依赖
+
+```text
+GoRC/
+├── build-logic/          Gradle 约定插件：gorc.kmp.library、gorc.kmp.compose
+├── core/
+│   ├── model/            领域模型（无平台依赖，服务端也用）
+│   ├── protocol/         线协议（服务端也用）
+│   ├── crypto/           E2EE 协议流程 + CryptoProvider 接口
+│   ├── rtc/              WebRTC 抽象；各平台 actual 在 B4 加入
+│   ├── media/            画质策略、统计
+│   └── session/          会话状态机与编排
+├── shared/               Compose 界面 + 应用装配；iOS Shared.framework、鸿蒙 libkn.so
+├── androidApp/           Android 宿主（com.go.rc）
+├── iosApp/               Xcode 工程（SwiftUI 宿主；V1 增加 ReplayKit 广播扩展）
+├── harmonyApp/           DevEco 工程（ArkTS 宿主 + NAPI 胶水）
+├── desktopApp/           Compose Desktop（Windows / macOS）
+├── webApp/               Kotlin/Wasm 浏览器入口
+├── server/               Ktor 信令服务
+├── native/               原生引擎 libgorc_engine（CMake）
+├── deploy/               docker compose：信令 + coturn
+├── docs/                 产品、架构、协议、规范、计划、ADR
+└── tools/                构建、打包、测试脚本
+```
+
+依赖规则（违反即为评审阻断项）：
+
+| 模块 | 允许依赖 | 禁止 |
+|---|---|---|
+| core:model | kotlinx-serialization | 任何其他模块、平台 API |
+| core:protocol | model | crypto、rtc、UI |
+| core:crypto | model | rtc、UI；自行实现密码算法 |
+| core:rtc | model、protocol | crypto、UI |
+| core:media | model | rtc、UI |
+| core:session | 以上全部 | Compose、平台宿主 |
+| shared | core:* | 直接调用 JNI/cinterop（必须经 core 的接口） |
+| server | model、protocol | crypto 以外的客户端模块 |
+| 平台宿主 | shared | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
+
+目标平台由约定插件统一声明：默认构建 `android + iosArm64 + iosSimulatorArm64 + jvm + wasmJs`；鸿蒙构建 `android + iosArm64 + iosSimulatorArm64 + ohosArm64`。
+
+## 3. 各平台实现
+
+总表（✅ 已有，B# 为计划批次，见 docs/06）：
+
+| 平台 | 界面宿主 | 引擎绑定 | 屏幕采集 | 硬件编码 | 硬件解码与渲染 | 输入注入 | 安全存储 | 局域网发现 |
+|---|---|---|---|---|---|---|---|---|
+| Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface | AMediaCodec | AMediaCodec → SurfaceView 的 ANativeWindow | AccessibilityService `dispatchGesture` | Android Keystore | NsdManager |
+| iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
+| HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
+| Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication（WGC 兜底） | Media Foundation 硬件 MFT（NVENC/QSV/AMF） | D3D11 视频解码 → DXGI 交换链 | SendInput | DPAPI | dns_sd / jmDNS |
+| macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit | VideoToolbox | VideoToolbox → CAMetalLayer | CGEvent（辅助功能授权） | Keychain | dns_sd |
+| Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
+
+### 3.1 Android
+
+- 被控：`MediaProjection` 必须在前台服务（`foregroundServiceType="mediaProjection"`）中运行；Android 14 起每次采集都要用户确认，因此不支持无人值守。引擎用 `AMediaCodec_createInputSurface` 创建编码器输入面，经 `ANativeWindow_toSurface` 交给 Java 层的 `VirtualDisplay`，采集到编码零拷贝。
+- 输入：`AccessibilityService.dispatchGesture` 注入点击、滑动、长按；返回/主页/最近任务用 `performGlobalAction`；文本输入用无障碍输入法接口（API 33+）或 `ACTION_SET_TEXT`。Google Play 上架需要无障碍用途声明。
+- 主控：`AndroidView(SurfaceView)` 嵌入 Compose，Surface 直接作为解码器输出。
+- 计划新增权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS`、`BIND_ACCESSIBILITY_SERVICE`（服务声明）、`CHANGE_WIFI_MULTICAST_STATE`（mDNS）。
+- ABI：`arm64-v8a`（真机）、`x86_64`（模拟器）。
+
+### 3.2 iOS
+
+- 主控：`UIKitView` 承载一个以 `AVSampleBufferDisplayLayer` 为图层的视图；引擎把组好的 H.26x 帧封装为 `CMSampleBuffer` 并设置 `DisplayImmediately`，系统硬件解码后立即显示。
+- 被控（V1.0）：Broadcast Upload Extension 只链接引擎静态库，不加载 Compose，受约 50 MB 内存上限约束；扩展与主应用通过 App Group 共享会话密钥与配置。
+- 引擎以静态库交付，`shared` 的 cinterop 定义链接它，最终进入 `Shared.framework`。
+- 分发：未签名 IPA（ADR-022），用户重签后安装。重签工具可能改写 Bundle ID 与 App Group，代码从签名后的配置读取，不写死；广播扩展重签后能否工作由 Spike S8 验证。
+
+### 3.3 HarmonyOS
+
+- 构建：`./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp` 产出 `libkn.so`、`libkn_api.h` 与 Compose 资源并复制进 `harmonyApp/entry`，再由 DevEco/hvigor 打包 HAP（详见 §9）。
+- 引擎：用 DevEco 自带的 OpenHarmony NDK（CMake + clang）交叉编译为 `libgorc_engine.so`，随 HAP 放入 `entry/libs/arm64-v8a`；Kotlin 通过 cinterop 调用，`libentry.so`（NAPI 胶水）负责把 ArkTS 侧对象（XComponent 的 NativeWindow、屏幕采集授权结果）交给 Kotlin/引擎。
+- 主控渲染：ArkUI `XComponent`（surface 类型）取得 `OHNativeWindow` 交给 `OH_VideoDecoder_SetSurface`。XComponent 与 CPF Compose 界面的叠放方式是 Spike S3 的验证项。
+- 被控（V1.0 之后，ADR-021）：`OH_AVScreenCapture` 采集到 Surface 直接送编码器；接受远程触控与按键（ADR-013 已确认系统支持），注入 API、受限权限申请与上架要求由 Spike S4 落实。
+- 计划新增权限：`ohos.permission.GET_WIFI_INFO`（局域网发现）；屏幕采集与输入注入权限随被控端一起申请。
+
+### 3.4 桌面 JVM 宿主（Windows / macOS 共用）
+
+- Compose Desktop 应用，jpackage 打包为 MSI / DMG，内置 JRE 21。
+- 引擎经 JNI 加载（`System.load` 从应用目录加载对应平台的动态库），JNI 绑定类与 Android 共用一份 Kotlin 代码（`jvmAndAndroidMain` 中间源集，B1 建立）。
+- 远程画面：`SwingPanel` 承载重量级 AWT `Canvas`，经 JAWT 取得原生窗口句柄（HWND / NSView）交给引擎直接渲染。重量级组件之上无法叠加 Compose 内容（“空域”问题），工具栏的叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
+- 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
+
+### 3.5 Windows 与 macOS 平台层
+
+**Windows**
+- 采集：DXGI Desktop Duplication（低延迟、可配合 SYSTEM 服务采集安全桌面），按脏矩形判断是否有变化；Windows.Graphics.Capture 作为兼容兜底。光标单独获取形状与位置，不画进画面。
+- 编码：Media Foundation 硬件编码 MFT，D3D11 纹理直接输入；低延迟模式、无 B 帧、帧内刷新（参数见 docs/04 §5）。厂商 SDK（NVENC/AMF/QSV）直连作为后续优化项。
+- 解码与渲染：D3D11 视频解码（DXVA）到纹理，flip-model 交换链 + 可等待对象呈现；HEVC 不依赖需另装的系统扩展（Spike S5）。
+- 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
+
+**macOS**
+- 采集：ScreenCaptureKit（`SCStream`，`showsCursor=false`，按显示器刷新率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox。
+- 编码/解码：VideoToolbox（H.264 启用低延迟码控 `EnableLowLatencyRateControl`；HEVC 以系统实际支持为准），解码输出到 `CAMetalLayer`。
+- 输入：`CGEventPost`，需要“辅助功能”授权；屏幕采集需要“屏幕录制”授权，引导用户到系统设置开启。
+
+### 3.6 Web
+
+- 只做主控端（ADR 平台矩阵）。Kotlin/Wasm 通过 JS 互操作调用 `RTCPeerConnection`：主控端创建 recvonly 视频收发器，用 `setCodecPreferences` 按协商结果排序 H.265/H.264。
+- 低延迟设置：`RTCRtpReceiver.jitterBufferTarget = 0`，发送端附带 `playout-delay` 扩展（min = max = 0）；`<video>` 静音自动播放，用 `requestVideoFrameCallback` 统计帧率。
+- `<video>` 元素通过 Compose for Web 的 HTML 互操作嵌入画面区域。
+- 密码学：WebCrypto（AES-GCM、HKDF、HMAC、SHA-256、Ed25519）+ `@noble/curves`（P-256 点运算，SPAKE2+）+ `@noble/hashes`（Argon2id），以 npm 依赖引入。
+- 浏览器要求：支持 WasmGC（ADR-012）；H.265 是否可用取决于浏览器与硬件，协商不到时用 H.264。
+
+## 4. 原生引擎 libgorc_engine
+
+### 4.1 内部结构
+
+```text
+native/engine/
+├── include/gorc/engine.h   对外唯一 C API
+└── src/
+    ├── api/            句柄管理、错误码、回调派发
+    ├── transport/      libdatachannel 封装：PeerConnection、DataChannel、Track
+    ├── rtp/            H.264/H.265 打包解包、TWCC 序号、abs-capture-time、playout-delay 扩展
+    ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
+    ├── video/send/     采集 → 编码 → 打包 → 节奏发送
+    ├── video/recv/     组帧 → NACK/PLI → 解码 → 呈现
+    ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入
+    ├── crypto/         OpenSSL 封装：Ed25519、P-256、HKDF、AES-GCM、Argon2id、随机数
+    └── util/           日志回调、单调时钟、线程与无锁队列
+```
+
+### 4.2 C API 设计（B3 起逐步实现）
+
+约定见 `engine.h` 文件头：纯 C 类型、句柄生命周期、0 成功负数错误、回调不得阻塞。
+
+| 分组 | 函数（草案） | 调用方 |
+|---|---|---|
+| 生命周期 | `gorc_engine_init(config)`、`gorc_engine_shutdown()`、`gorc_set_log_callback(cb)`、`gorc_engine_api_version()` ✅ | 全部 |
+| 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）、`gorc_list_displays(out[])` | 全部 |
+| 对端连接 | `gorc_peer_create(config, callbacks, user)`、`gorc_peer_create_offer`、`gorc_peer_set_remote_description`、`gorc_peer_add_remote_candidate`、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy` | 原生端 |
+| 数据通道 | `gorc_channel_open(peer, spec)`、`gorc_channel_send(ch, data, len, binary)`、`gorc_channel_buffered_amount` | 原生端 |
+| 视频发送 | `gorc_video_sender_start(peer, capture_cfg, encoder_cfg)`、`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display`、`gorc_video_sender_request_keyframe` | 被控端 |
+| 视频接收 | `gorc_video_receiver_start(peer, render_target)`（ANativeWindow* / CALayer* / OHNativeWindow* / HWND / NSView*）、`gorc_video_receiver_resize`、`gorc_video_receiver_set_scale_mode` | 主控端 |
+| 统计与估计 | `gorc_peer_get_stats(out)`；回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)`、`on_path_changed(path)` | 全部 |
+| 输入注入 | `gorc_input_pointer(x, y, buttons)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_wheel(dx, dy)`；`gorc_keyboard_grab(enable)` | 桌面 |
+| 密码学 | `gorc_random`、`gorc_sha256`、`gorc_hmac_sha256`、`gorc_hkdf_sha256`、`gorc_aes_gcm_seal/open`、`gorc_argon2id`、`gorc_ed25519_*`、`gorc_p256_*` | 原生端 `CryptoProvider` |
+
+### 4.3 线程模型
+
+| 线程 | 职责 |
+|---|---|
+| 网络线程（libdatachannel） | ICE、DTLS、SCTP、RTP 收发 |
+| Pacer 线程 | 按估计带宽匀速发送 RTP，5 ms 粒度 |
+| 采集线程 | 系统采集回调，变化检测，送编码器 |
+| 编码回调线程 | 取码流、打包、入 Pacer 队列 |
+| 接收/解码线程 | 组帧、解码、呈现；不等待、不排队，过期帧直接丢弃 |
+| 回调派发线程 | 把事件回调给 Kotlin（JNI AttachCurrentThread 一次后常驻） |
+
+### 4.4 构建与交付
+
+`native/CMakeLists.txt` 统一构建；各平台工具链与脚本见 `native/README.md`。CI 产出六端二进制，Gradle 在打包时从 `native/build-<platform>/` 拷贝（B1）。
+
+## 5. 网络连接
+
+### 5.1 链路类型判定
+
+| 选中候选对 | `ConnectionPath` |
+|---|---|
+| 双方均为 host 候选（含 IPv6 本机地址、mDNS `.local` 地址） | LAN_DIRECT |
+| 任一方为 srflx / prflx，且都不是 relay | P2P |
+| 任一方为 relay | RELAY |
+
+### 5.2 ICE 策略
+
+- 默认 `iceTransportPolicy = all`，同时收集 host、srflx、relay 候选，Trickle ICE（候选经 Sealed 消息逐条发送）。
+- 优先 IPv6：IPv6 普及后大多数家庭宽带可直接互通，绕过 NAT。
+- TURN 至少提供 UDP 3478、TCP 3478、TLS 5349（或 443）三种，覆盖封锁 UDP 的办公网络。
+- “强制中继”模式使用 `relay` 策略，只收集中继候选。
+- 已连上中继后 ICE 继续检查直连候选，成功即切换（界面链路标识随之变化）。
+- 连接中断：ICE restart（最多 5 次，间隔 1/2/4/8/8 秒）。
+
+### 5.3 NAT 打洞
+
+依赖 ICE 连通性检查：完全锥形、受限锥形、端口受限锥形 NAT 可以打通；双方都是对称 NAT 时通常失败，走中继。诊断页显示本机 NAT 类型（用两个 STUN 服务器比较映射地址）。后续可评估端口预测以提高对称 NAT 成功率。
+
+### 5.4 局域网直连
+
+- 被控端在 `21900/tcp`（可配置）监听直连信令 WebSocket `ws://<ip>:21900/v1/lan`，并通过 mDNS 发布 `_gorc._tcp`（TXT 字段见 docs/03 §10）。
+- 主控端从设备页选择或手动输入 `IP[:端口]`，直接在该 WebSocket 上交换 `PeerMessage`，握手、加密与经服务器时完全相同。
+- WebSocket 本身不加 TLS：其上传输的只有可公开的 SPAKE2+ 消息与已加密的 Sealed 消息。
+
+### 5.5 TURN 中继
+
+标准 TURN（RFC 8656），自托管推荐 coturn（`deploy/`）。凭据由信令服务按 TURN REST API 签发：`username = <过期时间戳>:<设备码>`，`credential = base64(HMAC-SHA1(secret, username))`，有效期 1 小时。中继只转发 DTLS 密文。
+
+## 6. 会话编排
+
+- 每个会话一个 `SessionController`（core:session），持有独立的 `CoroutineScope`（`SupervisorJob`），会话结束即取消，所有资源随之释放。
+- 状态机：`SessionReducer` 是纯函数（已实现并有测试），状态图见 `SessionState` 文档注释。网络回调、用户操作、计时器统一翻译为 `SessionEvent` 送入单一事件通道，按序归约，状态以 `StateFlow` 暴露给界面。
+- 副作用在“进入状态”时触发：进入 `Resolving` 发 lookup；进入 `Authenticating` 开始 SPAKE2+；进入 `Negotiating` 创建 `RtcPeer` 并发 offer；进入 `Closed` 关闭 peer、清零会话密钥。
+- 超时：各阶段超时见 docs/01 §7.2，统一由控制器计时，到期发 `SetupTimeout`。
+- 画质控制器：订阅引擎的带宽估计（每 200 ms），调用 `QualityPolicy.decide`；降级立即生效，升级需估计带宽连续 3 秒超过下一级所需 115% 才执行，避免来回抖动。
+
+## 7. 服务端
+
+### 7.1 职责
+
+1. 设备登记：验证 Ed25519 签名，为新公钥分配设备码，记录公钥 ↔ 设备码绑定。
+2. 在线查询与消息转发：维护设备码 → WebSocket 连接的映射，转发 `relay` 消息（不解析负载）。
+3. 签发 TURN 临时凭据。
+4. 速率限制与防滥用。
+
+服务端**不参与**认证与加密，被攻破也只能造成拒绝服务，无法冒充设备或解密会话（docs/03 §1）。
+
+### 7.2 接口
+
+| 接口 | 说明 | 状态 |
+|---|---|---|
+| `GET /healthz` | 健康检查 | ✅ |
+| `GET /v1/info` | 服务名、版本、协议版本 | ✅ |
+| `WS /v1/signal` | 信令（docs/03 §5） | B2 |
+| `GET /metrics` | Prometheus 指标（仅内网） | B2 |
+
+默认端口 `21880`（环境变量 `GORC_PORT`）；生产环境前置 Nginx/Caddy 提供 TLS，对外 `wss://<域名>/v1/signal`。客户端内置的默认地址来自构建属性 `gorc.defaultSignalServer`（`BuildInfo.DEFAULT_SIGNAL_SERVER`）。
+
+### 7.3 存储
+
+默认内嵌 SQLite（单机自托管零依赖），可配置 PostgreSQL。表：`devices(device_id PK, public_key UNIQUE, platform, app_version, created_at, last_seen_at)`。不存 IP 历史、不存会话记录；访问日志保留 7 天。
+
+### 7.4 扩展
+
+单实例可支撑约 10 万在线连接（WebSocket 空闲连接内存约 10–20 KB）。超出后多实例部署：按设备码一致性哈希把连接路由到固定实例，跨实例转发用 Redis Pub/Sub。TURN 独立横向扩展，信令按地域下发最近的 TURN。
+
+### 7.5 部署
+
+`deploy/docker-compose.yml`：信令服务 + coturn（host 网络）。端口汇总：
+
+| 端口 | 协议 | 用途 |
+|---|---|---|
+| 443 → 21880 | TCP | 信令 wss（经 TLS 反代） |
+| 3478 | UDP/TCP | STUN / TURN |
+| 5349 | TCP | TURN over TLS |
+| 49160–49200 | UDP | TURN 中继端口段 |
+| 21900 | TCP | 被控端局域网直连信令（客户端监听） |
+
+### 7.6 官方公共服务（ADR-020）
+
+- 官方公共信令与中继运行与 `deploy/` 相同的代码和配置模板，不存在官方专有的协议能力。
+- 客户端的三种组合：官方信令 + 官方中继（默认）；官方信令 + 自建中继（设置中填写 TURN 地址、用户名、密码，自建 coturn 使用静态长期凭据）；自建信令 + 自建中继。
+- 默认地址：构建时从 `gradle.properties` 的 `gorc.defaultSignalServer` 注入。官方域名未定期间该项留空，客户端没有内置服务器，设置页提示用户填写信令服务器或开启“仅局域网”。
+- 公平使用：单个中继会话限速 10 Mbps（coturn `max-bps`）；同一设备同时 1 个被控会话；信令限速见 docs/03 §5.3。数值按运营数据调整。
+- 运营要求：公开隐私政策；中国大陆部署完成 ICP 备案；处理滥用举报，可封禁设备码；按地域部署 TURN，信令为客户端下发最近的中继。
+
+## 8. 客户端数据存储
+
+| 数据 | 存储位置 | 说明 |
+|---|---|---|
+| 设备身份私钥 | 平台安全存储（docs/03 §4.1） | 不可导出；Web 为不可导出的 CryptoKey |
+| 固定密码验证值（SPAKE2+ w0、L、salt） | 应用私有目录，用安全存储中的密钥加密 | 不存明文密码 |
+| 设置、最近连接、信任设备 | 应用私有目录 JSON 文件（Web 为 IndexedDB） | B1 实现，带版本号便于迁移 |
+| 日志 | 应用缓存目录，滚动 5 × 2 MB | 不含敏感信息（docs/05 §6） |
+
+## 9. 鸿蒙构建流程
+
+```bash
+# 1. 构建 Kotlin/Compose 共享库并复制到 DevEco 工程
+./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp
+# 2. 用 DevEco Studio 打开 harmonyApp/，在 Project Structure → Signing Configs 生成调试签名
+#    （签名配置写入 build-profile.json5，切勿提交）
+# 3. 运行到真机或模拟器；命令行也可：
+#    ohpm install --all && node hvigorw.js --mode module -p module=entry@default -p product=default assembleHap
+```
+
+- 版本覆盖见 `gradle/ohos-versions.properties`；`-Pgorc.ohos=true` 时只包含 `core:*` 与 `shared`。
+- `harmonyApp/entry/oh-package.json5` 中 `@cpf-kmp-cmp/compose` 的版本必须与 `composeMultiplatform` 社区版本一致。
+- 已验证（2026-12-15）：本机 `libkn.so` 链接成功，hvigor 可打出未签名 HAP。
+
+## 10. 技术风险与验证项（Spike）
+
+| 编号 | 风险 | 验证方法 | 计划批次 | 失败时的备选 |
+|---|---|---|---|---|
+| S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 六端各跑通一次数据通道回环 | B1 | 鸿蒙改用 mbedTLS 后端 |
+| S2 | H.265 RTP 与浏览器互通（Chrome、Safari） | 原生被控 → 浏览器主控出画面 | B5 | Web 端固定 H.264 |
+| S3 | 原生视频视图嵌入 Compose 且能叠加工具栏（桌面空域、鸿蒙 XComponent） | 各平台做最小 Demo，测叠放与输入事件 | B5/B8 | 独立置顶工具栏窗口；画面外工具条 |
+| S4 | 鸿蒙屏幕采集与输入注入的 API、受限权限申请与上架审核 | 真机验证点击/滑动/按键注入，提交权限申请 | B10+（鸿蒙被控，ADR-021） | 权限审批未完成前先发布仅查看版本 |
+| S5 | Windows HEVC 硬件解码不依赖“HEVC 视频扩展” | 直接用 D3D11 Video API 解码 | B5 | 解码端回退 H.264 |
+| S6 | Kotlin/Wasm 调用 RTCPeerConnection、`@noble` 的互操作与性能 | Web 端完成一次 SPAKE2+ 与出画面 | B8 | 关键代码改为 JS 模块 |
+| S7 | 打洞成功率 | 收集 ≥ 50 组真实网络样本 | B4 | 增加端口预测、部署更多 TURN |
+| S8 | 未签名 IPA 重签后，ReplayKit 广播扩展与 App Group 能否正常工作（ADR-022） | 用免费 Apple ID 与付费开发者账号各重签一次，真机启动屏幕广播并出画面 | B9 | 扩展内独立完成会话、不依赖 App Group；或在安装指引中注明被控需要付费账号 |

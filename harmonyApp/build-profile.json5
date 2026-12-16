@@ -1,0 +1,45 @@
+{
+  "app": {
+    // 签名在 DevEco Studio 的 Project Structure → Signing Configs 中按本机账号生成，生成结果不得提交到仓库
+    // （提交前用 git checkout harmonyApp/build-profile.json5 还原，见 docs/05-engineering-standards.md §9）。
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        // CPF-KMP-CMP 要求 API 17（HarmonyOS 5.0.5）及以上（ADR-012）。
+        "compatibleSdkVersion": "5.0.5(17)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "nativeCompiler": "BiSheng",
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

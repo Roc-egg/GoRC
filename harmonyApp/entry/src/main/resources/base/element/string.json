@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "开源、端到端加密的远程控制"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "远程控制你的设备"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Go远程"
+    }
+  ]
+}

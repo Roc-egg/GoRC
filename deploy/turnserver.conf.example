@@ -1,0 +1,42 @@
+# coturn 配置模板（复制为 turnserver.conf 后修改）。
+# 中继只转发 DTLS-SRTP / SCTP 密文，无法看到画面和输入内容（docs/03-protocol-and-security.md §1）。
+
+listening-port=3478
+tls-listening-port=5349
+# 公网 IP；位于 NAT 后时写成 公网IP/内网IP
+external-ip=203.0.113.10
+realm=relay.example.com
+
+# 中继端口范围，防火墙需放行这段 UDP。
+min-port=49160
+max-port=49200
+
+# 凭据方式二选一：
+# A. 与自建信令服务配合（全部自建）：TURN REST API 临时凭据，与信令服务的 GORC_TURN_SECRET 相同。
+use-auth-secret
+static-auth-secret=change-me
+# B. 只自建中继、继续使用官方信令：注释掉上面两行，改用静态长期凭据，
+#    并在客户端“设置 → 网络 → 中继服务器”填写地址、用户名和密码。
+# lt-cred-mech
+# user=gorc:请替换为强密码
+
+# TLS 证书（turns:）
+cert=/etc/coturn/certs/fullchain.pem
+pkey=/etc/coturn/certs/privkey.pem
+
+# 安全加固：禁止中继到内网与回环地址，防止被当作跳板访问服务器所在内网。
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+no-cli
+fingerprint
+# 单个用户的带宽上限（字节/秒），0 表示不限；公共服务器建议限制。
+max-bps=0

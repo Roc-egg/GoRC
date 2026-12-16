@@ -1,0 +1,96 @@
+package com.go.rc.core.protocol
+
+import com.go.rc.core.model.CodecPreference
+import com.go.rc.core.model.CodecSupport
+import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.VideoCodec
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** `gorc-control` 数据通道上的 JSON 消息（docs/03-protocol-and-security.md §9.2）。 */
+@Serializable
+sealed interface ControlMessage {
+    /** 通道打开后双方各发一次：平台、编解码能力和（被控端的）显示器列表。 */
+    @Serializable
+    @SerialName("caps")
+    data class Capabilities(
+        val platform: DevicePlatform,
+        val encoders: List<CodecSupport> = emptyList(),
+        val decoders: List<CodecSupport> = emptyList(),
+        val displays: List<DisplayInfo> = emptyList(),
+        /** 主控端屏幕刷新率，被控端据此限制帧率，避免发出看不到的帧。 */
+        val displayRefreshRate: Int? = null,
+    ) : ControlMessage
+
+    /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */
+    @Serializable
+    @SerialName("quality")
+    data class SetQuality(
+        val mode: QualityMode,
+        val maxFps: Int,
+        val codec: CodecPreference,
+    ) : ControlMessage
+
+    /** 被控端显示器变化（插拔、分辨率改变）时推送。 */
+    @Serializable
+    @SerialName("displays")
+    data class DisplayList(
+        val displays: List<DisplayInfo>,
+        val active: Int,
+    ) : ControlMessage
+
+    /** 主控端切换要观看的显示器。 */
+    @Serializable
+    @SerialName("select-display")
+    data class SelectDisplay(
+        val index: Int,
+    ) : ControlMessage
+
+    /** 时钟对齐：主控端发 t0，被控端回 t1（收到时刻）与 t2（发出时刻），用于估算时钟差与端到端延迟。 */
+    @Serializable
+    @SerialName("clock-ping")
+    data class ClockPing(
+        val t0: Long,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("clock-pong")
+    data class ClockPong(
+        val t0: Long,
+        val t1: Long,
+        val t2: Long,
+    ) : ControlMessage
+
+    /** 被控端当前实际的编码参数，主控端统计浮层显示。 */
+    @Serializable
+    @SerialName("video-state")
+    data class VideoState(
+        val codec: VideoCodec,
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val bitrateKbps: Int,
+    ) : ControlMessage
+
+    /** 被控端用户在会话中调整了授权。 */
+    @Serializable
+    @SerialName("permissions")
+    data class PermissionsChanged(
+        val granted: Set<SessionPermission>,
+    ) : ControlMessage
+}
+
+/** 被控端的一块显示器。 */
+@Serializable
+data class DisplayInfo(
+    val index: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val refreshRate: Int,
+    /** 系统缩放比例，例如 Retina 为 2.0。 */
+    val scale: Float,
+    val primary: Boolean,
+)

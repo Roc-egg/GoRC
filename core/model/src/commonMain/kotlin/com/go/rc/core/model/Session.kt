@@ -1,0 +1,54 @@
+package com.go.rc.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** 会话中可单独授予的权限（docs/03-protocol-and-security.md §8）。 */
+@Serializable
+enum class SessionPermission {
+    /** 查看被控端画面；任何会话都必须包含。 */
+    @SerialName("view")
+    VIEW_SCREEN,
+
+    /** 用键盘、鼠标或触控操作被控端。 */
+    @SerialName("control")
+    CONTROL_INPUT,
+
+    /** 双向同步剪贴板文本与图片。 */
+    @SerialName("clipboard")
+    CLIPBOARD,
+
+    /** 双向传输文件。 */
+    @SerialName("file")
+    FILE_TRANSFER,
+
+    /** 传输被控端系统声音。 */
+    @SerialName("audio")
+    AUDIO,
+
+    /** 锁屏、注销、重启和 Ctrl+Alt+Del 等系统操作。 */
+    @SerialName("system")
+    SYSTEM_ACTIONS,
+    ;
+
+    companion object {
+        /** 有人值守会话默认请求的权限：查看、操控、剪贴板；其余需要被控端用户逐项勾选。 */
+        val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD)
+    }
+}
+
+/** 媒体与数据实际走的链路，界面和统计据此提示用户（docs/02-architecture.md §5）。 */
+@Serializable
+enum class ConnectionPath {
+    /** 同一局域网内的直连，候选地址均为本机地址。 */
+    @SerialName("lan")
+    LAN_DIRECT,
+
+    /** 经 STUN 打洞成功的公网点对点连接。 */
+    @SerialName("p2p")
+    P2P,
+
+    /** 经 TURN 中继服务器转发；中继只能看到密文。 */
+    @SerialName("relay")
+    RELAY,
+}

@@ -1,0 +1,13 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "Go远程鸿蒙入口模块。",
+  "main": "",
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "libentry.so": "file:./src/main/cpp/types/libentry",
+    // 版本须与 gradle/ohos-versions.properties 中的 composeMultiplatform 一致。
+    "@cpf-kmp-cmp/compose": "1.12.0-0.1.0"
+  }
+}

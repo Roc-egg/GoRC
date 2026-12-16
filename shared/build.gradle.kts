@@ -1,0 +1,110 @@
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+
+plugins {
+    id("gorc.kmp.compose")
+}
+
+/** 是否构建鸿蒙产物；ohosArm64 目标由 gorc.kmp.library 约定插件声明。 */
+val ohosBuild = providers.gradleProperty("gorc.ohos").orNull == "true"
+
+/**
+ * 生成 BuildInfo.kt：版本号与 gradle/libs.versions.toml 同源；默认信令服务器取 gradle.properties 的
+ * gorc.defaultSignalServer（官方公共服务器，ADR-020），自建分发版可用 -Pgorc.defaultSignalServer=wss://… 覆盖。
+ */
+val generateBuildInfo by tasks.registering {
+    val versionName =
+        libs.versions.app.versionName
+            .get()
+    val defaultSignalServer = providers.gradleProperty("gorc.defaultSignalServer").getOrElse("")
+    val outputDirectory = layout.buildDirectory.dir("generated/buildInfo/commonMain/kotlin")
+    inputs.property("versionName", versionName)
+    inputs.property("defaultSignalServer", defaultSignalServer)
+    outputs.dir(outputDirectory)
+    doLast {
+        val file = outputDirectory.get().file("com/go/rc/BuildInfo.kt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            """
+            |package com.go.rc
+            |
+            |/** 由 shared/build.gradle.kts 生成，请勿手改。 */
+            |internal object BuildInfo {
+            |    const val VERSION_NAME: String = "$versionName"
+            |
+            |    /** 设置里信令服务器留空时使用的地址；为空表示该构建没有内置服务器，只能用局域网或手动填写。 */
+            |    const val DEFAULT_SIGNAL_SERVER: String = "$defaultSignalServer"
+            |}
+            |
+            """.trimMargin(),
+        )
+    }
+}
+
+kotlin {
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { iosTarget ->
+        iosTarget.binaries.framework {
+            baseName = "Shared"
+            isStatic = true
+            binaryOption("bundleId", "com.go.rc.shared")
+        }
+    }
+
+    if (ohosBuild) {
+        targets.named("ohosArm64", KotlinNativeTarget::class.java) {
+            binaries.sharedLib {
+                // harmonyApp 的 CMake 与 NAPI 胶水按 libkn.so 和 libkn_api.h 链接。
+                baseName = "kn"
+                // 导出 Compose 的 ArkUI 桥接符号，供 NAPI 胶水注册 androidx_compose_ui_arkui_init。
+                export(libs.compose.export)
+            }
+        }
+    }
+
+    sourceSets {
+        commonMain {
+            kotlin.srcDir(generateBuildInfo)
+            dependencies {
+                api(project(":core:session"))
+            }
+        }
+        if (ohosBuild) {
+            // 默认层级模板稍后才建立 ohosMain，这里按名称取用。
+            maybeCreate("ohosMain").dependencies {
+                api(libs.compose.export)
+            }
+        }
+    }
+}
+
+if (ohosBuild) {
+    // 把鸿蒙动态库、导出头文件和 Compose 资源复制到 DevEco 工程 harmonyApp，之后由 hvigor 打包 HAP。
+    listOf("Debug", "Release").forEach { buildType ->
+        // 鸿蒙上 Compose 资源从 rawfile/composeResources/<资源包名> 读取，包名与生成的 Res 类一致。
+        // 用 Sync 而不是 Copy：目标目录只属于本任务，源码里删掉的资源目录也要随之删除，避免旧文案被打进 HAP。
+        val syncResources =
+            tasks.register<Sync>("sync${buildType}ComposeResourcesToHarmonyApp") {
+                group = "harmony"
+                from("src/commonMain/composeResources")
+                into(
+                    rootProject.layout.projectDirectory.dir(
+                        "harmonyApp/entry/src/main/resources/rawfile/composeResources/gorc.shared.generated.resources",
+                    ),
+                )
+            }
+        tasks.register<Copy>("publish${buildType}BinariesToHarmonyApp") {
+            group = "harmony"
+            description = "把 ${buildType.lowercase()} 版 libkn.so、libkn_api.h 与 Compose 资源复制到 harmonyApp。"
+            dependsOn("link${buildType}SharedOhosArm64", syncResources)
+            val binaryDirectory = layout.buildDirectory.dir("bin/ohosArm64/${buildType.lowercase()}Shared")
+            into(rootProject.layout.projectDirectory.dir("harmonyApp/entry"))
+            from(binaryDirectory) {
+                include("libkn.so")
+                into("libs/arm64-v8a")
+            }
+            from(binaryDirectory) {
+                include("libkn_api.h")
+                into("src/main/cpp/include/arm64-v8a")
+            }
+        }
+    }
+}

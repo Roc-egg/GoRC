@@ -1,0 +1,12 @@
+<configuration>
+    <!-- 信令服务日志不得包含转发负载、口令材料或完整 IP 以外的设备隐私（docs/05-engineering-standards.md §6）。 -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{YYYY-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <root level="INFO">
+        <appender-ref ref="STDOUT" />
+    </root>
+    <logger name="io.netty" level="WARN" />
+</configuration>

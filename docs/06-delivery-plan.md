@@ -1,0 +1,111 @@
+# 交付计划与里程碑
+
+文档状态：开发基线 v0.1（B0）
+更新日期：2026-12-16
+依据：ADR-015（MVP 先打通 Windows/macOS 互控）
+
+## 1. 执行原则
+
+```text
+输入条件满足 → 实现批次范围 → 自动化测试 + 目标平台验证 → 验收记录（docs/reports/） → 通过闸门进入下一批
+```
+
+- 风险优先：每批先做该批的 Spike（docs/02 §10），Spike 失败立即按备选方案更新 ADR，再继续。
+- 每批结束时 `main` 可构建、可演示；未完成的功能用设置开关隐藏，不留半成品入口。
+- 安全相关批次（B2、B3）的闸门不得因进度降低。
+
+## 2. 里程碑
+
+| 里程碑 | 内容 | 对应批次 |
+|---|---|---|
+| **M0 工程基线** | 文档、六端空壳、CI | B0 ✅、B1 |
+| **M1 桌面互控 Alpha** | Windows ↔ macOS 互控：局域网 / P2P / 中继、端到端加密、三档画质、键鼠、多显示器、文本剪贴板 | B2–B7 |
+| **M2 全平台主控 Beta** | Android、iOS、HarmonyOS、Web 主控端 | B8 |
+| **M3 V1.0** | Android 被控、iOS 被控（仅查看）、安全审计、六端发布（鸿蒙被控在 V1.0 之后，ADR-021） | B9 |
+| V1.x / V2 | 见 docs/01 §11 | B10+ |
+
+## 3. 批次
+
+### B0 文档与工程基线 ✅（2026-12-15）
+
+- 产物：docs/01–07；KMP 工程（core:model/protocol/crypto/rtc/media/session、shared）；Android/iOS/鸿蒙/桌面/Web 宿主；信令服务骨架；原生引擎 CMake 骨架；部署模板。
+- 已实现并有测试：设备码与 Luhn 校验、编码协商、平台能力矩阵、信令/握手/控制消息 JSON、实时二进制帧编解码、临时密码生成与锁定策略、安全码、画质策略、会话状态机、服务端健康检查。
+- 已验证：JVM 单测全部通过；Android Debug APK、Wasm、iOS 模拟器、桌面编译通过；鸿蒙 `libkn.so` 链接成功并打出未签名 HAP；iOS 真机 Release 以不签名方式编译并打包为 IPA（2026-12-16，修复了 `Info.plist` 被重复复制导致的 Xcode 编译失败）。
+- 闸门：项目负责人确认全部 ADR ✅（2026-12-15）。
+
+### B1 工程基础设施
+
+- CI：GitHub Actions 覆盖 spotless、JVM 测试、服务端测试、Android、Wasm、iOS 模拟器测试（macOS runner）；鸿蒙保留本机脚本 `tools/harmony/`。
+- iOS 打包：`tools/ios/package-unsigned-ipa.sh` 以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 并打出未签名 IPA，CI 的 macOS 任务上传该构件（ADR-022）。
+- 原生引擎：接入 libdatachannel v0.25.x 与 OpenSSL 3.5（git submodule）；六端交叉编译脚本 `tools/native/`；Gradle 打包时拷贝引擎二进制。
+- 绑定层：JNI（Android + 桌面共享 `jvmAndAndroidMain`）、cinterop（iOS、ohos），六端调用 `gorc_engine_api_version()` 成功（Spike S1）。
+- 数据层：设置、最近连接的持久化（JSON 文件 / IndexedDB）；平台安全存储接口与实现。
+- 日志：统一日志接口与脱敏工具（docs/05 §6）；版本号一致性校验任务。
+- 闸门：六端都能加载引擎并通过一次数据通道回环测试。
+
+### B2 信令服务与设备身份
+
+- 客户端：Ed25519 身份密钥（`IdentityKeyStore` 六端实现）、信令 WebSocket 客户端（连接、认证、心跳、重连、lookup、relay）。
+- 服务端：`/v1/signal` 完整实现、设备码分配（SQLite）、TURN REST 凭据签发、速率限制、Prometheus 指标、Docker 镜像。
+- 官方公共服务（ADR-020）：确定域名并写入 `gorc.defaultSignalServer`，部署信令 + coturn（TLS、限速、隐私政策、ICP 备案）。域名未定前该项保持空值，客户端按“没有内置服务器”处理（设置页提示已在 B0 实现）。
+- 客户端设置：自建中继的地址、用户名、密码可配置并持久化。
+- 首页显示真实设备码与在线状态；本机不能被控的平台（Web、V1.0 的鸿蒙）按 `DevicePlatform.capabilities` 隐藏“允许远程控制本机”栏（docs/01 §8.1）。
+- 闸门：两台设备互查在线，relay 消息往返；服务端 1 万模拟连接压测通过。
+
+### B3 端到端加密握手
+
+- `CryptoProvider` 六端实现（原生 OpenSSL / Web WebCrypto + @noble）。
+- SPAKE2+、Sealed 消息、identity-proof、锁定策略、临时密码轮换；被控端确认窗口与防诈提醒（docs/01 §8.4）。
+- 测试向量：RFC 9383、RFC 5869 + 项目向量，六端全部通过；跨平台握手互测（原生 ↔ 原生、原生 ↔ 浏览器）。
+- 闸门：安全评审通过（协议实现走查 + 测试向量 + 篡改/重放/错误密码测试）。
+
+### B4 传输打通
+
+- `RtcEngine` 原生实现（libdatachannel）与 Web 实现（RTCPeerConnection）；五条预协商数据通道；Trickle ICE；链路类型判定与切换；ICE restart。
+- 局域网直连：mDNS 发布/发现、`/v1/lan` 直连信令、“仅局域网”模式。
+- 打洞成功率采样（Spike S7）。
+- 闸门：局域网、P2P、中继三种链路建链成功，DTLS 指纹校验生效；建链时间达到 docs/01 §7.2 目标。
+
+### B5 桌面媒体管线（M1 核心）
+
+- Windows：DXGI 采集、Media Foundation 硬件编码、D3D11 解码与呈现。macOS：ScreenCaptureKit、VideoToolbox、CAMetalLayer。
+- RTP H.264/H.265 打包解包、组帧、NACK/RTX、PLI、帧内刷新；`abs-capture-time`、时钟对齐、统计。
+- 画面嵌入 Compose 与工具栏叠放方案（Spike S3）；Windows HEVC 解码（Spike S5）；H.265 与浏览器互通预研（Spike S2）。
+- 闸门：局域网 1080p60 端到端延迟 P95 ≤ 50 ms（docs/04 §12.1 精确法）。
+
+### B6 拥塞控制与画质档位
+
+- TWCC 扩展与反馈、延迟梯度 + 丢包估计、Pacer、探测。
+- 画质控制器（防抖规则 docs/04 §3.5）、会话中切换三档、帧率上限、编码偏好；统计浮层。
+- 闸门：docs/04 §12.2 全部网络损伤场景达标；用实测数据校准 bpp 参数并更新文档与测试。
+
+### B7 桌面输入与会话体验 → **M1 桌面互控 Alpha**
+
+- 输入：SendInput / CGEvent 注入、键盘全量转发与钩子、光标分离（形状缓存 + 位置通道）、滚轮高精度、输入法文本。
+- 多显示器切换、文本剪贴板同步、权限收回、被控端会话浮条、断线重连体验。
+- macOS 权限引导（屏幕录制、辅助功能）；安装包签名与公证。
+- 闸门：M1 验收——Windows ↔ macOS 双向互控连续使用 2 小时无阻断问题；docs/01 §10 中延迟、资源、可靠性指标达标。
+
+### B8 移动与 Web 主控端 → **M2 全平台主控 Beta**
+
+- Android（AMediaCodec → SurfaceView）、iOS（AVSampleBufferDisplayLayer）、鸿蒙（OH_VideoDecoder → XComponent，Spike S3）、Web（`<video>` + RTCPeerConnection，Spike S6）。
+- 移动端输入：触控板模式、直接触控模式、软键盘、特殊按键菜单、双指缩放平移。
+- 局域网发现（各平台 mDNS）。
+- 闸门：四个平台都能稳定控制 Windows/macOS，各平台最低版本真机验收。
+
+### B9 移动被控端 → **M3 V1.0**
+
+- Android 被控：前台服务 + MediaProjection + 无障碍注入；Play 上架的无障碍用途声明。
+- iOS 被控（仅查看）：ReplayKit 广播扩展（内存 ≤ 50 MB）；重签后扩展可用性验证（Spike S8）。
+- 第三方安全审计与修复；六端发布流水线（iOS 发布未签名 IPA 并附重签安装指引，ADR-022）；用户文档与隐私说明。
+- 闸门：审计无未修复高危问题；六端安装包发布。
+
+### B10+ V1.x
+
+鸿蒙被控：AVScreenCapture 共享画面 + 输入注入、受限权限申请与上架审核（ADR-013/021，Spike S4）；文件传输、被控端声音、信任设备（docs/03 §6.4）、无人值守系统服务（ADR-018）、剪贴板图片、静止画面细化、LTR/FEC、码率上限设置。
+
+## 4. 每批交付物清单
+
+- 代码与测试（CI 全绿）
+- 文档更新（受影响的 docs/01–05、新增或更新的 ADR）
+- 验收记录 `docs/reports/B<n>-<主题>.md`：测试环境、步骤、数据、结论、遗留问题

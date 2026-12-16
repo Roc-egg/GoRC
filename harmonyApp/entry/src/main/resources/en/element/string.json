@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Open-source, end-to-end encrypted remote control"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Control your devices remotely"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "GoRC"
+    }
+  ]
+}

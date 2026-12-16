@@ -1,0 +1,22 @@
+# Go远程自托管部署：信令服务 + TURN 中继（docs/02-architecture.md §7）。
+# 使用前：cp .env.example .env、cp turnserver.conf.example turnserver.conf，并替换其中的占位值。
+services:
+  signal:
+    build: ../server
+    restart: unless-stopped
+    environment:
+      GORC_PORT: "21880"
+      # 与 turnserver.conf 的 static-auth-secret 相同，信令服务据此签发临时 TURN 凭据（TURN REST API）。
+      GORC_TURN_SECRET: ${GORC_TURN_SECRET}
+      GORC_TURN_URLS: ${GORC_TURN_URLS}
+    ports:
+      # 生产环境请在前面加 TLS 反向代理（wss://），只对公网暴露 443。
+      - "21880:21880"
+
+  turn:
+    image: coturn/coturn:4.19.2
+    restart: unless-stopped
+    # TURN 需要大段 UDP 中继端口，host 网络避免 Docker 端口映射的性能与数量问题。
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro

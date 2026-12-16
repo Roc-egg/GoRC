@@ -1,0 +1,225 @@
+package com.go.rc.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.go.rc.AppSettings
+import com.go.rc.BuildInfo
+import com.go.rc.core.model.CodecPreference
+import com.go.rc.core.model.FrameRateLimit
+import com.go.rc.ui.components.QualityModeSelector
+import com.go.rc.ui.components.SectionCard
+import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.settings_about_title
+import gorc.shared.generated.resources.settings_codec
+import gorc.shared.generated.resources.settings_codec_auto
+import gorc.shared.generated.resources.settings_force_relay
+import gorc.shared.generated.resources.settings_force_relay_hint
+import gorc.shared.generated.resources.settings_fps_follow
+import gorc.shared.generated.resources.settings_lan_only
+import gorc.shared.generated.resources.settings_lan_only_hint
+import gorc.shared.generated.resources.settings_license
+import gorc.shared.generated.resources.settings_max_fps
+import gorc.shared.generated.resources.settings_network_title
+import gorc.shared.generated.resources.settings_quality_mode
+import gorc.shared.generated.resources.settings_quality_mode_hint
+import gorc.shared.generated.resources.settings_quality_title
+import gorc.shared.generated.resources.settings_relay_credential
+import gorc.shared.generated.resources.settings_relay_server
+import gorc.shared.generated.resources.settings_relay_server_hint
+import gorc.shared.generated.resources.settings_relay_server_hint_own
+import gorc.shared.generated.resources.settings_relay_username
+import gorc.shared.generated.resources.settings_require_approval
+import gorc.shared.generated.resources.settings_security_title
+import gorc.shared.generated.resources.settings_signal_server
+import gorc.shared.generated.resources.settings_signal_server_hint
+import gorc.shared.generated.resources.settings_signal_server_hint_required
+import gorc.shared.generated.resources.settings_version
+import org.jetbrains.compose.resources.stringResource
+
+/** 设置页（docs/01-product-design.md §8.5）。 */
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(24.dp).widthIn(max = 840.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        QualitySection(settings, onChange)
+        NetworkSection(settings, onChange)
+        SectionCard(title = stringResource(Res.string.settings_security_title)) {
+            SwitchRow(
+                title = stringResource(Res.string.settings_require_approval),
+                hint = null,
+                checked = settings.requireApproval,
+                onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
+            )
+        }
+        SectionCard(title = stringResource(Res.string.settings_about_title)) {
+            Text(stringResource(Res.string.settings_version, BuildInfo.VERSION_NAME))
+            Text(stringResource(Res.string.settings_license), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QualitySection(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+) {
+    SectionCard(title = stringResource(Res.string.settings_quality_title)) {
+        Text(stringResource(Res.string.settings_quality_mode), style = MaterialTheme.typography.labelLarge)
+        QualityModeSelector(selected = settings.qualityMode, onSelect = { onChange(settings.copy(qualityMode = it)) })
+        Hint(stringResource(Res.string.settings_quality_mode_hint))
+
+        Text(stringResource(Res.string.settings_max_fps), style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FrameRateLimit.OPTIONS.forEach { fps ->
+                FilterChip(
+                    selected = settings.maxFps == fps,
+                    onClick = { onChange(settings.copy(maxFps = fps)) },
+                    label = {
+                        Text(if (fps == FrameRateLimit.FOLLOW_DISPLAY) stringResource(Res.string.settings_fps_follow) else "$fps")
+                    },
+                )
+            }
+        }
+
+        Text(stringResource(Res.string.settings_codec), style = MaterialTheme.typography.labelLarge)
+        SingleChoiceSegmentedButtonRow {
+            CodecPreference.entries.forEachIndexed { index, preference ->
+                SegmentedButton(
+                    selected = settings.codecPreference == preference,
+                    onClick = { onChange(settings.copy(codecPreference = preference)) },
+                    shape = SegmentedButtonDefaults.itemShape(index, CodecPreference.entries.size),
+                ) {
+                    Text(
+                        when (preference) {
+                            CodecPreference.AUTO -> stringResource(Res.string.settings_codec_auto)
+                            CodecPreference.H265 -> "H.265"
+                            CodecPreference.H264 -> "H.264"
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkSection(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+) {
+    // 官方域名未定时 gorc.defaultSignalServer 留空（ADR-020），“留空用默认服务器”的提示就不成立，改为要求填写。
+    val signalServerHint =
+        if (BuildInfo.DEFAULT_SIGNAL_SERVER.isEmpty()) {
+            Res.string.settings_signal_server_hint_required
+        } else {
+            Res.string.settings_signal_server_hint
+        }
+    SectionCard(title = stringResource(Res.string.settings_network_title)) {
+        OutlinedTextField(
+            value = settings.signalServer,
+            onValueChange = { onChange(settings.copy(signalServer = it.trim())) },
+            label = { Text(stringResource(Res.string.settings_signal_server)) },
+            supportingText = { Text(stringResource(signalServerHint)) },
+            singleLine = true,
+            enabled = !settings.lanOnly,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = settings.relayServer,
+            onValueChange = { onChange(settings.copy(relayServer = it.trim())) },
+            label = { Text(stringResource(Res.string.settings_relay_server)) },
+            placeholder = { Text(stringResource(Res.string.settings_relay_server_hint)) },
+            supportingText = { Text(stringResource(Res.string.settings_relay_server_hint_own)) },
+            singleLine = true,
+            enabled = !settings.lanOnly,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (settings.relayServer.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = settings.relayUsername,
+                    onValueChange = { onChange(settings.copy(relayUsername = it.trim())) },
+                    label = { Text(stringResource(Res.string.settings_relay_username)) },
+                    singleLine = true,
+                    enabled = !settings.lanOnly,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = settings.relayCredential,
+                    onValueChange = { onChange(settings.copy(relayCredential = it)) },
+                    label = { Text(stringResource(Res.string.settings_relay_credential)) },
+                    singleLine = true,
+                    enabled = !settings.lanOnly,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        SwitchRow(
+            title = stringResource(Res.string.settings_lan_only),
+            hint = stringResource(Res.string.settings_lan_only_hint),
+            checked = settings.lanOnly,
+            onCheckedChange = { onChange(settings.copy(lanOnly = it, forceRelay = settings.forceRelay && !it)) },
+        )
+        SwitchRow(
+            title = stringResource(Res.string.settings_force_relay),
+            hint = stringResource(Res.string.settings_force_relay_hint),
+            checked = settings.forceRelay,
+            enabled = !settings.lanOnly,
+            onCheckedChange = { onChange(settings.copy(forceRelay = it)) },
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    hint: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            hint?.let { Hint(it) }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}

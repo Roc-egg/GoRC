@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 默认（回退）语言为简体中文，见 ADR-019；英文在 values-en。 -->
+<resources>
+    <string name="app_name">Go远程</string>
+    <string name="nav_home">远程控制</string>
+    <string name="nav_devices">设备</string>
+    <string name="nav_settings">设置</string>
+    <string name="home_local_title">允许远程控制本机</string>
+    <string name="home_local_device_id">本机设备码</string>
+    <string name="home_local_password">临时密码</string>
+    <string name="home_status_offline">未连接服务器</string>
+    <string name="home_remote_title">远程控制设备</string>
+    <string name="home_remote_id_label">对方设备码</string>
+    <string name="home_remote_id_invalid">设备码有误，请核对后重试</string>
+    <string name="home_action_control">远程控制</string>
+    <string name="home_action_view">仅查看</string>
+    <string name="home_recent_title">最近连接</string>
+    <string name="devices_lan_title">局域网设备</string>
+    <string name="devices_lan_empty">未发现设备</string>
+    <string name="devices_recent_empty">暂无连接记录</string>
+    <string name="remote_connecting">正在连接 %1$s…</string>
+    <string name="remote_engine_pending">远程会话引擎尚未接入。</string>
+    <string name="remote_disconnect">断开</string>
+    <string name="remote_view_only_badge">仅查看</string>
+    <string name="quality_auto">自动</string>
+    <string name="quality_smooth">流畅</string>
+    <string name="quality_original">原画</string>
+    <string name="settings_quality_title">画质</string>
+    <string name="settings_quality_mode">默认画质</string>
+    <string name="settings_quality_mode_hint">自动：按网络平衡清晰与流畅；流畅：优先帧率与低延迟；原画：始终保持原始分辨率。</string>
+    <string name="settings_max_fps">帧率上限</string>
+    <string name="settings_fps_follow">跟随屏幕</string>
+    <string name="settings_codec">编码格式</string>
+    <string name="settings_codec_auto">自动</string>
+    <string name="settings_network_title">网络</string>
+    <string name="settings_signal_server">信令服务器</string>
+    <string name="settings_signal_server_hint">留空则使用默认服务器。</string>
+    <string name="settings_signal_server_hint_required">此版本未内置服务器，请填写信令服务器地址（如 wss://signal.example.com）；只在局域网内使用可开启“仅局域网”。</string>
+    <string name="settings_relay_server">中继服务器（TURN）</string>
+    <string name="settings_relay_server_hint">例如：turn:relay.example.com:3478</string>
+    <string name="settings_relay_username">中继用户名</string>
+    <string name="settings_relay_credential">中继密码</string>
+    <string name="settings_relay_server_hint_own">可只自建中继，继续使用官方信令服务器。</string>
+    <string name="settings_lan_only">仅局域网</string>
+    <string name="settings_lan_only_hint">不连接任何服务器，只与同一局域网内的设备互连。</string>
+    <string name="settings_force_relay">强制中继</string>
+    <string name="settings_force_relay_hint">向对方隐藏本机 IP 地址，延迟会增加。</string>
+    <string name="settings_security_title">安全</string>
+    <string name="settings_require_approval">被控时需要我确认</string>
+    <string name="settings_about_title">关于</string>
+    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_license">基于 AGPL-3.0 协议开源</string>
+</resources>

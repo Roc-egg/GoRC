@@ -1,0 +1,102 @@
+package com.go.rc.core.protocol
+
+import com.go.rc.core.model.CodecPreference
+import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.SessionPermission
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class MessageJsonTest {
+    private val device = DeviceId.fromBody("12345678")
+
+    @Test
+    fun signalMessagesUseTypeDiscriminatorAndRoundTrip() {
+        val messages =
+            listOf<SignalMessage>(
+                SignalMessage.Hello(ProtocolVersion.CURRENT, "pk", DevicePlatform.WINDOWS, "0.1.0"),
+                SignalMessage.Welcome(
+                    device,
+                    listOf(IceServerConfig(listOf("turn:turn.example.com:3478"), "1700000000:abc", "secret")),
+                    heartbeatSeconds = 25,
+                ),
+                SignalMessage.Relay(to = device, payload = "AAEC"),
+                SignalMessage.Failure(SignalErrorCode.DEVICE_OFFLINE, "offline", requestId = "r1"),
+            )
+        for (message in messages) {
+            val text = ProtocolJson.encodeToString(SignalMessage.serializer(), message)
+            assertEquals(message, ProtocolJson.decodeFromString(SignalMessage.serializer(), text))
+        }
+        val hello = ProtocolJson.encodeToString(SignalMessage.serializer(), messages.first())
+        assertEquals(
+            "hello",
+            Json
+                .parseToJsonElement(hello)
+                .jsonObject["type"]
+                ?.jsonPrimitive
+                ?.content,
+        )
+    }
+
+    @Test
+    fun unknownFieldsFromNewerPeersAreIgnored() {
+        val text = """{"type":"ping","timestamp":5,"futureField":{"a":1}}"""
+        assertEquals(SignalMessage.Ping(5), ProtocolJson.decodeFromString(SignalMessage.serializer(), text))
+    }
+
+    @Test
+    fun peerHandshakeRoundTrips() {
+        val identity = PeerIdentity(device, "pk", "办公室电脑", DevicePlatform.MACOS)
+        val messages =
+            listOf<PeerMessage>(
+                PeerMessage.Connect("s1", 1, identity, AuthMethod.PASSWORD, SessionPermission.ATTENDED_DEFAULT),
+                PeerMessage.PakeParams("s1", "salt", KdfParams(memoryKiB = 19456, iterations = 2, parallelism = 1)),
+                PeerMessage.Reject("s1", RejectReason.LOCKED_OUT, retryAfterSeconds = 60),
+                PeerMessage.Sealed("s1", seq = 3, ciphertext = "xyz"),
+            )
+        for (message in messages) {
+            val text = ProtocolJson.encodeToString(PeerMessage.serializer(), message)
+            assertEquals(message, ProtocolJson.decodeFromString(PeerMessage.serializer(), text))
+        }
+    }
+
+    @Test
+    fun sealedBodiesRoundTrip() {
+        val bodies =
+            listOf<SealedBody>(
+                SealedBody.IdentityProof("sig"),
+                SealedBody.Accepted(SessionPermission.ATTENDED_DEFAULT),
+                SealedBody.Offer("v=0"),
+                SealedBody.Candidate("candidate:1 1 udp 2122260223 192.168.1.2 54400 typ host", "0"),
+                SealedBody.Bye("hangup"),
+            )
+        for (body in bodies) {
+            val text = ProtocolJson.encodeToString(SealedBody.serializer(), body)
+            assertEquals(body, ProtocolJson.decodeFromString(SealedBody.serializer(), text))
+        }
+        assertEquals(
+            """{"type":"identity-proof","signature":"sig"}""",
+            ProtocolJson.encodeToString(SealedBody.serializer(), bodies.first()),
+        )
+    }
+
+    @Test
+    fun controlMessagesUseStableWireNames() {
+        val text =
+            ProtocolJson.encodeToString(
+                ControlMessage.serializer(),
+                ControlMessage.SetQuality(QualityMode.ORIGINAL, maxFps = 0, codec = CodecPreference.AUTO),
+            )
+        assertEquals("""{"type":"quality","mode":"original","maxFps":0,"codec":"auto"}""", text)
+    }
+
+    @Test
+    fun dataChannelStreamIdsAreUnique() {
+        val ids = DataChannelSpec.entries.map { it.streamId }
+        assertEquals(ids.size, ids.toSet().size)
+    }
+}

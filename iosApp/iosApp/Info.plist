@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 允许 ProMotion 屏幕以 120Hz 渲染远程画面。 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<!-- 局域网发现与直连（docs/03-protocol-and-security.md §10）。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于发现并直连同一局域网内的 Go远程 设备。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_gorc._tcp</string>
+	</array>
+</dict>
+</plist>

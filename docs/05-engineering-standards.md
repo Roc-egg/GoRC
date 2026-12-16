@@ -1,0 +1,140 @@
+# 开发规范
+
+文档状态：开发基线 v0.1（B0）
+更新日期：2026-12-16
+适用范围：本仓库全部代码、脚本与文档；违反“必须”条款的改动不得合入。
+
+## 1. 总则
+
+1. **先文档、后开发**：改变产品行为、协议、架构的工作，先更新 docs/01–04 或新增 ADR，再写代码；代码与文档同一个 PR 提交。
+2. **注释写原因**：代码注释、KDoc 用中文，说明“为什么这样做”和约束条件，不复述代码在做什么；引用相关文档章节或 ADR 编号。
+3. **协议与数据格式是契约**：`core/protocol` 与二进制布局的任何变更遵守 docs/03 §2 的兼容规则。
+4. **延迟预算优先**：任何改动不得在 docs/04 §2 的关键路径上增加同步等待。
+5. **安全默认**：不得新增绕过端到端加密、被控端确认或被控浮条的开关。
+
+## 2. 仓库与模块
+
+- 模块依赖必须遵守 docs/02 §2 的依赖规则表；新增模块需在该表登记。
+- 包名：`com.go.rc.<模块路径>`，例如 `:core:protocol` → `com.go.rc.core.protocol`，界面在 `com.go.rc.ui.<页面>`。约定插件按模块路径自动设置 Android namespace。
+- KMP 模块一律使用约定插件 `gorc.kmp.library` / `gorc.kmp.compose`，不在模块里重复声明目标平台。
+- 平台相关代码放在对应源集（`androidMain`、`iosMain`、`jvmMain`、`wasmJsMain`、`ohosMain`）；Android 与桌面共享的 JNI 代码放在 B1 建立的 `jvmAndAndroidMain` 中间源集。
+- 平台宿主（androidApp、iosApp、harmonyApp、desktopApp、webApp）只做窗口、权限、生命周期与系统能力桥接，不写业务逻辑。
+- 生成的代码放在 `build/generated`，不提交。
+
+## 3. Kotlin 编码规范
+
+- 格式：ktlint（`./gradlew spotlessApply`），最大行宽 140；CI 执行 `spotlessCheck`。
+- 命名：类型 `UpperCamelCase`；函数、属性 `lowerCamelCase`；常量 `UPPER_SNAKE_CASE`；Composable 函数 `UpperCamelCase`；协议线上名称（`@SerialName`）用小写短横线或下划线，一经发布不可修改。
+- 可见性：默认最小可见性；模块对外 API 写 KDoc；`internal` 优先于 `public`。
+- 不可变优先：数据类字段用 `val`；集合对外暴露只读类型；状态用 `StateFlow` 暴露。
+- 空安全：禁止 `!!`（测试代码除外），用 `requireNotNull` / `checkNotNull` 并写明原因。
+- 错误处理：
+  - 程序错误（参数非法、状态不可能）用 `require` / `check` 抛异常。
+  - 可预期失败（网络、对端拒绝、解析失败）用返回值（可空、密封类结果）表达，不用异常控制流程。
+  - 不得吞掉异常；捕获后必须记录日志或转成结果。
+  - 协程中不得捕获 `CancellationException` 而不重新抛出。
+- 协程：
+  - 每个会话一个作用域（docs/02 §6），禁止使用 `GlobalScope`。
+  - 不在主线程做 I/O 与密码学运算（Argon2id 必须在 `Dispatchers.Default`）。
+  - 引擎回调线程上只做转发（投递到通道），不做耗时工作。
+- `expect` / `actual`：优先用接口 + 依赖注入；只有平台工厂、平台常量等无法用接口表达的才用 `expect`。
+- 纯逻辑（状态机、画质策略、编解码）写成无 I/O 的纯函数或类，放 commonMain，必须有 commonTest。
+
+## 4. Compose 界面规范
+
+- 文案全部放在 `shared/src/commonMain/composeResources/values/strings.xml`（简体中文，默认与回退语言）与 `values-en/strings.xml`（英文），两份同时修改（ADR-019）；代码中不得出现面向用户的硬编码文案（设备码示例、编码名等专有名词除外）。
+- Composable 分为“有状态的页面”与“无状态的组件”：组件只接收数据和回调，不持有业务状态。
+- 布局自适应：以 840 dp 为宽屏断点（导航栏切换），页面内容按 `BoxWithConstraints` 适配；不为单一平台写死尺寸。
+- 颜色、字号只取 `MaterialTheme`；品牌色定义在 `ui/theme`，新增颜色先更新 docs/01 §9.3。
+- 可访问性：图标按钮必须提供 `contentDescription`；可点击区域 ≥ 48 dp；颜色不作为唯一信息载体（链路状态同时有文字）。
+- 远程画面区域内不得放置会遮挡画面的常驻元素；工具栏必须可收起。
+
+## 5. 原生 C/C++、Swift 与 ArkTS 规范
+
+**C/C++（native/）**
+- C++17；对外只暴露 `engine.h` 中的 C 函数，C++ 类型不得出现在公共头文件。
+- 格式：clang-format（Google 风格，缩进 4，行宽 120），B1 加入配置与 CI 检查。
+- 编译：`-Wall -Wextra -Wpedantic -Werror`（MSVC `/W4 /WX`）；Debug 构建开启 ASan/UBSan。
+- 内存：RAII 管理一切资源；禁止裸 `new`/`delete`；跨 C API 的缓冲区由调用方分配或提供显式释放函数。
+- 线程：遵守 docs/02 §4.3 的线程模型；共享状态用无锁队列或明确的互斥，禁止在回调中持锁调用 Kotlin。
+- 平台代码放在 `src/platform/<平台>/`，公共代码不得包含平台头文件。
+
+**Swift（iosApp）**、**ArkTS（harmonyApp）**
+- 宿主代码保持最小：生命周期转发、权限申请、系统视图创建。
+- ArkTS 遵守 DevEco 默认规则（strict 模式）；日志用 `hilog`，域 `0x0000`，标签 `GoRC`。
+- NAPI 胶水（`napi_init.cpp`）只做类型转换和线程切换，校验所有参数并以 `napi_throw_*` 报告错误。
+
+## 6. 日志与隐私
+
+日志级别：`ERROR`（需要处理的失败）、`WARN`（可恢复的异常）、`INFO`（会话生命周期关键节点）、`DEBUG`（开发诊断，发布版默认关闭）。
+
+**禁止**写入日志、崩溃报告或任何上报数据的内容：
+
+- 访问密码（含临时密码）、Argon2id 输出、SPAKE2+ 中间值、会话密钥、私钥
+- Sealed 消息明文、SDP 全文（只可记录选中的编码与候选类型）、ICE 候选中的完整 IP（记录时脱敏为 `192.168.x.x`）
+- 剪贴板、文件名、输入的按键与文本
+- 设备身份公钥全文（只记录 §4.1 定义的身份指纹）
+
+允许记录：设备码、会话 ID 前 8 位、状态迁移、错误码、链路类型、码率/帧率/延迟统计。
+
+客户端日志只存本地（docs/02 §8），用户主动“导出诊断日志”时才离开设备，导出前再次脱敏。服务端日志保留不超过 7 天。
+
+## 7. 安全编码
+
+- 密码学原语只能经 `CryptoProvider` 调用（ADR-017）；不得引入其他密码库，不得自行实现算法。
+- 随机数只用 `CryptoProvider.randomBytes`；`kotlin.random.Random` 不得用于任何安全相关用途。
+- MAC、确认值、口令比较使用常量时间比较。
+- 敏感字节数组用完清零；不把敏感数据放进 `String`（不可清零）——临时密码显示给用户除外。
+- 对端输入一律视为不可信：长度、范围、枚举值全部校验；解析失败丢弃并计数，超过阈值断开会话。
+- 被控端执行权限检查（docs/03 §8），不依赖主控端。
+- 新增的外部输入解析器必须同时提交越界/畸形输入测试。
+
+## 8. 测试规范
+
+| 层级 | 要求 | 运行方式 |
+|---|---|---|
+| 单元测试 | core 模块的纯逻辑必须覆盖；修 bug 先写能复现的测试 | `./gradlew jvmTest`（CI 每次提交） |
+| 协议测试 | 消息 JSON 形态、二进制字节布局、前向兼容（未知字段/类型/尾部字节） | 同上 |
+| 密码学测试向量 | RFC 9383、RFC 5869 向量 + 项目向量，六端都要跑 | `jvmTest`、`iosSimulatorArm64Test`、`wasmJsTest`、鸿蒙真机测试 |
+| 服务端测试 | Ktor `testApplication` | `./gradlew :server:test` |
+| 互通测试 | 原生 ↔ 原生、原生 ↔ 浏览器建链与出画面 | B4 起，`tools/interop/` 脚本 |
+| 性能测试 | docs/04 §12 的延迟与网络损伤场景 | 每个里程碑前，结果记入 `docs/reports/` |
+| 真机验收 | 每个平台的最低版本与最新版本各一台 | 每个里程碑前 |
+
+测试命名：`被测行为描述`的英文驼峰（如 `parseRejectsAdjacentTransposition`），断言失败信息写中文。
+
+## 9. 版本、签名与发布
+
+- 版本号：语义化版本 `MAJOR.MINOR.PATCH`，六端统一；唯一来源是 `gradle/libs.versions.toml` 的 `app-versionName` / `app-versionCode`，`iosApp/Configuration/Config.xcconfig` 与 `harmonyApp/AppScope/app.json5` 同步修改（B1 增加一致性校验任务）。
+- 协议版本独立于应用版本（docs/03 §2）。
+- **签名材料一律不提交**：Android keystore 与 `keystore.properties`、iOS 证书与 `Local.xcconfig`、鸿蒙 `.p12/.p7b/.cer` 与 DevEco 写入 `harmonyApp/build-profile.json5` 的 `signingConfigs`、Windows 代码签名证书、Apple 公证凭据。`.gitignore` 已排除常见文件；提交前用 `git diff harmonyApp/build-profile.json5` 确认签名配置未混入。
+- 发布产物：Android APK/AAB、鸿蒙 HAP（DevEco 本机构建）、iOS 未签名 IPA（不上架 App Store，用户自行重签安装，ADR-016/022）、Windows MSI（代码签名）、macOS DMG（签名 + 公证）、Web 静态文件、服务端 Docker 镜像。每个发布附带 `SHA256SUMS`、许可证与第三方声明。
+- 发布前检查清单：版本号一致、`THIRD_PARTY_NOTICES.md` 更新、协议兼容性确认、docs/06 对应里程碑验收记录完成。
+
+## 10. Git 与代码评审
+
+- 分支：`main` 始终可构建；功能分支命名 `feat/<简述>`、`fix/<简述>`、`docs/<简述>`，通过 PR 合入，使用 squash 合并。
+- 提交信息：中文，一句话说明做了什么及原因，如“画质策略改为降级立即生效、升级需持续富余（docs/04 §3.5）”；涉及 ADR 时注明编号。
+- PR 要求：
+  - 说明改动、原因、测试方式；有界面变化附截图。
+  - CI 全绿：`spotlessCheck`、`jvmTest`、`:server:test`、Android 构建、Wasm 与 iOS 编译。
+  - 协议、密码学、权限相关改动需要至少一位维护者额外审查，并在 PR 标题加 `[安全]`。
+- 不提交：构建产物、IDE 配置、签名材料、真实用户数据、包含个人信息的日志。
+
+## 11. 依赖管理
+
+- 所有版本集中在 `gradle/libs.versions.toml`；模块中不得写死版本号。
+- **新增 Kotlin 依赖前必须确认**：
+  1. 支持全部目标（android、iOS、jvm、wasmJs）；
+  2. CPF-KMP-CMP 社区是否发布了 ohosArm64 构件（同步在 `gradle/ohos-versions.properties` 加覆盖版本）；没有时只能放在非 ohos 源集，并说明鸿蒙端的替代方案；
+  3. 许可证与 AGPL-3.0 兼容（ADR-016）。
+- 新增原生依赖见 `native/third_party/README.md`。
+- 依赖升级单独提 PR，说明变更日志中的破坏性改动；Kotlin 与 Compose 升级要同时确认社区鸿蒙版本是否跟进。
+- 每次发布前更新 `THIRD_PARTY_NOTICES.md`。
+
+## 12. 文档与 ADR
+
+- 文档目录：`01` 产品设计、`02` 技术架构、`03` 协议与安全、`04` 媒体与延迟、`05` 开发规范（本文）、`06` 交付计划、`07` 决策记录；测试与验收报告放 `docs/reports/`。
+- 每份文档顶部注明状态与更新日期；章节编号稳定，代码中可以“docs/03 §6.2”的形式引用。调整章节编号时全局搜索引用一并修改。
+- 何时写 ADR：选型、协议、架构边界、安全策略、平台范围、许可证等难以撤销的决定。模板见 docs/07 文末。
+- 文档与代码冲突时，以已采用的 ADR 为准，并在同一 PR 中修正另一方。

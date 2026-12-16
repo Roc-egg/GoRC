@@ -1,0 +1,38 @@
+*.iml
+.kotlin
+.gradle
+**/build/
+!src/**/build/
+local.properties
+.idea
+.DS_Store
+captures
+.externalNativeBuild
+.cxx
+xcuserdata
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+node_modules/
+kotlin-js-store/
+
+# 签名材料与本机配置一律不提交（docs/05-engineering-standards.md §9）。
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.p7b
+*.cer
+SignInfo/
+iosApp/Configuration/Local.xcconfig
+
+# 原生引擎构建产物与第三方依赖下载缓存。
+native/build*/
+native/third_party/_downloads/
+
+# 本地部署配置（只提交 .example 模板）。
+deploy/.env
+deploy/turnserver.conf

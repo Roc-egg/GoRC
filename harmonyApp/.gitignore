@@ -1,0 +1,20 @@
+# DevEco / hvigor 生成内容
+/.idea
+/.hvigor
+/.clangd
+/.clang-format
+/.clang-tidy
+/.appanalyzer
+/.preview
+/local.properties
+/oh_modules
+/build
+/entry/oh_modules
+/entry/build
+/entry/.cxx
+/entry/.preview
+
+# 由 Gradle 任务 :shared:publish{Debug,Release}BinariesToHarmonyApp 复制进来的构建产物
+/entry/libs/
+/entry/src/main/cpp/include/
+/entry/src/main/resources/rawfile/composeResources/

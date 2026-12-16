@@ -1,0 +1,104 @@
+package com.go.rc.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** 客户端运行的平台。 */
+@Serializable
+enum class DevicePlatform {
+    @SerialName("android")
+    ANDROID,
+
+    @SerialName("ios")
+    IOS,
+
+    @SerialName("harmonyos")
+    HARMONY_OS,
+
+    @SerialName("windows")
+    WINDOWS,
+
+    @SerialName("macos")
+    MACOS,
+
+    @SerialName("web")
+    WEB,
+}
+
+/**
+ * 某个平台作为主控端或被控端的能力上限，对应 docs/01-product-design.md §4 的平台能力矩阵。
+ *
+ * 这里描述的是产品目标能力；运行时还要叠加系统版本、权限授予和硬件编解码检测结果。
+ */
+data class PlatformCapabilities(
+    /** 能否作为主控端发起连接、观看并操作其他设备。 */
+    val canControlOthers: Boolean,
+    /** 能否作为被控端共享屏幕画面。 */
+    val canShareScreen: Boolean,
+    /** 作为被控端时能否接受远程键鼠或触控输入。 */
+    val canAcceptInput: Boolean,
+    /** 能否在无人值守（无人点击确认、可开机自启）的模式下被控。 */
+    val canRunUnattended: Boolean,
+    /** 能否通过 mDNS 发现和被发现局域网设备。 */
+    val supportsLanDiscovery: Boolean,
+)
+
+/** 平台能力矩阵；修改时同步更新 docs/01-product-design.md §4。 */
+val DevicePlatform.capabilities: PlatformCapabilities
+    get() =
+        when (this) {
+            // 操控依赖无障碍服务注入手势；Android 14 起每次屏幕采集都要用户确认，无法无人值守。
+            DevicePlatform.ANDROID -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = true,
+                    canAcceptInput = true,
+                    canRunUnattended = false,
+                    supportsLanDiscovery = true,
+                )
+            }
+
+            // 系统不向第三方开放输入注入，只能经 ReplayKit 广播扩展共享画面。
+            DevicePlatform.IOS -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = true,
+                    canAcceptInput = false,
+                    canRunUnattended = false,
+                    supportsLanDiscovery = true,
+                )
+            }
+
+            // V1.0 只做主控端。系统支持 AVScreenCapture 采集和第三方输入注入，被控端推迟到 V1.0 之后（ADR-021），
+            // 上线时两项一起改为 true，并同步 docs/01 §4。
+            DevicePlatform.HARMONY_OS -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = false,
+                    canAcceptInput = false,
+                    canRunUnattended = false,
+                    supportsLanDiscovery = true,
+                )
+            }
+
+            DevicePlatform.WINDOWS, DevicePlatform.MACOS -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = true,
+                    canAcceptInput = true,
+                    canRunUnattended = true,
+                    supportsLanDiscovery = true,
+                )
+            }
+
+            // 浏览器只做主控端：没有输入注入能力，也无法收发 mDNS。
+            DevicePlatform.WEB -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = false,
+                    canAcceptInput = false,
+                    canRunUnattended = false,
+                    supportsLanDiscovery = false,
+                )
+            }
+        }

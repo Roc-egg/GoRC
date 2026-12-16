@@ -1,0 +1,7 @@
+{
+  "modelVersion": "6.0.0",
+  "description": "Go远程鸿蒙宿主工程，承载共享 Kotlin/Compose 产物 libkn.so。",
+  "dependencies": {},
+  "devDependencies": {},
+  "dynamicDependencies": {}
+}
