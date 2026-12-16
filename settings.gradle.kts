@@ -48,7 +48,7 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
-        // Kotlin/Wasm 的 Node.js 测试与 Web 打包所需的发行包（由 Kotlin 插件下载）。仓库只能在这里集中声明
+        // Kotlin/Wasm 的 Node.js 测试与 Web 打包所需的发行包（Node.js、Yarn、Binaryen，由 Kotlin 插件下载）。仓库只能在这里集中声明
         // （FAIL_ON_PROJECT_REPOS），根构建里关闭了插件自行添加仓库（build.gradle.kts）。
         ivy("https://nodejs.org/dist") {
             name = "NodeJsDistributions"
@@ -61,6 +61,13 @@ dependencyResolutionManagement {
             patternLayout { artifact("v[revision]/[artifact](-v[revision]).[ext]") }
             metadataSources { artifact() }
             content { includeModule("com.yarnpkg", "yarn") }
+        }
+        // Wasm 正式包的优化器 Binaryen（wasmJsBrowserDistribution）。
+        ivy("https://github.com/WebAssembly/binaryen/releases/download") {
+            name = "BinaryenDistributions"
+            patternLayout { artifact("version_[revision]/binaryen-version_[revision]-[classifier].[ext]") }
+            metadataSources { artifact() }
+            content { includeModule("com.github.webassembly", "binaryen") }
         }
     }
     if (ohosBuild) {
