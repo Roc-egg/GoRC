@@ -258,6 +258,20 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 - 超时：各阶段超时见 docs/01 §7.2，统一由控制器计时，到期发 `SetupTimeout`。
 - 画质控制器：订阅引擎的带宽估计（每 200 ms），调用 `QualityPolicy.decide`；降级立即生效，升级需估计带宽连续 3 秒超过下一级所需 115% 才执行，避免来回抖动。
 
+### 6.1 信令客户端（core:signal，B2）
+
+- 入口 `SignalClient`，由 shared 的 `AppServices` 装配：地址取设置里的“信令服务器”，空则用内置默认地址（`BuildInfo.DEFAULT_SIGNAL_SERVER`，ADR-020）；两者都空或开启“仅局域网”时不连接。设置改动停顿 0.8 秒后才重连，逐字输入地址时不会每个字符都发起连接。设备身份不可用时不连接，首页显示离线。
+- 传输：Ktor WebSocket，引擎按平台选择：Android 与桌面 OkHttp、iOS Darwin（NSURLSession）、Web 浏览器 WebSocket、鸿蒙社区版 CIO。TLS 证书由各引擎按系统信任库校验。单元测试用假传输（`SignalTransport`）。
+- 状态机（`SignalState`）：`Idle → Connecting → Authenticating → Online`；连接断开进入 `WaitingToReconnect`，按退避重连；不可恢复的失败进入 `Failed`（地址不合规、设备身份不可用、协议版本不支持），修改设置后重新开始。
+- 认证按 docs/03 §5.1：签名由 `IdentityKeyStore` 完成，信令客户端不接触私钥。连接 10 秒内建不起来、认证 10 秒内未完成，都按失败处理并重连。
+- 保活：在线后按 welcome 下发的 `heartbeatSeconds`（限定在 5–300 秒）发 `ping`；超过 2 个周期没收到任何消息，判定连接已死并重连；服务器发来的 `ping` 回 `pong`。
+- 重连退避：第 n 次等待 min(60 s, 1 s × 2^(n−1))，在该值的后半段随机取值且不少于 1 s，避免大量客户端同时重连；连上过一次后计数归零。
+- 在线查询 `lookup`：用 `requestId` 关联 `presence`；10 秒内没有回复按“对方不在线”处理（docs/01 §7.2）；连接断开时未完成的查询立即结束。
+- 消息转发：`sendRelay` 把 `PeerMessage` 的 JSON 按 UTF-8 编码后转成 base64url（无填充）放进 `relay`；收到的 `relay` 以服务器填写的 `from` 为准，没有 `from` 或无法解析的直接丢弃并记日志；单条消息上限 64 KiB。不认识的消息类型记录后忽略（docs/03 §2）。
+- 设备码：按服务器地址记住分配到的设备码（文档 `signal-device-ids`），重连时在 `hello` 中带上；离线时首页仍显示当前服务器上的号码，换服务器不会显示别的服务器分配的号码。
+- 首页状态（docs/01 §8.1）：在线 · 已连接服务器 / 正在连接服务器… / 未连接服务器（含重连等待、身份不可用）/ 未配置服务器 / 仅局域网模式 / 服务器地址不可用。点“远程控制”“仅查看”时先 `lookup`，对方不在线或超时提示“对方不在线，请确认设备码”，未连上服务器时提示无法发起连接。
+- 日志只记状态、错误码与设备码，不记服务器地址、消息内容与 payload（docs/05 §6）。
+
 ## 7. 服务端
 
 ### 7.1 职责

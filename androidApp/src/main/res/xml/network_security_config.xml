@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  允许明文 ws:// 连接，只为局域网自建与调试信令服务器（docs/03 §5.1）。
+  真正的限制在 Kotlin 侧：core:signal 的 SignalUrl 只允许 ws:// 指向回环、私有网段、链路本地与 .local 主机，
+  公网地址必须用 wss://。Android 的网络安全配置不能按网段表达这条规则，所以这里整体放开、由应用代码把关。
+  证书校验仍使用系统信任库。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

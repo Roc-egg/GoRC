@@ -68,6 +68,7 @@ kotlin {
                 api(project(":core:session"))
                 api(project(":core:storage"))
                 implementation(project(":core:engine"))
+                implementation(project(":core:signal"))
                 implementation(libs.kotlinx.datetime)
             }
         }
