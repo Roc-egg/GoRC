@@ -31,6 +31,8 @@ iosApp/Configuration/Local.xcconfig
 
 # 原生引擎构建产物与第三方依赖下载缓存。
 native/build*/
+# tools/native/build.sh 汇集的各平台引擎产物，由 Gradle 打包时拷贝
+native/out/
 native/third_party/_downloads/
 
 # 本地部署配置（只提交 .example 模板）。

@@ -44,6 +44,9 @@
 GoRC/
 ├── build-logic/          Gradle 约定插件：gorc.kmp.library、gorc.kmp.compose
 ├── core/
+│   ├── log/              日志接口与脱敏工具（docs/05 §6），所有模块可用
+│   ├── engine/           原生引擎的 Kotlin 绑定：JNI（Android、桌面）、cinterop（iOS、鸿蒙）；Web 无原生引擎
+│   ├── storage/          应用目录、文档存储（JSON / IndexedDB）、平台安全存储、滚动日志文件
 │   ├── model/            领域模型（无平台依赖，服务端也用）
 │   ├── protocol/         线协议（服务端也用）
 │   ├── crypto/           E2EE 协议流程 + CryptoProvider 接口
@@ -67,15 +70,20 @@ GoRC/
 
 | 模块 | 允许依赖 | 禁止 |
 |---|---|---|
+| core:log | — | 任何其他模块 |
+| core:engine | log | 其他 core 模块、UI；在这个模块之外调用 JNI/cinterop |
+| core:storage | log、engine（仅桌面与鸿蒙的安全存储实现） | protocol、crypto、rtc、UI |
 | core:model | kotlinx-serialization | 任何其他模块、平台 API |
 | core:protocol | model | crypto、rtc、UI |
 | core:crypto | model | rtc、UI；自行实现密码算法 |
 | core:rtc | model、protocol | crypto、UI |
 | core:media | model | rtc、UI |
 | core:session | 以上全部 | Compose、平台宿主 |
-| shared | core:* | 直接调用 JNI/cinterop（必须经 core 的接口） |
+| shared | core:* | 直接调用 JNI/cinterop（必须经 core:engine 等模块的 Kotlin 接口） |
 | server | model、protocol | crypto 以外的客户端模块 |
 | 平台宿主 | shared | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
+
+所有模块都可以依赖 `core:log`，表中不再逐一列出。B3 起 `core:crypto`（原生 `CryptoProvider`）、B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`。
 
 目标平台由约定插件统一声明：默认构建 `android + iosArm64 + iosSimulatorArm64 + jvm + wasmJs`；鸿蒙构建 `android + iosArm64 + iosSimulatorArm64 + ohosArm64`。
 

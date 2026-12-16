@@ -1,0 +1,10 @@
+# 原生引擎第三方依赖（native/third_party/README.md）。固定到发布标签，升级需走 ADR 并更新 THIRD_PARTY_NOTICES.md。
+# 浅克隆：只需要标签对应的源码，OpenSSL 完整历史有数百 MB。
+[submodule "native/third_party/libdatachannel"]
+	path = native/third_party/libdatachannel
+	url = https://github.com/paullouisageneau/libdatachannel.git
+	shallow = true
+[submodule "native/third_party/openssl"]
+	path = native/third_party/openssl
+	url = https://github.com/openssl/openssl.git
+	shallow = true

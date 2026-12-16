@@ -68,6 +68,10 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
+// 基础设施：日志、原生引擎绑定、存储（docs/02 §2）。
+include(":core:log")
+include(":core:engine")
+include(":core:storage")
 // 领域、协议与会话逻辑：全部客户端共享，core:model 与 core:protocol 同时供服务端使用。
 include(":core:model")
 include(":core:protocol")
