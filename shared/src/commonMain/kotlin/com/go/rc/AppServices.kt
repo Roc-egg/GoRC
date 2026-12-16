@@ -28,6 +28,7 @@ import com.go.rc.core.signal.SignalClient
 import com.go.rc.core.signal.SignalFailure
 import com.go.rc.core.signal.SignalState
 import com.go.rc.core.signal.ktorSignalTransport
+import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.core.storage.RollingFileLogSink
 import com.go.rc.core.storage.platformDocumentStore
 import com.go.rc.core.storage.platformSecretStore
@@ -115,7 +116,10 @@ internal class AppServices(
     val engine: EngineStatus = engineLoad.second
 
     private val documents = platformDocumentStore(environment.directories)
-    private val secrets = platformSecretStore(environment.directories)
+    private val secrets =
+        platformSecretStore(environment.directories).let { store ->
+            environment.profile?.let { ProfileSecretStore(store, it) } ?: store
+        }
 
     val settings = SettingsRepository(documents, secrets, toLog)
     val recentConnections = RecentConnectionsRepository(documents, toLog)

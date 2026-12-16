@@ -8,20 +8,31 @@ import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
+import com.go.rc.core.storage.ProfileSecretStore
 import java.io.File
 
 /** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main() {
-    val environment = desktopEnvironment()
+    val environment = desktopEnvironment(desktopProfile())
     application {
         Window(
             onCloseRequest = ::exitApplication,
-            title = "Go远程",
+            title = environment.profile?.let { "Go远程（$it）" } ?: "Go远程",
             state = rememberWindowState(width = 1120.dp, height = 720.dp),
         ) {
             App(environment)
         }
     }
+}
+
+/**
+ * 本机多开的配置名（docs/02 §8）：系统属性 `gorc.profile` 或环境变量 `GORC_PROFILE`，
+ * 例如在一台 Mac 上同时运行主控端与被控端。不合法时直接退出，避免悄悄落回默认配置、两个实例共用一个身份。
+ */
+private fun desktopProfile(): String? {
+    val profile = (System.getProperty("gorc.profile") ?: System.getenv("GORC_PROFILE"))?.trim()?.ifEmpty { null } ?: return null
+    require(ProfileSecretStore.ProfileNamePattern.matches(profile)) { "gorc.profile 只能是 1～16 位小写字母或数字：$profile" }
+    return profile
 }
 
 /**
@@ -31,8 +42,10 @@ fun main() {
  *
  * 其他系统（如开发者的 Linux）不在支持范围（docs/01 §4），按 macOS 的能力运行，目录遵循 XDG。
  */
-private fun desktopEnvironment(): AppEnvironment {
+private fun desktopEnvironment(profile: String?): AppEnvironment {
     val home = System.getProperty("user.home")
+    // 多开的实例各用一套目录：设置、设备码、日志互不干扰。
+    val appDir = profile?.let { "$APP_DIR-$it" } ?: APP_DIR
     val os = System.getProperty("os.name").orEmpty().lowercase()
     return when {
         os.startsWith("windows") -> {
@@ -40,7 +53,8 @@ private fun desktopEnvironment(): AppEnvironment {
             val local = System.getenv("LOCALAPPDATA") ?: File(home, "AppData/Local").path
             AppEnvironment(
                 platform = DevicePlatform.WINDOWS,
-                directories = AppDirectories(File(roaming, APP_DIR).path, File(File(local, APP_DIR), "Cache").path),
+                directories = AppDirectories(File(roaming, appDir).path, File(File(local, appDir), "Cache").path),
+                profile = profile,
             )
         }
 
@@ -49,9 +63,10 @@ private fun desktopEnvironment(): AppEnvironment {
                 platform = DevicePlatform.MACOS,
                 directories =
                     AppDirectories(
-                        dataDir = File(home, "Library/Application Support/$APP_DIR").path,
-                        cacheDir = File(home, "Library/Caches/$APP_DIR").path,
+                        dataDir = File(home, "Library/Application Support/$appDir").path,
+                        cacheDir = File(home, "Library/Caches/$appDir").path,
                     ),
+                profile = profile,
             )
         }
 
@@ -60,7 +75,8 @@ private fun desktopEnvironment(): AppEnvironment {
             val cache = System.getenv("XDG_CACHE_HOME") ?: File(home, ".cache").path
             AppEnvironment(
                 platform = DevicePlatform.MACOS,
-                directories = AppDirectories(File(data, APP_DIR).path, File(cache, APP_DIR).path),
+                directories = AppDirectories(File(data, appDir).path, File(cache, appDir).path),
+                profile = profile,
             )
         }
     }

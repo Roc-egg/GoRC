@@ -72,3 +72,9 @@ compose.desktop {
 
 // prepareAppResources 把当前平台的资源复制给 run 与打包任务，先汇集引擎。
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(collectEngineResources) }
+
+// 本机多开（docs/02 §8）：./gradlew :desktopApp:run -Pgorc.profile=b 以独立的目录与设备身份再开一个实例。
+val desktopProfile = providers.gradleProperty("gorc.profile")
+tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
+    desktopProfile.orNull?.let { systemProperty("gorc.profile", it) }
+}

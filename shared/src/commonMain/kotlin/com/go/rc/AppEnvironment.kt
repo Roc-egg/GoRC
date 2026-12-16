@@ -12,4 +12,9 @@ data class AppEnvironment(
     val platform: DevicePlatform,
     /** 应用私有目录；浏览器没有文件系统，为 null，数据改存 IndexedDB。 */
     val directories: AppDirectories?,
+    /**
+     * 本机多开时的配置名（桌面 `gorc.profile`，docs/02 §8）：安全存储条目加此前缀，使每个实例有独立的设备身份。
+     * 宿主同时要给出独立的 [directories]。null 为默认配置，条目名不变。
+     */
+    val profile: String? = null,
 )

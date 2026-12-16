@@ -33,6 +33,7 @@ tools/native/build.sh android-arm64-v8a android-x86_64 ios-arm64 ohos-arm64-v8a 
 ./gradlew iosSimulatorArm64Test                           # iOS 模拟器测试（需要 iossim-arm64 引擎）
 ./gradlew :core:crypto:wasmJsNodeTest                     # Web 端密码学（@noble/curves）在 Node.js 中的已知答案测试
 ./gradlew :server:run                                     # 本机信令服务端（ws://127.0.0.1:21880）；测试包可用 -Pgorc.defaultSignalServer=ws://… 内置地址
+./gradlew :desktopApp:run -Pgorc.profile=b             # 本机多开：独立目录与设备身份（另开一个实例联调主控/被控）
 ./gradlew :server:loadTest                                # 信令服务端压测（先启动服务端，见 deploy/README.md）
 ./gradlew :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin :shared:compileKotlinIosSimulatorArm64
 ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
@@ -47,17 +48,17 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 
 - `build-logic/`：约定插件 `gorc.kmp.library`（目标平台、鸿蒙反射声明 ohosArm64）、`gorc.kmp.compose`；`useNativeEngineInJvmTests()`
 - `core/log`：`Log`、`Logger`、`ConsoleLogSink`、`Redact`、`LogRecord.formatLine`
-- `core/engine`：`Engines.load()`、`NativeEngine`（版本、回环自检、安全存储）；`jvmAndAndroidMain/EngineJni`（JNI）、`nativeMain`（cinterop，`.def` 由构建按目标生成）
+- `core/engine`：`Engines.load()`、`NativeEngine`（版本、回环自检、安全存储、`crypto` 握手原语）；`jvmAndAndroidMain/EngineJni`（JNI）、`nativeMain`（cinterop，`.def` 由构建按目标生成）
 - `core/storage`：`AppDirectories`、`DocumentStore`、`VersionedStore`、`SecretStore`（Android Keystore / iOS Keychain / Web WebCrypto；桌面与鸿蒙在 `engineSecretsMain` 经引擎）、`RollingFileLogSink`
 - `core/model`：`DeviceId`（Luhn）、`QualityMode`、`CodecNegotiation`、`DevicePlatform.capabilities`、`SessionPermission`
 - `core/protocol`：`SignalMessage`、`PeerMessage`/`SealedBody`、`ControlMessage`、`DataChannelSpec`、`realtime/RealtimeCodec`
-- `core/crypto`：`CryptoProvider`、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`、`SafetyNumber`
+- `core/crypto`：`CryptoProvider`（原生经 `platformCryptoProvider()` 调引擎）、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`/`LockoutTracker`、`SafetyNumber`、`Spake2Plus`（RFC 9383）、`SealedChannel`、`IdentityProof`
 - `core/rtc`：`RtcEngine` 等 WebRTC 抽象
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）
-- `core/session`：`SessionState`、`SessionReducer`
+- `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）
 - `core/signal`：`SignalClient`（认证、心跳、重连、lookup、relay）、`SignalState`、`SignalUrl`（ws/wss 地址规则）、`SignalTransport` / `ktorSignalTransport()`
 - `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
-- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令装配）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
+- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
 - `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel、回环自检）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储）、`src/jni`、`test/`（ctest）
 - `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包
