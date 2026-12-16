@@ -49,7 +49,8 @@ GoRC/
 │   ├── storage/          应用目录、文档存储（JSON / IndexedDB）、平台安全存储、滚动日志文件
 │   ├── model/            领域模型（无平台依赖，服务端也用）
 │   ├── protocol/         线协议（服务端也用）
-│   ├── crypto/           E2EE 协议流程 + CryptoProvider 接口
+│   ├── crypto/           E2EE 协议流程 + CryptoProvider 接口；设备身份 IdentityKeyStore 的各平台实现（B2）
+│   ├── signal/           信令客户端：WebSocket（Ktor）、认证、心跳、重连、在线查询、消息转发（B2）
 │   ├── rtc/              WebRTC 抽象；各平台 actual 在 B4 加入
 │   ├── media/            画质策略、统计
 │   └── session/          会话状态机与编排
@@ -75,7 +76,8 @@ GoRC/
 | core:storage | log、engine（仅桌面与鸿蒙的安全存储实现） | protocol、crypto、rtc、UI |
 | core:model | kotlinx-serialization | 任何其他模块、平台 API |
 | core:protocol | model | crypto、rtc、UI |
-| core:crypto | model | rtc、UI；自行实现密码算法 |
+| core:crypto | model、engine、storage | rtc、UI；自行实现密码算法 |
+| core:signal | model、protocol、crypto（只用 IdentityKeyStore 接口） | rtc、media、UI |
 | core:rtc | model、protocol | crypto、UI |
 | core:media | model | rtc、UI |
 | core:session | 以上全部 | Compose、平台宿主 |
@@ -83,7 +85,7 @@ GoRC/
 | server | model、protocol | crypto 以外的客户端模块 |
 | 平台宿主 | shared | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
 
-所有模块都可以依赖 `core:log`，表中不再逐一列出。B3 起 `core:crypto`（原生 `CryptoProvider`）、B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`。
+所有模块都可以依赖 `core:log`，表中不再逐一列出。B2 起 `core:crypto` 依赖 `core:engine`（Ed25519 等原语）与 `core:storage`（身份私钥存安全存储），B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`。
 
 目标平台由约定插件统一声明：默认构建 `android + iosArm64 + iosSimulatorArm64 + jvm + wasmJs`；鸿蒙构建 `android + iosArm64 + iosSimulatorArm64 + ohosArm64`。
 

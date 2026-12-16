@@ -78,6 +78,7 @@ include(":core:protocol")
 include(":core:crypto")
 include(":core:rtc")
 include(":core:media")
+include(":core:signal")
 include(":core:session")
 // 共享 Compose 界面与应用装配；iOS 导出 Shared.framework，鸿蒙导出 libkn.so。
 include(":shared")
