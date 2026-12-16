@@ -15,12 +15,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.go.rc.core.model.capabilities
+import com.go.rc.data.RecentConnection
 import com.go.rc.ui.devices.DevicesScreen
 import com.go.rc.ui.home.HomeScreen
 import com.go.rc.ui.remote.RemoteScreen
@@ -33,6 +37,7 @@ import gorc.shared.generated.resources.ic_nav_settings
 import gorc.shared.generated.resources.nav_devices
 import gorc.shared.generated.resources.nav_home
 import gorc.shared.generated.resources.nav_settings
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.painterResource
@@ -51,13 +56,37 @@ private enum class Destination(
 /** 宽度达到该值时改用侧边导航栏（Material 3 的 Expanded 断点）。 */
 private val ExpandedWidth = 840.dp
 
-/** 六端共享的应用根界面；各平台宿主只负责创建窗口并调用它。 */
+/** 设置连续改动（如逐字输入服务器地址）时，停顿这么久才写盘一次。 */
+private const val SETTINGS_SAVE_DEBOUNCE_MILLIS = 300L
+
+/**
+ * 六端共享的应用根界面；各平台宿主只负责创建窗口，并把平台与应用目录通过 [environment] 传进来。
+ */
 @Composable
-fun App() {
+fun App(environment: AppEnvironment) {
+    val services = remember(environment) { AppServices(environment) }
+    DisposableEffect(services) { onDispose { services.close() } }
+    val canBeControlled = environment.platform.capabilities.canShareScreen
+
     GoRcTheme {
         var destination by remember { mutableStateOf(Destination.HOME) }
         var settings by remember { mutableStateOf(AppSettings()) }
+        var settingsLoaded by remember { mutableStateOf(false) }
+        var recentConnections by remember { mutableStateOf(emptyList<RecentConnection>()) }
         var session by remember { mutableStateOf<ConnectRequest?>(null) }
+
+        LaunchedEffect(services) {
+            settings = services.settings.load()
+            recentConnections = services.recentConnections.load()
+            settingsLoaded = true
+        }
+        // 改动即保存：每次改动都会重启这个副作用，连续输入时只有停顿后的最后一次真正写盘。
+        // 读取完成前不保存，避免用默认值覆盖已有设置。
+        LaunchedEffect(services, settings, settingsLoaded) {
+            if (!settingsLoaded) return@LaunchedEffect
+            delay(SETTINGS_SAVE_DEBOUNCE_MILLIS)
+            services.settings.save(settings)
+        }
 
         val activeSession = session
         if (activeSession != null) {
@@ -71,9 +100,22 @@ fun App() {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 AdaptiveNavigation(destination = destination, onDestinationChange = { destination = it }) { contentModifier ->
                     when (destination) {
-                        Destination.HOME -> HomeScreen(onConnect = { session = it }, modifier = contentModifier)
-                        Destination.DEVICES -> DevicesScreen(modifier = contentModifier)
-                        Destination.SETTINGS -> SettingsScreen(settings, onChange = { settings = it }, modifier = contentModifier)
+                        Destination.HOME -> {
+                            HomeScreen(
+                                canBeControlled = canBeControlled,
+                                recentConnections = recentConnections,
+                                onConnect = { session = it },
+                                modifier = contentModifier,
+                            )
+                        }
+
+                        Destination.DEVICES -> {
+                            DevicesScreen(recentConnections, modifier = contentModifier)
+                        }
+
+                        Destination.SETTINGS -> {
+                            SettingsScreen(settings, onChange = { settings = it }, modifier = contentModifier)
+                        }
                     }
                 }
             }

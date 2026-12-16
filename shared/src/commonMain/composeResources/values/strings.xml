@@ -18,6 +18,9 @@
     <string name="devices_lan_title">局域网设备</string>
     <string name="devices_lan_empty">未发现设备</string>
     <string name="devices_recent_empty">暂无连接记录</string>
+    <string name="path_lan">局域网</string>
+    <string name="path_p2p">P2P</string>
+    <string name="path_relay">中继</string>
     <string name="remote_connecting">正在连接 %1$s…</string>
     <string name="remote_engine_pending">远程会话引擎尚未接入。</string>
     <string name="remote_disconnect">断开</string>

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,9 +28,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.go.rc.ConnectRequest
 import com.go.rc.core.model.DeviceId
+import com.go.rc.data.RecentConnection
+import com.go.rc.ui.components.RecentConnectionList
 import com.go.rc.ui.components.SectionCard
 import gorc.shared.generated.resources.Res
-import gorc.shared.generated.resources.devices_recent_empty
 import gorc.shared.generated.resources.home_action_control
 import gorc.shared.generated.resources.home_action_view
 import gorc.shared.generated.resources.home_local_device_id
@@ -45,25 +47,42 @@ import org.jetbrains.compose.resources.stringResource
 /** 首页两栏并排显示的最小宽度。 */
 private val TwoPaneWidth = 720.dp
 
+/** 只有一栏时的最大宽度，宽屏上不把输入框拉得过长。 */
+private val SinglePaneMaxWidth = 560.dp
+
 /**
  * 首页（docs/01-product-design.md §8.1）：左侧“允许控制本机”展示设备码与临时密码，右侧输入对方设备码发起连接。
+ *
+ * 本机不能被控（[canBeControlled] 为 false：Web，以及 V1.0 的鸿蒙，ADR-021）时只显示右侧栏。
  */
 @Composable
 fun HomeScreen(
+    canBeControlled: Boolean,
+    recentConnections: List<RecentConnection>,
     onConnect: (ConnectRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier) {
         val scroll = Modifier.verticalScroll(rememberScrollState()).padding(24.dp)
-        if (maxWidth >= TwoPaneWidth) {
-            Row(modifier = scroll, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                LocalDeviceCard(Modifier.weight(1f))
-                RemoteControlCard(onConnect, Modifier.weight(1f))
+        when {
+            !canBeControlled -> {
+                Column(modifier = scroll) {
+                    RemoteControlCard(recentConnections, onConnect, Modifier.widthIn(max = SinglePaneMaxWidth))
+                }
             }
-        } else {
-            Column(modifier = scroll, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                LocalDeviceCard()
-                RemoteControlCard(onConnect)
+
+            maxWidth >= TwoPaneWidth -> {
+                Row(modifier = scroll, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    LocalDeviceCard(Modifier.weight(1f))
+                    RemoteControlCard(recentConnections, onConnect, Modifier.weight(1f))
+                }
+            }
+
+            else -> {
+                Column(modifier = scroll, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    LocalDeviceCard()
+                    RemoteControlCard(recentConnections, onConnect)
+                }
             }
         }
     }
@@ -90,9 +109,10 @@ private fun LabeledValue(
     }
 }
 
-/** 输入对方设备码；输入满 9 位后按 Luhn 校验位即时提示抄错。 */
+/** 输入对方设备码；输入满 9 位后按 Luhn 校验位即时提示抄错。点最近连接的条目把设备码填入输入框。 */
 @Composable
 private fun RemoteControlCard(
+    recentConnections: List<RecentConnection>,
     onConnect: (ConnectRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -124,10 +144,6 @@ private fun RemoteControlCard(
             ) { Text(stringResource(Res.string.home_action_view)) }
         }
         Text(stringResource(Res.string.home_recent_title), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(Res.string.devices_recent_empty),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        RecentConnectionList(recentConnections, onSelect = { input = it.deviceId.formatted() })
     }
 }

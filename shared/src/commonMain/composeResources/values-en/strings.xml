@@ -17,6 +17,9 @@
     <string name="home_recent_title">Recent</string>
     <string name="devices_lan_title">On this network</string>
     <string name="devices_lan_empty">No devices found</string>
+    <string name="path_lan">LAN</string>
+    <string name="path_p2p">P2P</string>
+    <string name="path_relay">Relay</string>
     <string name="devices_recent_empty">No recent connections</string>
     <string name="remote_connecting">Connecting to %1$s…</string>
     <string name="remote_engine_pending">The remote session engine is not integrated yet.</string>

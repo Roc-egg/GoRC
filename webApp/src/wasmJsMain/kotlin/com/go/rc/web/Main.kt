@@ -3,10 +3,14 @@ package com.go.rc.web
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
 import com.go.rc.App
+import com.go.rc.AppEnvironment
+import com.go.rc.core.model.DevicePlatform
 import kotlinx.browser.document
 
 /** Web 主控端入口（Kotlin/Wasm）。远程画面用浏览器 RTCPeerConnection + video 元素，见 docs/02-architecture.md §3.6。 */
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
-    ComposeViewport(requireNotNull(document.body)) { App() }
+    // 浏览器没有文件系统：设置与安全存储改存 IndexedDB（core:storage）。
+    val environment = AppEnvironment(platform = DevicePlatform.WEB, directories = null)
+    ComposeViewport(requireNotNull(document.body)) { App(environment) }
 }
