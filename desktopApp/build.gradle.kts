@@ -12,11 +12,34 @@ dependencies {
     implementation(libs.kotlinx.coroutinesSwing)
 }
 
+/**
+ * 原生引擎放进 Compose Desktop 的应用资源目录（按 <系统>-<架构> 分目录），运行与安装包里由
+ * compose.application.resources.dir 指向当前平台那一份，core:engine 从那里加载。
+ * 来源是 tools/native/build.sh macos-* 与 tools/native/build-windows.ps1 的产物；本机没构建的平台跳过。
+ */
+val collectEngineResources by tasks.registering(Sync::class) {
+    val engineOut = rootProject.layout.projectDirectory.dir("native/out")
+    from(engineOut.dir("macos-arm64/lib")) {
+        include("libgorc_engine.dylib")
+        into("macos-arm64")
+    }
+    from(engineOut.dir("macos-x86_64/lib")) {
+        include("libgorc_engine.dylib")
+        into("macos-x64")
+    }
+    from(engineOut.dir("windows-x64/lib")) {
+        include("gorc_engine.dll")
+        into("windows-x64")
+    }
+    into(layout.buildDirectory.dir("gorcEngineResources"))
+}
+
 compose.desktop {
     application {
         mainClass = "com.go.rc.desktop.MainKt"
 
         nativeDistributions {
+            appResourcesRootDir.set(layout.buildDirectory.dir("gorcEngineResources"))
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "GoRC"
             packageVersion =
@@ -45,3 +68,6 @@ compose.desktop {
         }
     }
 }
+
+// prepareAppResources 把当前平台的资源复制给 run 与打包任务，先汇集引擎。
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(collectEngineResources) }

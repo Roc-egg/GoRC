@@ -33,15 +33,15 @@
 - 已验证：JVM 单测全部通过；Android Debug APK、Wasm、iOS 模拟器、桌面编译通过；鸿蒙 `libkn.so` 链接成功并打出未签名 HAP；iOS 真机 Release 以不签名方式编译并打包为 IPA（2026-12-16，修复了 `Info.plist` 被重复复制导致的 Xcode 编译失败）。
 - 闸门：项目负责人确认全部 ADR ✅（2026-12-15）。
 
-### B1 工程基础设施
+### B1 工程基础设施（实现完成，闸门待 Windows CI 与鸿蒙真机，见 docs/reports/B1-工程基础设施.md）
 
 - CI：GitHub Actions 覆盖 spotless、JVM 测试、服务端测试、Android、Wasm、iOS 模拟器测试（macOS runner）；鸿蒙保留本机脚本 `tools/harmony/`。
 - iOS 打包：`tools/ios/package-unsigned-ipa.sh` 以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 并打出未签名 IPA，CI 的 macOS 任务上传该构件（ADR-022）。
 - 原生引擎：接入 libdatachannel v0.25.x 与 OpenSSL 3.5（git submodule）；六端交叉编译脚本 `tools/native/`；Gradle 打包时拷贝引擎二进制。
-- 绑定层：JNI（Android + 桌面共享 `jvmAndAndroidMain`）、cinterop（iOS、ohos），六端调用 `gorc_engine_api_version()` 成功（Spike S1）。
+- 绑定层：JNI（Android + 桌面共享 `jvmAndAndroidMain`）、cinterop（iOS、ohos），五个原生平台调用 `gorc_engine_api_version()` 成功（Spike S1；Web 没有原生引擎，B4 用浏览器 RTCPeerConnection 验证）。
 - 数据层：设置、最近连接的持久化（JSON 文件 / IndexedDB）；平台安全存储接口与实现。
 - 日志：统一日志接口与脱敏工具（docs/05 §6）；版本号一致性校验任务。
-- 闸门：六端都能加载引擎并通过一次数据通道回环测试。
+- 闸门：五个原生平台都能加载引擎并通过一次数据通道回环测试。
 
 ### B2 信令服务与设备身份
 
@@ -49,7 +49,7 @@
 - 服务端：`/v1/signal` 完整实现、设备码分配（SQLite）、TURN REST 凭据签发、速率限制、Prometheus 指标、Docker 镜像。
 - 官方公共服务（ADR-020）：确定域名并写入 `gorc.defaultSignalServer`，部署信令 + coturn（TLS、限速、隐私政策、ICP 备案）。域名未定前该项保持空值，客户端按“没有内置服务器”处理（设置页提示已在 B0 实现）。
 - 客户端设置：自建中继的地址、用户名、密码可配置并持久化。
-- 首页显示真实设备码与在线状态；本机不能被控的平台（Web、V1.0 的鸿蒙）按 `DevicePlatform.capabilities` 隐藏“允许远程控制本机”栏（docs/01 §8.1）。
+- 首页显示真实设备码与在线状态（按能力隐藏“允许远程控制本机”栏已在 B1 实现）。
 - 闸门：两台设备互查在线，relay 消息往返；服务端 1 万模拟连接压测通过。
 
 ### B3 端到端加密握手

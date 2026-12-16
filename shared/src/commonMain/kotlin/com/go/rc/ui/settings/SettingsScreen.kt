@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.go.rc.AppSettings
 import com.go.rc.BuildInfo
+import com.go.rc.EngineStatus
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.ui.components.QualityModeSelector
@@ -35,6 +36,8 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.settings_about_title
 import gorc.shared.generated.resources.settings_codec
 import gorc.shared.generated.resources.settings_codec_auto
+import gorc.shared.generated.resources.settings_engine_unavailable
+import gorc.shared.generated.resources.settings_engine_version
 import gorc.shared.generated.resources.settings_force_relay
 import gorc.shared.generated.resources.settings_force_relay_hint
 import gorc.shared.generated.resources.settings_fps_follow
@@ -61,8 +64,9 @@ import org.jetbrains.compose.resources.stringResource
 
 /** 设置页（docs/01-product-design.md §8.5）。 */
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     settings: AppSettings,
+    engine: EngineStatus,
     onChange: (AppSettings) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -82,6 +86,19 @@ fun SettingsScreen(
         }
         SectionCard(title = stringResource(Res.string.settings_about_title)) {
             Text(stringResource(Res.string.settings_version, BuildInfo.VERSION_NAME))
+            when (engine) {
+                is EngineStatus.Loaded -> {
+                    Text(stringResource(Res.string.settings_engine_version, engine.version))
+                }
+
+                EngineStatus.Unavailable -> {
+                    Text(stringResource(Res.string.settings_engine_unavailable), color = MaterialTheme.colorScheme.error)
+                }
+
+                EngineStatus.NotApplicable -> {
+                    // 浏览器没有原生引擎，不显示这一行。
+                }
+            }
             Text(stringResource(Res.string.settings_license), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

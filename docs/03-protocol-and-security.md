@@ -1,7 +1,7 @@
 # 协议与安全设计
 
 文档状态：协议 v1 草案（B0），B3 完成跨平台测试向量后冻结
-更新日期：2026-12-15
+更新日期：2026-12-16
 关键决策：ADR-007（身份模型）、ADR-008（E2EE）、ADR-011（数据通道）、ADR-017（密码学实现）
 代码：`core/protocol`（消息定义与编解码）、`core/crypto`（口令规则、安全码、原语接口）
 
@@ -54,7 +54,13 @@ Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin
 
 ### 4.1 身份密钥
 
-- 首次启动生成 Ed25519 密钥对。私钥由平台安全存储保护：Android Keystore 包装密钥加密、iOS/macOS Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）、HarmonyOS HUKS / Asset Store Kit、Windows DPAPI（当前用户）、Web 不可导出的 `CryptoKey`（IndexedDB）。
+- 首次启动生成 Ed25519 密钥对。私钥由平台安全存储保护（`core:storage` 的 `SecretStore`，B1 实现）：
+  - Android：AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密，附加认证数据绑定条目名；
+  - iOS：Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）；
+  - macOS：登录钥匙串（经原生引擎）。不用 data protection 钥匙串，因为它要求带钥匙串访问组权限的签名，开发构建与未公证构建都没有；登录钥匙串由用户登录密码保护、不经 iCloud 同步；
+  - Windows：DPAPI（当前用户，经原生引擎），条目名作为附加熵，密文存应用数据目录；
+  - HarmonyOS：Asset Store Kit（经原生引擎，设备首次解锁后可访问）；
+  - Web：不可导出的 WebCrypto `CryptoKey`（IndexedDB）加密，密文也存 IndexedDB。
 - 身份指纹 = SHA-256(公钥) 的前 8 字节十六进制，用于 mDNS 广播与日志（不暴露完整公钥）。
 - “重置设备身份”会生成新密钥、换新设备码，并清除所有信任关系。
 

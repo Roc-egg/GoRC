@@ -1,1 +1,3 @@
-# JNI 回调与原生引擎绑定类接入后在此保留（B3）。
+# 原生引擎 JNI 桥：JNI_OnLoad 按类名 com/go/rc/core/engine/EngineJni 注册原生方法并回调 onLog，
+# 类名、方法名、签名都不能被混淆或移除（native/engine/src/jni/engine_jni.cpp）。
+-keep class com.go.rc.core.engine.EngineJni { *; }

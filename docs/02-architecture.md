@@ -158,25 +158,30 @@ GoRC/
 ```text
 native/engine/
 ├── include/gorc/engine.h   对外唯一 C API
+├── exports.map / exports.apple.txt   动态库导出表（只导出 gorc_* 与 JNI_OnLoad）
+├── test/               ctest：日志脱敏、数据通道回环、安全存储往返
 └── src/
-    ├── api/            句柄管理、错误码、回调派发
+    ├── api/            C 入口：参数校验、异常拦截（engine.cpp、secret.cpp）
+    ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni
     ├── transport/      libdatachannel 封装：PeerConnection、DataChannel、Track
     ├── rtp/            H.264/H.265 打包解包、TWCC 序号、abs-capture-time、playout-delay 扩展
     ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
     ├── video/send/     采集 → 编码 → 打包 → 节奏发送
     ├── video/recv/     组帧 → NACK/PLI → 解码 → 呈现
-    ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入
+    ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入；B1 起含桌面与鸿蒙的安全存储
     ├── crypto/         OpenSSL 封装：Ed25519、P-256、HKDF、AES-GCM、Argon2id、随机数
-    └── util/           日志回调、单调时钟、线程与无锁队列
+    └── util/           日志回调与地址脱敏、SIGPIPE 处理、单调时钟、线程与无锁队列
 ```
 
-### 4.2 C API 设计（B3 起逐步实现）
+### 4.2 C API 设计（逐批实现，✅ 为已实现）
 
 约定见 `engine.h` 文件头：纯 C 类型、句柄生命周期、0 成功负数错误、回调不得阻塞。
 
 | 分组 | 函数（草案） | 调用方 |
 |---|---|---|
-| 生命周期 | `gorc_engine_init(config)`、`gorc_engine_shutdown()`、`gorc_set_log_callback(cb)`、`gorc_engine_api_version()` ✅ | 全部 |
+| 生命周期 | `gorc_engine_init(config)`、`gorc_engine_shutdown()`、`gorc_set_log_callback(cb, user, min_level)` ✅、`gorc_engine_api_version()` ✅、`gorc_engine_version()` ✅ | 全部 |
+| 诊断 | `gorc_diag_datachannel_loopback(timeout_ms, elapsed_ms)` ✅：127.0.0.1 上两个 PeerConnection 回显一条消息（Spike S1） | 全部 |
+| 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）、`gorc_list_displays(out[])` | 全部 |
 | 对端连接 | `gorc_peer_create(config, callbacks, user)`、`gorc_peer_create_offer`、`gorc_peer_set_remote_description`、`gorc_peer_add_remote_candidate`、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy` | 原生端 |
 | 数据通道 | `gorc_channel_open(peer, spec)`、`gorc_channel_send(ch, data, len, binary)`、`gorc_channel_buffered_amount` | 原生端 |
@@ -199,7 +204,16 @@ native/engine/
 
 ### 4.4 构建与交付
 
-`native/CMakeLists.txt` 统一构建；各平台工具链与脚本见 `native/README.md`。CI 产出六端二进制，Gradle 在打包时从 `native/build-<platform>/` 拷贝（B1）。
+`native/CMakeLists.txt` 统一构建（CMake ≥ 3.25）；`tools/native/build.sh <平台>`（Windows 为 `build-windows.ps1`）先编 OpenSSL、再编引擎，产物汇集到 `native/out/<平台>/lib/`，详见 `native/README.md`。
+
+| 平台 | 交付形式 | 进入安装包的方式 |
+|---|---|---|
+| Android | `libgorc_engine.so`（arm64-v8a、x86_64，含 JNI） | androidApp 的 `collect<变体>GorcEngine` 任务按 ABI 加入 jniLibs；调试包缺少时告警，发布包缺少时失败 |
+| iOS | 合并了全部依赖的 `libgorc_engine.a` | core:engine 按目标生成 cinterop `.def`，静态库嵌入 klib，随静态 `Shared.framework` 进入 App |
+| 鸿蒙 | `libgorc_engine.so` | cinterop `.def` 的 `linkerOpts` 让 `libkn.so` 动态依赖它；`publish*BinariesToHarmonyApp` 把它复制到 `entry/libs/arm64-v8a` |
+| Windows / macOS | `gorc_engine.dll` / `libgorc_engine.dylib`（含 JNI） | desktopApp 的应用资源目录（`windows-x64/`、`macos-arm64/`、`macos-x64/`），运行时经 `compose.application.resources.dir` 加载 |
+
+Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、把引擎日志接到 `core:log`；Web 返回 null。CI 在 macOS 与 Windows 上编译引擎并运行 ctest 与 jvmTest，Android 在 ubuntu 上编译并打包；鸿蒙需要 DevEco Studio，只在本机验证。
 
 ## 5. 网络连接
 
@@ -328,7 +342,7 @@ native/engine/
 
 | 编号 | 风险 | 验证方法 | 计划批次 | 失败时的备选 |
 |---|---|---|---|---|
-| S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 六端各跑通一次数据通道回环 | B1 | 鸿蒙改用 mbedTLS 后端 |
+| S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 五个原生平台各跑通一次数据通道回环（Web 无原生引擎） | B1：macOS、iOS 模拟器、Android 模拟器已通过；鸿蒙编译链接通过，待真机；Windows 待 CI（docs/reports/B1-工程基础设施.md） | 鸿蒙改用 mbedTLS 后端 |
 | S2 | H.265 RTP 与浏览器互通（Chrome、Safari） | 原生被控 → 浏览器主控出画面 | B5 | Web 端固定 H.264 |
 | S3 | 原生视频视图嵌入 Compose 且能叠加工具栏（桌面空域、鸿蒙 XComponent） | 各平台做最小 Demo，测叠放与输入事件 | B5/B8 | 独立置顶工具栏窗口；画面外工具条 |
 | S4 | 鸿蒙屏幕采集与输入注入的 API、受限权限申请与上架审核 | 真机验证点击/滑动/按键注入，提交权限申请 | B10+（鸿蒙被控，ADR-021） | 权限审批未完成前先发布仅查看版本 |

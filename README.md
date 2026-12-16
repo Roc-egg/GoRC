@@ -9,7 +9,7 @@
 - **免注册、可自建**：设备码 + 密码即可连接；默认使用官方公共服务器，也可只自建中继或全部私有部署
 - **平台差异**：iOS 被控只能共享画面（系统不开放输入注入）；鸿蒙 V1.0 只做主控端，被控端在后续版本补上；Web 只做主控端。详见 [平台能力矩阵](docs/01-product-design.md#4-平台能力矩阵)
 
-> 当前处于 **B0 工程基线**阶段：文档、六端工程骨架、协议与核心逻辑已就绪，远程会话功能按 [交付计划](docs/06-delivery-plan.md) 开发中。
+> 当前处于 **B1 工程基础设施**阶段：原生引擎（libdatachannel + OpenSSL）已在 macOS、iOS 模拟器、Android 模拟器上通过数据通道回环自检（Windows 待 CI、鸿蒙待真机，见 [B1 验收记录](docs/reports/B1-工程基础设施.md)），日志、存储与 CI 就绪；远程会话功能按 [交付计划](docs/06-delivery-plan.md) 开发中。
 
 ## 技术栈
 
@@ -48,6 +48,13 @@ deploy/        docker compose 部署     docs/        文档
 
 环境：JDK 21（Gradle 会按 `gradle/gradle-daemon-jvm.properties` 自动准备）、Android SDK（compileSdk 37）、Xcode（iOS/macOS）、DevEco Studio（鸿蒙）。
 
+先取第三方源码并编译原生引擎（详见 [native/README.md](native/README.md)）：
+
+```bash
+git submodule update --init --recursive
+tools/native/build.sh host                 # 本机 macOS；其他平台：iossim-arm64、ios-arm64、android-arm64-v8a、android-x86_64、ohos-arm64-v8a
+```
+
 ```bash
 ./gradlew jvmTest :server:test             # 共享逻辑与服务端测试
 ./gradlew :androidApp:installDebug         # Android
@@ -57,19 +64,15 @@ deploy/        docker compose 部署     docs/        文档
 open iosApp/iosApp.xcodeproj               # iOS：先复制 Configuration/Local.xcconfig.example 为 Local.xcconfig 并填写团队 ID
 ```
 
-iOS 不上架 App Store，每个版本发布**未签名 IPA**，需要用自己的 Apple ID 或开发者证书重签后安装（免费 Apple ID 签出的应用 7 天后失效）；见 [ADR-022](docs/07-decisions.md#adr-022ios-以未签名-ipa-发布)。
+iOS 不上架 App Store，每个版本发布**未签名 IPA**，需要用自己的 Apple ID 或开发者证书重签后安装（免费 Apple ID 签出的应用 7 天后失效）；见 [ADR-022](docs/07-decisions.md#adr-022ios-以未签名-ipa-发布)。本机打包：`tools/ios/package-unsigned-ipa.sh`。
 
 HarmonyOS：
 
 ```bash
-./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 产出 libkn.so 并复制到 harmonyApp
+tools/native/build.sh ohos-arm64-v8a                                  # 鸿蒙版原生引擎
+./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 产出 libkn.so，连同引擎复制到 harmonyApp
 # 然后用 DevEco Studio 打开 harmonyApp/，配置签名后运行（签名配置不要提交）
-```
-
-原生引擎：
-
-```bash
-cmake -S native -B native/build-host && cmake --build native/build-host
+tools/harmony/package-unsigned-hap.sh debug                           # 或者命令行打未签名 HAP
 ```
 
 自托管服务端见 [deploy/README.md](deploy/README.md)。

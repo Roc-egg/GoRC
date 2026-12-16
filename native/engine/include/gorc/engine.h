@@ -40,6 +40,8 @@ extern "C" {
 #define GORC_ERR_TIMEOUT (-4)
 #define GORC_ERR_NOT_FOUND (-5)
 #define GORC_ERR_BUFFER_TOO_SMALL (-6)
+/** 系统安全存储暂不可用（如钥匙串被锁、没有默认钥匙串、设备尚未首次解锁）。 */
+#define GORC_ERR_UNAVAILABLE (-7)
 
 /* ---------------------------------------------------------------------------------------------
  * 生命周期与版本
@@ -85,6 +87,37 @@ GORC_API void gorc_set_log_callback(gorc_log_callback callback, void *user, int 
  * 超时返回 GORC_ERR_TIMEOUT；回显内容不一致或 libdatachannel 报错返回 GORC_ERR_INTERNAL。
  */
 GORC_API int gorc_diag_datachannel_loopback(int timeout_ms, int *elapsed_ms);
+
+/* ---------------------------------------------------------------------------------------------
+ * 平台安全存储（docs/03 §4.1、docs/02 §8）
+ * ------------------------------------------------------------------------------------------- */
+
+/**
+ * 桌面与鸿蒙的安全存储，按名字保存小段机密字节：
+ * - macOS：登录钥匙串的通用密码项，服务名 "com.go.rc.secret"；
+ * - Windows：DPAPI（当前用户）加密，密文文件放在 gorc_secret_set_directory 指定目录的 secrets/ 下；
+ * - 鸿蒙：Asset Store Kit，设备首次解锁后可访问。
+ * Android、iOS、Web 由 Kotlin 直接调用平台接口（core:storage），在这些平台上返回 GORC_ERR_NOT_SUPPORTED。
+ *
+ * 条目名只允许 [A-Za-z0-9._-]，长度 1–128（Windows 上直接用作文件名）；值最长 64 KiB。值不会写进日志。
+ */
+#define GORC_SECRET_MAX_NAME_LENGTH 128
+#define GORC_SECRET_MAX_VALUE_LENGTH 65536
+
+/** 设置保存密文的目录（UTF-8，应用私有数据目录）；只有 Windows 使用，其他平台忽略并返回 GORC_OK。 */
+GORC_API int gorc_secret_set_directory(const char *directory);
+
+/** 写入或替换条目。 */
+GORC_API int gorc_secret_put(const char *name, const uint8_t *value, size_t length);
+
+/**
+ * 读取条目。*length 传入 out 的容量，返回时写入值的实际长度；out 为 NULL 或容量不足时返回
+ * GORC_ERR_BUFFER_TOO_SMALL（*length 为所需长度）。条目不存在返回 GORC_ERR_NOT_FOUND。
+ */
+GORC_API int gorc_secret_get(const char *name, uint8_t *out, size_t *length);
+
+/** 删除条目；不存在时也返回 GORC_OK。 */
+GORC_API int gorc_secret_delete(const char *name);
 
 #ifdef __cplusplus
 }

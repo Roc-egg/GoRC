@@ -60,8 +60,9 @@ path, version, build = sys.argv[1], sys.argv[2], int(sys.argv[3])
 with zipfile.ZipFile(path) as hap:
     names = set(hap.namelist())
     summary = json.loads(hap.read("pack.info"))["summary"]
-# libkn.so 是 Kotlin/Compose 共享库，libentry.so 是 NAPI 胶水；缺任何一个应用都启动不了。
-required = ["libs/arm64-v8a/libkn.so", "libs/arm64-v8a/libentry.so"]
+# libkn.so 是 Kotlin/Compose 共享库，libentry.so 是 NAPI 胶水，libgorc_engine.so 是 libkn.so 依赖的原生引擎；
+# 缺任何一个应用都启动不了。
+required = ["libs/arm64-v8a/libkn.so", "libs/arm64-v8a/libentry.so", "libs/arm64-v8a/libgorc_engine.so"]
 missing = [name for name in required if name not in names]
 if missing:
     sys.exit(f"HAP 缺少文件：{missing}")

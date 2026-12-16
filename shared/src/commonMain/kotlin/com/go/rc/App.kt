@@ -114,7 +114,7 @@ fun App(environment: AppEnvironment) {
                         }
 
                         Destination.SETTINGS -> {
-                            SettingsScreen(settings, onChange = { settings = it }, modifier = contentModifier)
+                            SettingsScreen(settings, services.engine, onChange = { settings = it }, modifier = contentModifier)
                         }
                     }
                 }

@@ -4,6 +4,7 @@
 // Kotlin 侧改名时也会在加载时立刻失败，而不是等到第一次调用。
 #include <jni.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -72,12 +73,63 @@ void setLogLevel(JNIEnv *, jclass, jint minLevel, jboolean enabled) {
     gorc_set_log_callback(enabled ? logToJava : nullptr, nullptr, minLevel);
 }
 
+// 以下为平台安全存储（gorc_secret_*）。名字由 Kotlin 侧校验后传入，这里仍按 C API 的规则再校验一次。
+std::string toUtf8(JNIEnv *env, jstring text) {
+    const char *chars = env->GetStringUTFChars(text, nullptr);
+    std::string result = chars != nullptr ? chars : "";
+    if (chars != nullptr) env->ReleaseStringUTFChars(text, chars);
+    return result;
+}
+
+jint secretSetDirectory(JNIEnv *env, jclass, jstring directory) {
+    return gorc_secret_set_directory(toUtf8(env, directory).c_str());
+}
+
+jint secretPut(JNIEnv *env, jclass, jstring name, jbyteArray value) {
+    const std::string key = toUtf8(env, name);
+    const jsize length = env->GetArrayLength(value);
+    jbyte *bytes = env->GetByteArrayElements(value, nullptr);
+    const int result = gorc_secret_put(key.c_str(), reinterpret_cast<const uint8_t *>(bytes), static_cast<size_t>(length));
+    // JNI_ABORT：不回写，且尽快释放可能是副本的缓冲区。
+    env->ReleaseByteArrayElements(value, bytes, JNI_ABORT);
+    return result;
+}
+
+// 返回值放在 status[0]（GORC_OK 或 GORC_ERR_*）；成功时返回内容，否则返回 null。
+jbyteArray secretGet(JNIEnv *env, jclass, jstring name, jintArray status) {
+    const std::string key = toUtf8(env, name);
+    size_t length = 0;
+    int result = gorc_secret_get(key.c_str(), nullptr, &length);
+    jbyteArray value = nullptr;
+    if (result == GORC_ERR_BUFFER_TOO_SMALL) {
+        std::string buffer(length, '\0');
+        result = gorc_secret_get(key.c_str(), reinterpret_cast<uint8_t *>(buffer.data()), &length);
+        if (result == GORC_OK) {
+            value = env->NewByteArray(static_cast<jsize>(length));
+            if (value != nullptr) {
+                env->SetByteArrayRegion(value, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte *>(buffer.data()));
+            }
+        }
+        std::fill(buffer.begin(), buffer.end(), '\0');
+    }
+    const jint code = result;
+    env->SetIntArrayRegion(status, 0, 1, &code);
+    return value;
+}
+
+jint secretDelete(JNIEnv *env, jclass, jstring name) { return gorc_secret_delete(toUtf8(env, name).c_str()); }
+
 const JNINativeMethod kMethods[] = {
     {const_cast<char *>("apiVersion"), const_cast<char *>("()I"), reinterpret_cast<void *>(apiVersion)},
     {const_cast<char *>("version"), const_cast<char *>("()Ljava/lang/String;"), reinterpret_cast<void *>(version)},
     {const_cast<char *>("datachannelLoopback"), const_cast<char *>("(I)I"),
      reinterpret_cast<void *>(datachannelLoopback)},
     {const_cast<char *>("setLogLevel"), const_cast<char *>("(IZ)V"), reinterpret_cast<void *>(setLogLevel)},
+    {const_cast<char *>("secretSetDirectory"), const_cast<char *>("(Ljava/lang/String;)I"),
+     reinterpret_cast<void *>(secretSetDirectory)},
+    {const_cast<char *>("secretPut"), const_cast<char *>("(Ljava/lang/String;[B)I"), reinterpret_cast<void *>(secretPut)},
+    {const_cast<char *>("secretGet"), const_cast<char *>("(Ljava/lang/String;[I)[B"), reinterpret_cast<void *>(secretGet)},
+    {const_cast<char *>("secretDelete"), const_cast<char *>("(Ljava/lang/String;)I"), reinterpret_cast<void *>(secretDelete)},
 };
 
 }  // namespace

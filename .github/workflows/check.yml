@@ -13,16 +13,22 @@ concurrency:
   group: check-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# 原生引擎的 OpenSSL 编译最慢（每个平台数分钟），按 OpenSSL 子模块提交号与构建脚本缓存安装目录；
+# 引擎本身每次都重新编译（几十秒），保证测的是当前代码。鸿蒙需要 DevEco Studio，只在本机用 tools/harmony/ 脚本验证。
 jobs:
   check:
-    name: 格式检查、共享测试与 Android/Web/服务端构建
+    name: 格式、版本、共享测试，Android 引擎与 APK，Web/服务端/桌面编译
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      # 与本机 tools/native/build.sh 选用的 NDK r28 一致（docs/02 §3.1）。
+      NDK_VERSION: 28.2.13676358
     steps:
-      - name: 检出代码
+      - name: 检出代码（含原生依赖子模块）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
       - name: 配置 Java
         uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
         with:
@@ -30,18 +36,38 @@ jobs:
           java-version: "21"
       - name: 配置 Gradle
         uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
-      - name: 格式检查、JVM 测试、服务端测试、Android 与 Wasm 构建
-        run: ./gradlew spotlessCheck jvmTest :server:test :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin
+      - name: 格式、版本一致性、JVM 测试、服务端测试、Web 与桌面编译
+        run: ./gradlew checkVersionConsistency spotlessCheck jvmTest :server:test :webApp:compileKotlinWasmJs :desktopApp:compileKotlin
+      - name: 安装 NDK 与 Ninja
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends ninja-build
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（Android）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/build/android-arm64-v8a/openssl
+            native/build/android-x86_64/openssl
+          key: openssl-android-${{ env.NDK_VERSION }}-${{ steps.openssl.outputs.key }}
+      - name: 编译 Android 原生引擎
+        run: tools/native/build.sh android-arm64-v8a android-x86_64
+      - name: 构建 Android 调试包与插桩测试包（含原生引擎）
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest
 
   apple:
-    name: iOS 模拟器测试与原生引擎构建
+    name: macOS 引擎测试、iOS 模拟器测试与未签名 IPA
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
-      - name: 检出代码
+      - name: 检出代码（含原生依赖子模块）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
       - name: 配置 Java
         uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
         with:
@@ -49,9 +75,66 @@ jobs:
           java-version: "21"
       - name: 配置 Gradle
         uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
-      - name: iOS 模拟器测试
-        run: ./gradlew iosSimulatorArm64Test
-      - name: 构建原生引擎
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（macOS、iOS）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/build/macos-arm64/openssl
+            native/build/iossim-arm64/openssl
+            native/build/ios-arm64/openssl
+          key: openssl-apple-${{ steps.openssl.outputs.key }}
+      # host 同时运行引擎的 ctest：脱敏规则、数据通道回环、钥匙串往返（runner 钥匙串不可用时记为跳过）。
+      - name: 编译原生引擎并运行引擎单元测试
+        run: tools/native/build.sh host iossim-arm64
+      - name: 引擎 JVM 测试（必须运行）与 iOS 模拟器测试
+        run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest iosSimulatorArm64Test
+      - name: 打包未签名 IPA（ADR-022）
+        run: tools/ios/package-unsigned-ipa.sh
+      - name: 上传未签名 IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GoRC-ios-unsigned
+          path: build/ios/*.ipa*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows 引擎测试与 JVM 加载
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码（含原生依赖子模块）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: 配置 Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+      - name: 安装 NASM 与 Ninja
+        shell: pwsh
         run: |
-          cmake -S native -B native/build-host -DCMAKE_BUILD_TYPE=Debug
-          cmake --build native/build-host
+          choco install nasm ninja --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        shell: bash
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build-windows.ps1') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（Windows）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/build/windows-x64/openssl
+          key: openssl-windows-${{ steps.openssl.outputs.key }}
+      - name: 编译原生引擎并运行引擎单元测试
+        shell: pwsh
+        run: tools/native/build-windows.ps1
+      - name: 引擎 JVM 测试（必须运行）
+        shell: pwsh
+        run: ./gradlew.bat -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest

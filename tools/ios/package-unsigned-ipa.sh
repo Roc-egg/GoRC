@@ -24,6 +24,10 @@ ipa_name="GoRC-${version}-unsigned.ipa"
 mkdir -p "$out"
 rm -f "$out/$ipa_name" "$out/$ipa_name.sha256"
 
+# 原生引擎（含 OpenSSL、libdatachannel）以静态库嵌入 Shared.framework；已是最新时脚本只做检查，很快返回。
+echo "==> 编译原生引擎（ios-arm64）"
+"$root/tools/native/build.sh" ios-arm64
+
 echo "==> 编译 Release（不签名）"
 xcodebuild -quiet \
   -project iosApp/iosApp.xcodeproj \

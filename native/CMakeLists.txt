@@ -15,6 +15,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Windows 用静态 C/C++ 运行时（/MT）：引擎 DLL 不依赖目标机器上的 VC++ 运行库；OpenSSL 静态库以 /Zl 编译，可与之链接。
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(GORC_BUILD_SHARED "构建动态库（JNI 与鸿蒙使用）；关闭时构建静态库（iOS 使用）" ON)
 option(GORC_WITH_JNI "编译 JNI 绑定（Android、Windows、macOS）" OFF)
@@ -30,7 +32,14 @@ set(USE_GNUTLS OFF CACHE BOOL "" FORCE)
 set(USE_MBEDTLS OFF CACHE BOOL "" FORCE)
 set(USE_NICE OFF CACHE BOOL "" FORCE)
 set(PREFER_SYSTEM_LIB OFF CACHE BOOL "" FORCE)
+# libSRTP 默认把告警当错误；第三方代码的告警（如鸿蒙工具链的 --gcc-toolchain 未使用）不应让构建失败。
+set(ENABLE_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(OPENSSL_USE_STATIC_LIBS TRUE)
+# 鸿蒙工具链的系统名是 OHOS（编译器仍定义 __linux__），usrsctp 只在系统名为 Linux 时定义 _GNU_SOURCE，
+# musl 下缺少 u_short/u_int 等 BSD 类型，这里补上。
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    add_compile_definitions(_GNU_SOURCE)
+endif()
 add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL SYSTEM)
 
 # ---- 引擎 ----
@@ -44,8 +53,23 @@ target_sources(gorc_engine PRIVATE
     engine/src/api/engine.cpp
     engine/src/transport/loopback.cpp
     engine/src/transport/rtc_logging.cpp
+    engine/src/api/secret.cpp
     engine/src/util/log.cpp
     engine/src/util/signals.cpp)
+
+# 平台安全存储（engine.h：gorc_secret_*）。Android、iOS 由 Kotlin 直接调用系统接口，引擎里只放占位实现。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/secret_store_macos.cpp)
+    target_link_libraries(gorc_engine PRIVATE "-framework Security" "-framework CoreFoundation")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/secret_store_windows.cpp)
+    target_link_libraries(gorc_engine PRIVATE crypt32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    target_sources(gorc_engine PRIVATE engine/src/platform/ohos/secret_store_ohos.cpp)
+    target_link_libraries(gorc_engine PRIVATE asset_ndk.z)
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/secret_store_unsupported.cpp)
+endif()
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)
 target_compile_definitions(gorc_engine PRIVATE GORC_ENGINE_BUILDING=1
                            GORC_ENGINE_VERSION_STRING="${PROJECT_VERSION}")
@@ -55,6 +79,10 @@ if(MSVC)
     target_compile_options(gorc_engine PRIVATE /W4 /WX /utf-8)
 else()
     target_compile_options(gorc_engine PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    # 鸿蒙工具链给每次编译都加 --gcc-toolchain，编译阶段用不到会告警；这不是代码问题。
+    target_compile_options(gorc_engine PRIVATE -Wno-unused-command-line-argument)
 endif()
 
 if(GORC_WITH_JNI)
@@ -105,4 +133,10 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_loopback_test engine/test/loopback_test.c)
     target_link_libraries(gorc_loopback_test PRIVATE gorc_engine)
     add_test(NAME loopback COMMAND gorc_loopback_test)
+
+    add_executable(gorc_secret_test engine/test/secret_test.c)
+    target_link_libraries(gorc_secret_test PRIVATE gorc_engine)
+    add_test(NAME secret COMMAND gorc_secret_test "${CMAKE_CURRENT_BINARY_DIR}/secret-test-data")
+    # 系统安全存储不可用（CI 上钥匙串被锁等）时测试返回 77，记为跳过而不是失败。
+    set_tests_properties(secret PROPERTIES SKIP_RETURN_CODE 77)
 endif()

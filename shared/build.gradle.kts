@@ -66,6 +66,7 @@ kotlin {
             dependencies {
                 api(project(":core:session"))
                 api(project(":core:storage"))
+                implementation(project(":core:engine"))
                 implementation(libs.kotlinx.datetime)
             }
         }
@@ -77,6 +78,9 @@ kotlin {
         }
     }
 }
+
+/** tools/native/build.sh ohos-arm64-v8a 的产物。 */
+val ohosEngineLibrary: File = rootProject.file("native/out/ohos-arm64-v8a/lib/libgorc_engine.so")
 
 if (ohosBuild) {
     // 把鸿蒙动态库、导出头文件和 Compose 资源复制到 DevEco 工程 harmonyApp，之后由 hvigor 打包 HAP。
@@ -107,6 +111,19 @@ if (ohosBuild) {
                 include("libkn_api.h")
                 into("src/main/cpp/include/arm64-v8a")
             }
+            // libkn.so 动态链接原生引擎（core:engine 的 cinterop），两者放在同一目录随 HAP 安装。
+            from(ohosEngineLibrary) {
+                into("libs/arm64-v8a")
+            }
+        }
+    }
+
+    // 链接 libkn.so 需要 tools/native/build.sh ohos-arm64-v8a 的产物；缺少时给出可操作的提示，而不是链接器的“找不到 -lgorc_engine”。
+    tasks.matching { it.name.startsWith("link") && it.name.endsWith("SharedOhosArm64") }.configureEach {
+        val library = ohosEngineLibrary
+        inputs.files(library).withPropertyName("gorcEngineLibrary")
+        doFirst {
+            check(library.isFile) { "缺少原生引擎 ${library.path}：先运行 tools/native/build.sh ohos-arm64-v8a" }
         }
     }
 }

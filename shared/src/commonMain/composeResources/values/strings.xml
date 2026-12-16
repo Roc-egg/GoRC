@@ -52,5 +52,7 @@
     <string name="settings_require_approval">被控时需要我确认</string>
     <string name="settings_about_title">关于</string>
     <string name="settings_version">版本 %1$s</string>
+    <string name="settings_engine_version">原生引擎 %1$s</string>
+    <string name="settings_engine_unavailable">原生引擎未能加载，远程连接无法使用。请重新安装或从源码重新构建。</string>
     <string name="settings_license">基于 AGPL-3.0 协议开源</string>
 </resources>

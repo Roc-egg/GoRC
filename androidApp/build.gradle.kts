@@ -1,4 +1,55 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import javax.inject.Inject
+
+/**
+ * 把 tools/native/build.sh 产出的 native/out/android-<abi>/lib/libgorc_engine.so 按 ABI 目录汇集，作为 jniLibs 打进 APK。
+ * 调试包缺少某个 ABI 时只告警（运行时显示“引擎不可用”），发布包缺少则构建失败。
+ */
+abstract class CollectGorcEngineLibraries : DefaultTask() {
+    @get:Internal
+    abstract val engineDirectory: DirectoryProperty
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Input
+    abstract val requireAll: Property<Boolean>
+
+    /** 只用于增量判断；不存在的文件会被忽略。 */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val libraries: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun collect() {
+        files.delete { delete(outputDirectory) }
+        for (abi in abis.get()) {
+            val library = engineDirectory.file("android-$abi/lib/libgorc_engine.so").get().asFile
+            when {
+                library.isFile -> {
+                    files.copy {
+                        from(library)
+                        into(outputDirectory.dir(abi))
+                    }
+                }
+
+                requireAll.get() -> {
+                    throw GradleException("缺少原生引擎 ${library.path}：先运行 tools/native/build.sh android-$abi")
+                }
+
+                else -> {
+                    logger.warn("未找到 ${library.path}，APK 不含 $abi 的原生引擎（先运行 tools/native/build.sh android-$abi）")
+                }
+            }
+        }
+    }
+}
 
 plugins {
     alias(libs.plugins.androidApplication)
@@ -16,7 +67,14 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     debugImplementation(libs.compose.uiTooling)
+    androidTestImplementation(project(":core:engine"))
+    androidTestImplementation(project(":core:storage"))
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.kotlin.test)
 }
+
+val engineAbis = listOf("arm64-v8a", "x86_64")
 
 android {
     namespace = "com.go.rc"
@@ -44,8 +102,9 @@ android {
                 .get()
         // 原生引擎只为 64 位 ARM 与 x86_64（模拟器）构建，见 docs/02-architecture.md §3。
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += engineAbis
         }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // 发布签名从不提交的 keystore.properties 读取（docs/05-engineering-standards.md §9）；未配置时只能构建调试版。
     buildTypes {
@@ -69,5 +128,19 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val collect =
+            tasks.register<CollectGorcEngineLibraries>("collect${variant.name.replaceFirstChar(Char::uppercase)}GorcEngine") {
+                val engineOut = rootProject.layout.projectDirectory.dir("native/out")
+                engineDirectory.set(engineOut)
+                abis.set(engineAbis)
+                requireAll.set(variant.buildType == "release")
+                libraries.from(engineAbis.map { engineOut.file("android-$it/lib/libgorc_engine.so") })
+            }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(collect, CollectGorcEngineLibraries::outputDirectory)
     }
 }

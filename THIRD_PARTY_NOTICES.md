@@ -6,7 +6,7 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 
 | 组件 | 许可证 |
 |---|---|
-| Kotlin 标准库、kotlinx.coroutines、kotlinx.serialization、kotlinx-datetime（JetBrains） | Apache-2.0 |
+| Kotlin 标准库、kotlinx.coroutines、kotlinx.serialization、kotlinx-datetime、kotlinx-io（JetBrains） | Apache-2.0 |
 | Compose Multiplatform（runtime、foundation、ui、material3、components-resources）、Skiko（JetBrains） | Apache-2.0 |
 | AndroidX（activity、core、lifecycle） | Apache-2.0 |
 | CPF-KMP-CMP 社区版 Kotlin / Compose 与 `@cpf-kmp-cmp/compose`（仅鸿蒙版） | Apache-2.0 |
@@ -19,9 +19,20 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | Netty | Apache-2.0 |
 | Logback | EPL-1.0 / LGPL-2.1 双许可（本项目按 LGPL-2.1 使用） |
 
-## 原生引擎（B1 接入后生效）
+## 原生引擎 libgorc_engine
 
-见 `native/third_party/README.md`：libdatachannel、libjuice（MPL-2.0），usrsctp、libsrtp（BSD-3-Clause），OpenSSL（Apache-2.0）。
+静态链接进 Android、iOS、鸿蒙、Windows、macOS 客户端（Web 端不含）。版本以 git 子模块固定，见 `native/third_party/README.md`。
+
+| 组件 | 版本 | 许可证 |
+|---|---|---|
+| libdatachannel | v0.25.0 | MPL-2.0 |
+| libjuice（libdatachannel 子模块） | 随 libdatachannel | MPL-2.0 |
+| usrsctp（libdatachannel 子模块） | 随 libdatachannel | BSD-3-Clause |
+| libsrtp（libdatachannel 子模块） | 随 libdatachannel | BSD-3-Clause |
+| plog（libdatachannel 子模块，头文件库） | 随 libdatachannel | MIT |
+| OpenSSL | 3.5.10 | Apache-2.0 |
+
+MPL-2.0 组件未作修改，源码随本仓库子模块公开。libdatachannel 自带的 nlohmann/json 只用于其示例程序，不编入引擎。
 
 ## 部署
 

@@ -13,6 +13,7 @@ Go远程（GoRC，包名 `com.go.rc`）：开源、端到端加密的六端远�
 - 视频帧不进入 Kotlin；数据面在 `native/`（C++），Kotlin 只做控制面（ADR-003）。
 - 密码学原语只经 `CryptoProvider` 调用，Kotlin 中不实现任何密码算法（ADR-017）。
 - 协议兼容：只能追加字段/类型；`@SerialName` 与二进制布局发布后不可修改（docs/03 §2、§9.3）。
+- 引擎 C API（`engine.h`）只追加；破坏性变更必须同时递增 `GORC_ENGINE_API_VERSION` 与 Kotlin 的 `EXPECTED_ENGINE_API_VERSION`。JNI 方法改动同步 `engine_jni.cpp`、`EngineJni` 与 `androidApp/proguard-rules.pro`。
 - 模块依赖遵守 docs/02 §2 的依赖规则表。
 - 日志不得包含密码、密钥、SDP 全文、完整 IP、剪贴板、按键内容（docs/05 §6）。
 - 界面文案放 `shared/src/commonMain/composeResources/values/strings.xml`（中文，默认）与 `values-en/strings.xml`（英文），两份同时改（ADR-019）。
@@ -24,22 +25,34 @@ Go远程（GoRC，包名 `com.go.rc`）：开源、端到端加密的六端远�
 ## 常用命令
 
 ```bash
+git submodule update --init --recursive                   # 原生依赖 libdatachannel、OpenSSL
+tools/native/build.sh host iossim-arm64                   # 原生引擎（本机 macOS + iOS 模拟器，host 会跑 ctest），产物在 native/out/
+tools/native/build.sh android-arm64-v8a android-x86_64 ios-arm64 ohos-arm64-v8a   # 其余平台；Windows 用 build-windows.ps1
 ./gradlew spotlessApply                                   # 格式化（ktlint）
-./gradlew jvmTest :server:test                            # 单元测试
+./gradlew checkVersionConsistency jvmTest :server:test    # 版本一致性与单元测试（本机有引擎时含引擎 JVM 测试）
+./gradlew iosSimulatorArm64Test                           # iOS 模拟器测试（需要 iossim-arm64 引擎）
 ./gradlew :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin :shared:compileKotlinIosSimulatorArm64
-./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 鸿蒙共享库
-cmake -S native -B native/build-host && cmake --build native/build-host  # 原生引擎（cmake 可用 Android SDK 自带的）
+ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
+./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 鸿蒙共享库（需要 ohos-arm64-v8a 引擎）
+tools/ios/package-unsigned-ipa.sh                         # iOS 未签名 IPA（ADR-022）
+tools/harmony/package-unsigned-hap.sh [debug|release]     # 鸿蒙未签名 HAP
 ```
+
+iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌入或链接），缺少时 Gradle 会提示要运行的脚本。
 
 ## 代码地图
 
-- `build-logic/`：约定插件 `gorc.kmp.library`（目标平台、鸿蒙反射声明 ohosArm64）、`gorc.kmp.compose`
+- `build-logic/`：约定插件 `gorc.kmp.library`（目标平台、鸿蒙反射声明 ohosArm64）、`gorc.kmp.compose`；`useNativeEngineInJvmTests()`
+- `core/log`：`Log`、`Logger`、`ConsoleLogSink`、`Redact`、`LogRecord.formatLine`
+- `core/engine`：`Engines.load()`、`NativeEngine`（版本、回环自检、安全存储）；`jvmAndAndroidMain/EngineJni`（JNI）、`nativeMain`（cinterop，`.def` 由构建按目标生成）
+- `core/storage`：`AppDirectories`、`DocumentStore`、`VersionedStore`、`SecretStore`（Android Keystore / iOS Keychain / Web WebCrypto；桌面与鸿蒙在 `engineSecretsMain` 经引擎）、`RollingFileLogSink`
 - `core/model`：`DeviceId`（Luhn）、`QualityMode`、`CodecNegotiation`、`DevicePlatform.capabilities`、`SessionPermission`
 - `core/protocol`：`SignalMessage`、`PeerMessage`/`SealedBody`、`ControlMessage`、`DataChannelSpec`、`realtime/RealtimeCodec`
 - `core/crypto`：`CryptoProvider`、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`、`SafetyNumber`
 - `core/rtc`：`RtcEngine` 等 WebRTC 抽象
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）
 - `core/session`：`SessionState`、`SessionReducer`
-- `shared`：`App()`、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
+- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储装配）、`data/*`（设置、最近连接）、`ui/*` 页面；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
-- `native/engine/include/gorc/engine.h`：C API
+- `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel、回环自检）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储）、`src/jni`、`test/`（ctest）
+- `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包

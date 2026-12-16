@@ -11,6 +11,8 @@ android-targetSdk = "37"
 androidx-activity = "1.13.0"
 androidx-core = "1.19.0"
 androidx-lifecycle = "2.11.0"
+androidx-test-junit = "1.2.1"
+androidx-test-runner = "1.6.2"
 composeMultiplatform = "1.12.0"
 junit = "4.13.2"
 kotlin = "2.4.10"
@@ -31,6 +33,9 @@ junit = { module = "junit:junit", version.ref = "junit" }
 
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidx-core" }
+# 只用于 androidApp 的插桩测试（Android 专属，不涉及鸿蒙构件）。
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+androidx-test-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-test-junit" }
 androidx-lifecycle-viewmodelCompose = { module = "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidx-lifecycle" }
 androidx-lifecycle-runtimeCompose = { module = "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidx-lifecycle" }
 
