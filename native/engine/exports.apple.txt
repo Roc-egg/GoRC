@@ -1,0 +1,2 @@
+_gorc_*
+_JNI_OnLoad

@@ -7,10 +7,13 @@
  * - 回调在引擎内部线程触发，实现方不得阻塞，也不得在回调里同步销毁触发它的句柄。
  * - 不传递任何视频帧给调用方：采集、编码、传输、解码、渲染都在引擎内完成。
  *
- * 当前只包含版本查询；传输、媒体与加密接口随 B3 批次按文档逐步加入，并递增 GORC_ENGINE_API_VERSION。
+ * 只追加不修改：已发布的函数签名与常量值不得改变；破坏性变更必须递增 GORC_ENGINE_API_VERSION。
  */
 #ifndef GORC_ENGINE_H
 #define GORC_ENGINE_H
+
+#include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,12 +37,54 @@ extern "C" {
 #define GORC_ERR_INVALID_ARGUMENT (-1)
 #define GORC_ERR_NOT_SUPPORTED (-2)
 #define GORC_ERR_INTERNAL (-3)
+#define GORC_ERR_TIMEOUT (-4)
+#define GORC_ERR_NOT_FOUND (-5)
+#define GORC_ERR_BUFFER_TOO_SMALL (-6)
+
+/* ---------------------------------------------------------------------------------------------
+ * 生命周期与版本
+ * ------------------------------------------------------------------------------------------- */
 
 /** 返回引擎编译时的 C API 版本，用于与绑定层的 GORC_ENGINE_API_VERSION 比对。 */
 GORC_API int gorc_engine_api_version(void);
 
 /** 返回引擎语义版本字符串，例如 "0.1.0"；返回值为静态存储，调用方不得释放。 */
 GORC_API const char *gorc_engine_version(void);
+
+/* ---------------------------------------------------------------------------------------------
+ * 日志（docs/05 §6）
+ * ------------------------------------------------------------------------------------------- */
+
+/** 日志级别，数值与 Kotlin `core:log` 的 `LogLevel` 声明顺序一致。 */
+#define GORC_LOG_DEBUG 0
+#define GORC_LOG_INFO 1
+#define GORC_LOG_WARN 2
+#define GORC_LOG_ERROR 3
+
+/**
+ * 日志回调。tag 与 message 为 UTF-8，只在回调期间有效。
+ * message 在引擎内已把 IP 地址打码（如 192.168.x.x），但调用方仍应按 docs/05 §6 处理后再落盘。
+ */
+typedef void (*gorc_log_callback)(int level, const char *tag, const char *message, void *user);
+
+/**
+ * 设置日志回调；callback 为 NULL 时关闭引擎日志。低于 min_level 的日志不回调。
+ * 同时接管 libdatachannel 的日志（tag 为 "rtc"），其最低级别不低于 GORC_LOG_INFO，避免逐包日志。
+ */
+GORC_API void gorc_set_log_callback(gorc_log_callback callback, void *user, int min_level);
+
+/* ---------------------------------------------------------------------------------------------
+ * 诊断
+ * ------------------------------------------------------------------------------------------- */
+
+/**
+ * 数据通道回环自检（Spike S1，docs/06 B1 闸门）：在进程内创建两个 PeerConnection（只绑定 127.0.0.1，
+ * 不访问任何服务器，结果不受本机网络环境影响），完成 ICE、DTLS、SCTP 握手后打开一条数据通道，发送一段随机内容并等待对端原样回显。
+ *
+ * 阻塞调用，不要在界面线程调用。成功返回 GORC_OK，并在 elapsed_ms 非 NULL 时写入耗时毫秒；
+ * 超时返回 GORC_ERR_TIMEOUT；回显内容不一致或 libdatachannel 报错返回 GORC_ERR_INTERNAL。
+ */
+GORC_API int gorc_diag_datachannel_loopback(int timeout_ms, int *elapsed_ms);
 
 #ifdef __cplusplus
 }

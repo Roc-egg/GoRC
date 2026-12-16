@@ -38,3 +38,7 @@ native/third_party/_downloads/
 # 本地部署配置（只提交 .example 模板）。
 deploy/.env
 deploy/turnserver.conf
+
+# Claude Code 子任务的临时 git worktree
+.claude/worktrees/
+.claude/settings.local.json

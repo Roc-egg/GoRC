@@ -1,0 +1,8 @@
+/* 动态库导出表（Android、鸿蒙、Linux）：只导出 C API 与 JNI 入口，见 native/CMakeLists.txt。 */
+{
+  global:
+    gorc_*;
+    JNI_OnLoad;
+  local:
+    *;
+};
