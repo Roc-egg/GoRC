@@ -9,9 +9,15 @@ services:
       # 与 turnserver.conf 的 static-auth-secret 相同，信令服务据此签发临时 TURN 凭据（TURN REST API）。
       GORC_TURN_SECRET: ${GORC_TURN_SECRET}
       GORC_TURN_URLS: ${GORC_TURN_URLS}
+      GORC_STUN_URLS: ${GORC_STUN_URLS:-}
+      GORC_TRUST_PROXY: ${GORC_TRUST_PROXY:-false}
+    volumes:
+      # 设备码与身份公钥的绑定；丢失后所有设备会被分配新设备码。
+      - signal-data:/data
     ports:
-      # 生产环境请在前面加 TLS 反向代理（wss://），只对公网暴露 443。
+      # 生产环境请在前面加 TLS 反向代理（wss://，保留原始 Host 头），只对公网暴露 443。
       - "21880:21880"
+      # 指标端口 21881 只给同一网络里的 Prometheus 抓取，不映射到宿主机。
 
   turn:
     image: coturn/coturn:4.19.2
@@ -20,3 +26,6 @@ services:
     network_mode: host
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+
+volumes:
+  signal-data:
