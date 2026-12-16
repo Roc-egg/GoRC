@@ -289,18 +289,20 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 |---|---|---|
 | `GET /healthz` | 健康检查 | ✅ |
 | `GET /v1/info` | 服务名、版本、协议版本 | ✅ |
-| `WS /v1/signal` | 信令（docs/03 §5） | B2 |
-| `GET /metrics` | Prometheus 指标（仅内网） | B2 |
+| `WS /v1/signal` | 信令（docs/03 §5）：认证、在线查询、消息转发、心跳、限流 | ✅ B2 |
+| `GET /metrics` | Prometheus 指标：连接数、在线数、各类消息、认证失败、限流次数与 JVM 指标 | ✅ B2 |
 
-默认端口 `21880`（环境变量 `GORC_PORT`）；生产环境前置 Nginx/Caddy 提供 TLS，对外 `wss://<域名>/v1/signal`。客户端内置的默认地址来自构建属性 `gorc.defaultSignalServer`（`BuildInfo.DEFAULT_SIGNAL_SERVER`）。
+默认端口 `21880`（环境变量 `GORC_PORT`）；生产环境前置 Nginx/Caddy 提供 TLS，对外 `wss://<域名>/v1/signal`。反向代理必须保留原始 Host 头（认证签名绑定主机名，docs/03 §5.1）；只有在可信反代之后才设置 `GORC_TRUST_PROXY=true`，此时按 `X-Forwarded-For` 第一个地址做每 IP 限流。
+
+`/metrics` 只在内网提供：单独端口 `GORC_METRICS_PORT`（默认 21881），默认只绑定 `127.0.0.1`（`GORC_METRICS_HOST`），不经对外的反向代理；在容器里运行时改绑 `0.0.0.0`，但不要把该端口映射到公网。全部环境变量见 `deploy/README.md`。客户端内置的默认地址来自构建属性 `gorc.defaultSignalServer`（`BuildInfo.DEFAULT_SIGNAL_SERVER`）。
 
 ### 7.3 存储
 
-默认内嵌 SQLite（单机自托管零依赖），可配置 PostgreSQL。表：`devices(device_id PK, public_key UNIQUE, platform, app_version, created_at, last_seen_at)`。不存 IP 历史、不存会话记录；访问日志保留 7 天。
+默认内嵌 SQLite（单机自托管零依赖，xerial sqlite-jdbc，WAL 模式），文件路径由 `GORC_DB_PATH` 指定（默认工作目录下 `gorc-signal.db`，镜像中为 `/data/gorc-signal.db`）；PostgreSQL 留待多实例部署（§7.4）时再接入。表：`devices(device_id PK, public_key UNIQUE, platform, app_version, created_at, last_seen_at)`。设备码为 8 位随机主体（首位 1–9）加 Luhn 校验位，撞号重试；同一公钥始终得到同一设备码。不存 IP 历史、不存会话记录；访问日志保留 7 天，日志中的 IP 只保留前两段。
 
 ### 7.4 扩展
 
-单实例可支撑约 10 万在线连接（WebSocket 空闲连接内存约 10–20 KB）。超出后多实例部署：按设备码一致性哈希把连接路由到固定实例，跨实例转发用 Redis Pub/Sub。TURN 独立横向扩展，信令按地域下发最近的 TURN。
+单实例可支撑约 10 万在线连接（WebSocket 空闲连接内存约 10–20 KB）；B2 实测 1 万连接在 512 MB 堆上限内稳定运行（docs/reports/B2-信令服务与设备身份.md）。超出后多实例部署：按设备码一致性哈希把连接路由到固定实例，跨实例转发用 Redis Pub/Sub。TURN 独立横向扩展，信令按地域下发最近的 TURN。
 
 ### 7.5 部署
 
@@ -309,6 +311,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 | 端口 | 协议 | 用途 |
 |---|---|---|
 | 443 → 21880 | TCP | 信令 wss（经 TLS 反代） |
+| 21881 | TCP | Prometheus 指标（仅内网，不对公网开放） |
 | 3478 | UDP/TCP | STUN / TURN |
 | 5349 | TCP | TURN over TLS |
 | 49160–49200 | UDP | TURN 中继端口段 |

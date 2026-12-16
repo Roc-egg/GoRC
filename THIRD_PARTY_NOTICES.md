@@ -18,6 +18,10 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | Ktor（JetBrains） | Apache-2.0 |
 | Netty | Apache-2.0 |
 | Logback | EPL-1.0 / LGPL-2.1 双许可（本项目按 LGPL-2.1 使用） |
+| SQLite JDBC（xerial，内含 SQLite 本体） | Apache-2.0（SQLite 为公有领域） |
+| Micrometer（core、registry-prometheus） | Apache-2.0 |
+| Prometheus Java 客户端（prometheus-metrics-*，Micrometer 依赖） | Apache-2.0 |
+| HdrHistogram（Micrometer 依赖） | CC0-1.0 / BSD-2-Clause 双许可 |
 
 ## 原生引擎 libgorc_engine
 
