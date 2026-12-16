@@ -31,6 +31,9 @@ tools/native/build.sh android-arm64-v8a android-x86_64 ios-arm64 ohos-arm64-v8a 
 ./gradlew spotlessApply                                   # 格式化（ktlint）
 ./gradlew checkVersionConsistency jvmTest :server:test    # 版本一致性与单元测试（本机有引擎时含引擎 JVM 测试）
 ./gradlew iosSimulatorArm64Test                           # iOS 模拟器测试（需要 iossim-arm64 引擎）
+./gradlew :core:crypto:wasmJsNodeTest                     # Web 端密码学（@noble/curves）在 Node.js 中的已知答案测试
+./gradlew :server:run                                     # 本机信令服务端（ws://127.0.0.1:21880）；测试包可用 -Pgorc.defaultSignalServer=ws://… 内置地址
+./gradlew :server:loadTest                                # 信令服务端压测（先启动服务端，见 deploy/README.md）
 ./gradlew :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin :shared:compileKotlinIosSimulatorArm64
 ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
 ./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 鸿蒙共享库（需要 ohos-arm64-v8a 引擎）
