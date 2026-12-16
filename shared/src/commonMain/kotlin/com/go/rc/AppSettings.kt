@@ -3,12 +3,15 @@ package com.go.rc
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
- * 用户设置（docs/01-product-design.md §8.5）。
+ * 用户设置（docs/01-product-design.md §8.5），由 [com.go.rc.data.SettingsRepository] 持久化为带版本号的 JSON。
  *
- * 目前只保存在内存里；B1 批次接入持久化存储后由数据层读写。
+ * 属性名就是 JSON 字段名：改名或改类型必须提升版本并写迁移；只追加带默认值的新字段不需要。
  */
+@Serializable
 data class AppSettings(
     val qualityMode: QualityMode = QualityMode.AUTO,
     val maxFps: Int = FrameRateLimit.DEFAULT,
@@ -20,8 +23,10 @@ data class AppSettings(
     val signalServer: String = "",
     /** 自定义 TURN 中继地址；空串表示使用信令服务器下发的中继。可以只自建中继、继续使用官方信令（ADR-020）。 */
     val relayServer: String = "",
-    /** 自建中继的长期凭据（coturn `user=` 配置）；B1 起由安全存储保存，不明文落盘。 */
+    /** 自建中继的长期凭据（coturn `user=` 配置）。 */
     val relayUsername: String = "",
+    /** 中继密码只存平台安全存储（[com.go.rc.core.storage.SecretStore]），不写进设置 JSON。 */
+    @Transient
     val relayCredential: String = "",
     val lanOnly: Boolean = false,
     val forceRelay: Boolean = false,

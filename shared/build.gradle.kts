@@ -65,6 +65,8 @@ kotlin {
             kotlin.srcDir(generateBuildInfo)
             dependencies {
                 api(project(":core:session"))
+                api(project(":core:storage"))
+                implementation(libs.kotlinx.datetime)
             }
         }
         if (ohosBuild) {

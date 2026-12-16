@@ -298,8 +298,16 @@ native/engine/
 |---|---|---|
 | 设备身份私钥 | 平台安全存储（docs/03 §4.1） | 不可导出；Web 为不可导出的 CryptoKey |
 | 固定密码验证值（SPAKE2+ w0、L、salt） | 应用私有目录，用安全存储中的密钥加密 | 不存明文密码 |
-| 设置、最近连接、信任设备 | 应用私有目录 JSON 文件（Web 为 IndexedDB） | B1 实现，带版本号便于迁移 |
-| 日志 | 应用缓存目录，滚动 5 × 2 MB | 不含敏感信息（docs/05 §6） |
+| 设置、最近连接、信任设备 | `<dataDir>/store/<名称>.json`（Web 为 IndexedDB 库 `gorc` 的 `documents` 表） | B1 实现，带版本号便于迁移 |
+| 自建中继密码 | 平台安全存储条目 `relay-credential` | 不写进设置 JSON |
+| 日志 | `<cacheDir>/logs/gorc.log`，滚动 5 × 2 MB（Web 不写文件） | 不含敏感信息（docs/05 §6） |
+
+实现（`core:storage`）：
+
+- 目录由宿主提供（`AppDirectories`）：Android `filesDir`/`cacheDir`；iOS 沙箱的 Application Support/Caches；鸿蒙应用上下文的 filesDir/cacheDir；Windows `%APPDATA%\GoRC` 与 `%LOCALAPPDATA%\GoRC\Cache`；macOS `~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`。
+- 文件读写用 kotlinx-io（鸿蒙用社区版）；写入先写 `.tmp` 再原子改名，进程中途被杀时旧内容保持完整。
+- 文档格式 `{"version":N,"data":…}`（`VersionedStore`）：旧版本按迁移函数逐级升级；遇到更高版本（用户装回旧版应用）时读默认值且不覆盖；内容损坏时读默认值，原文另存为 `<名称>-corrupt`。
+- 安全存储（`SecretStore`）：Android 为 AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密、密文在 `<dataDir>/secrets/`；iOS 为 Keychain（`AfterFirstUnlockThisDeviceOnly`）；Web 为 IndexedDB 中不可导出的 WebCrypto 密钥加密、密文在 `secrets` 表；桌面与鸿蒙经原生引擎实现。Web 端文档也放 IndexedDB 而不是 localStorage，因为不可导出的 CryptoKey 只能存进 IndexedDB，两者放同一个库，清除站点数据时一起消失。
 
 ## 9. 鸿蒙构建流程
 
