@@ -22,6 +22,13 @@ $EngineWork = Join-Path $Base ("engine-" + $BuildType.ToLower())
 $Out = Join-Path $Native "out\$Platform"
 
 function Fail([string]$Message) { Write-Error "错误：$Message"; exit 1 }
+
+# 子模块在 CI 里浅克隆且不带标签，git describe 会失败；与 build.sh 一样退回提交号。
+function Describe-Revision([string]$Repo) {
+    $tag = git -C $Repo describe --tags 2>$null
+    if ($LASTEXITCODE -eq 0 -and $tag) { return "$tag".Trim() }
+    return "$(git -C $Repo rev-parse --short HEAD)".Trim()
+}
 function Step([string]$Message) { Write-Host "==> [$Platform] $Message" }
 
 if (-not (Test-Path (Join-Path $OpenSslSrc 'Configure'))) { Fail '缺少第三方源码：git submodule update --init --recursive' }
@@ -97,8 +104,8 @@ Copy-Item (Join-Path $EngineWork 'gorc_engine.dll') (Join-Path $Out 'lib')
 @(
     "platform=$Platform"
     "buildType=$BuildType"
-    "openssl=$((git -C $OpenSslSrc describe --tags).Trim())"
-    "libdatachannel=$((git -C (Join-Path $Native 'third_party\libdatachannel') describe --tags).Trim())"
+    "openssl=$(Describe-Revision $OpenSslSrc)"
+    "libdatachannel=$(Describe-Revision (Join-Path $Native 'third_party\libdatachannel'))"
     "engineCommit=$((git -C $Root rev-parse --short HEAD).Trim())"
 ) | Set-Content -Encoding utf8 (Join-Path $Out 'BUILD_INFO')
 Step "完成：$(Join-Path $Out 'lib\gorc_engine.dll')"
