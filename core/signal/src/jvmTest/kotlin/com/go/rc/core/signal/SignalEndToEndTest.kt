@@ -11,6 +11,7 @@ import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -82,13 +83,14 @@ class SignalEndToEndTest {
             assertIs<LookupResult.Online>(presence, "对方在线时应查到在线")
             assertEquals(Base64Url.encode(bob.publicKey()), presence.publicKey, "presence 应返回对方登记的身份公钥")
 
-            val toBob = async { bobClient.relays.first() }
+            // relays 没有重放：先订阅再发送（UNDISPATCHED 让订阅在 async 返回前完成），否则消息可能在订阅前到达而丢失。
+            val toBob = async(start = CoroutineStart.UNDISPATCHED) { bobClient.relays.first() }
             assertTrue(aliceClient.sendRelay(bobId, PeerMessage.Reject("s-1", RejectReason.BUSY)))
             val received = withTimeout(10_000) { toBob.await() }
             assertEquals(aliceId, received.from, "服务器应以已认证的发送方设备码填写 from")
             assertEquals(PeerMessage.Reject("s-1", RejectReason.BUSY), received.message)
 
-            val toAlice = async { aliceClient.relays.first() }
+            val toAlice = async(start = CoroutineStart.UNDISPATCHED) { aliceClient.relays.first() }
             assertTrue(bobClient.sendRelay(aliceId, PeerMessage.Reject("s-2", RejectReason.BUSY)))
             assertEquals(bobId, withTimeout(10_000) { toAlice.await() }.from)
 
