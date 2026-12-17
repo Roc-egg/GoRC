@@ -11,8 +11,10 @@ import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.DataChannelSpec
+import com.go.rc.core.protocol.DisplayInfo
 import com.go.rc.core.protocol.ProtocolJson
 import com.go.rc.core.rtc.DataChannelListener
+import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.RtcDataChannel
 import com.go.rc.core.rtc.RtcPeer
 import com.go.rc.core.rtc.VideoSenderState
@@ -73,6 +75,34 @@ internal fun decodeControlMessage(text: String): ControlMessage? =
     } catch (_: IllegalArgumentException) {
         // SerializationException 是 IllegalArgumentException 的子类：JSON 不合法、缺字段、type 未知都在这里。
         null
+    }
+
+/**
+ * 被控端的显示器列表 → `displays` 控制消息（docs/03 §9.2）：`index` 是在列表里的序号，[activeId] 为 0 表示主显示器。
+ * 列表顺序由引擎给出（主显示器在前，其余从左到右）。
+ */
+internal fun displayListMessage(
+    displays: List<DisplayDescriptor>,
+    activeId: Long,
+): ControlMessage.DisplayList {
+    val active = displays.indexOfFirst { if (activeId == 0L) it.primary else it.id == activeId }.coerceAtLeast(0)
+    return ControlMessage.DisplayList(
+        displays = displays.mapIndexed { index, display -> display.toInfo(index) },
+        active = active,
+    )
+}
+
+private fun DisplayDescriptor.toInfo(index: Int) = DisplayInfo(index, name, width, height, refreshRate, scalePercent / 100f, primary)
+
+/**
+ * 刷新显示器列表：新取到的名称为空（macOS 读名称超时）时沿用上一次的名称，免得列表“变了”又发一遍。
+ */
+internal fun mergeDisplayNames(
+    current: List<DisplayDescriptor>,
+    previous: List<DisplayDescriptor>,
+): List<DisplayDescriptor> =
+    current.map { display ->
+        if (display.name.isNotEmpty()) display else display.copy(name = previous.firstOrNull { it.id == display.id }?.name.orEmpty())
     }
 
 /**

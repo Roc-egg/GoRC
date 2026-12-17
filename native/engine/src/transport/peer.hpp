@@ -51,6 +51,7 @@ public:
     /** ≤ 0 的参数保持当前值。 */
     int setVideoSenderTarget(int maxLongSide, int fps, int bitrateKbps);
     int videoSenderState(gorc_video_sender_state &out);
+    int selectVideoSenderDisplay(int64_t displayId);
     int startVideoReceiver(void *renderTarget);
     int stopVideoReceiver();
     void videoStats(gorc_video_stats &out);

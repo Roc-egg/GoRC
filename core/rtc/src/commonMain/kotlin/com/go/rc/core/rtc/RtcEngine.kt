@@ -28,7 +28,27 @@ interface RtcEngine {
 
     /** 被控端的输入注入；本平台不能被控制或引擎还没有实现时为 null（ADR-023 先做 macOS）。 */
     val inputInjector: InputInjector?
+
+    /** 本机可以采集的显示器（主显示器在前，其余按桌面上从左到右）；不支持被控的平台为空。 */
+    fun displays(): List<DisplayDescriptor>
 }
+
+/** 被控端的一块显示器（docs/04 §7）。 */
+data class DisplayDescriptor(
+    /** 平台显示器 id，连接期间不变；切换采集与输入映射都用它。 */
+    val id: Long,
+    val x: Int,
+    val y: Int,
+    /** 像素尺寸。 */
+    val width: Int,
+    val height: Int,
+    val refreshRate: Int,
+    /** 系统缩放：Retina 为 200，Windows 为 DPI / 96 × 100。 */
+    val scalePercent: Int,
+    val primary: Boolean,
+    /** 显示器名称（如“DELL U2720Q”）；取不到时为空串。 */
+    val name: String,
+)
 
 /**
  * 被控端的输入注入（docs/02 §4.2、docs/03 §9.3）：主控端的事件经会话层检查授权后在这里注入本机，效果与本机键鼠相同。
@@ -65,6 +85,9 @@ interface InputInjector {
 
     /** 抬起仍按着的全部按钮与按键：会话结束时调用，避免对方断开后按键“卡住”。 */
     fun releaseAll()
+
+    /** 之后的指针坐标映射到 [displayId]（0 为主显示器），与正在采集的显示器一致；显示器不存在返回 false。 */
+    fun setDisplay(displayId: Long): Boolean
 }
 
 /**
@@ -167,6 +190,12 @@ interface RtcPeer {
 
     /** 被控端：推流状态（采集显示器的原始参数与当前编码参数）；未推流或连接已关闭时为 null。 */
     fun videoSenderState(): VideoSenderState?
+
+    /**
+     * 被控端：推流中改为采集 [displayId]（0 为主显示器，docs/04 §7）。不阻塞，之后第一帧为关键帧。
+     * 显示器不存在、未推流或连接已关闭返回 false。
+     */
+    fun selectVideoSenderDisplay(displayId: Long): Boolean
 
     /**
      * 主控端：开始接收并解码，不改变渲染目标（会话层在连接建立后调用）；已设置过渲染目标时直接渲染到它。

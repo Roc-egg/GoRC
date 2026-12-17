@@ -4,6 +4,7 @@
 // 回调从 libdatachannel 的网络线程进来，首次时把线程附加到 JVM，线程退出时自动分离。
 #include "jni/rtc_jni.hpp"
 
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -313,6 +314,44 @@ jint videoSenderState(JNIEnv *env, jclass, jlong handle, jintArray out) {
     return GORC_OK;
 }
 
+/** 每块显示器在 ints 里占的个数：x, y, width, height, refreshRate, scalePercent, primary。 */
+constexpr jsize kDisplayInts = 7;
+
+// 名称以 UTF-8 字节数组交回：JNI 的 NewStringUTF 要的是“修改版 UTF-8”，增补字符会编错。
+// 返回显示器总数（可能大于数组容量，只写前面能放下的），< 0 为错误码。
+jint displayList(JNIEnv *env, jclass, jlongArray ids, jintArray ints, jobjectArray names) {
+    if (ids == nullptr || ints == nullptr || names == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    const jsize capacity = env->GetArrayLength(ids);
+    if (env->GetArrayLength(ints) < capacity * kDisplayInts || env->GetArrayLength(names) < capacity) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<gorc_display_info> displays(static_cast<size_t>(capacity));
+    size_t count = 0;
+    const int result = gorc_display_list(displays.data(), displays.size(), &count);
+    if (result != GORC_OK) return result;
+    for (jsize i = 0; i < capacity && static_cast<size_t>(i) < count; ++i) {
+        const gorc_display_info &display = displays[static_cast<size_t>(i)];
+        const jlong id = display.id;
+        env->SetLongArrayRegion(ids, i, 1, &id);
+        const jint values[kDisplayInts] = {display.x,           display.y,          display.width, display.height,
+                                           display.refresh_rate, display.scale_percent, display.primary};
+        env->SetIntArrayRegion(ints, i * kDisplayInts, kDisplayInts, values);
+        const auto length = static_cast<jsize>(std::strlen(display.name));
+        jbyteArray name = env->NewByteArray(length);
+        if (name == nullptr) return GORC_ERR_INTERNAL;
+        env->SetByteArrayRegion(name, 0, length, reinterpret_cast<const jbyte *>(display.name));
+        env->SetObjectArrayElement(names, i, name);
+        env->DeleteLocalRef(name);
+    }
+    return static_cast<jint>(count);
+}
+
+jint videoSenderSelectDisplay(JNIEnv *, jclass, jlong handle, jlong displayId) {
+    return gorc_video_sender_select_display(fromHandle(handle)->peer, static_cast<int64_t>(displayId));
+}
+
+jint inputSetDisplay(JNIEnv *, jclass, jlong displayId) { return gorc_input_set_display(static_cast<int64_t>(displayId)); }
+
 jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
     return gorc_screen_capture_permission(request ? 1 : 0);
 }
@@ -362,6 +401,9 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoStats, "(J[J)I"),
     GORC_NATIVE(videoSenderSetTarget, "(JIII)I"),
     GORC_NATIVE(videoSenderState, "(J[I)I"),
+    GORC_NATIVE(displayList, "([J[I[[B)I"),
+    GORC_NATIVE(videoSenderSelectDisplay, "(JJ)I"),
+    GORC_NATIVE(inputSetDisplay, "(J)I"),
     GORC_NATIVE(screenCapturePermission, "(Z)I"),
     GORC_NATIVE(inputPermission, "(Z)I"),
     GORC_NATIVE(inputPointer, "(III)I"),

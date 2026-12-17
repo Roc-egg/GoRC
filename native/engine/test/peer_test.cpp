@@ -4,7 +4,8 @@
 // 3. 对端 DTLS 指纹与对方 SDP 中的 a=fingerprint 一致（docs/03 §6.6）；
 // 4. 支持视频的平台（macOS、装有“媒体基础”的 Windows）上，被控端用合成画面走平台 H.264 编码 → RTP，主控端组帧并解码成功若干帧；
 //    推流中调整参数（画质档位）后状态随之更新，缩小尺寸后主控端解出新尺寸的画面；
-// 5. 日志里没有未打码的地址。
+// 5. 显示器枚举的结果自洽，输入映射与推流都能按显示器 id 切换，不存在的显示器返回 GORC_ERR_NOT_FOUND；
+// 6. 日志里没有未打码的地址。
 // 不做真实屏幕采集：那会弹出系统“屏幕录制”授权窗口。只用标准 C++ 线程原语，Windows 上同样运行（没有视频实现时跳过视频部分）。
 #include <atomic>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "gorc/engine.h"
 
@@ -188,6 +190,60 @@ bool sendAll(Side &side) {
 
 enum class VideoResult { Passed, Failed, Skipped };
 
+/** 一定不存在的显示器 id。 */
+constexpr int64_t kMissingDisplay = 0x7FFFFFFF;
+
+// 显示器枚举（docs/04 §7）：不支持的平台返回 NOT_SUPPORTED；支持时尺寸有效、至多一块主显示器且排在最前。
+// CI 的虚拟机可能没有显示器，数量为 0 也算通过。
+bool testDisplays() {
+    size_t count = 0;
+    const int result = gorc_display_list(nullptr, 0, &count);
+    if (result == GORC_ERR_NOT_SUPPORTED) {
+        std::printf("显示器枚举：本平台不支持，跳过\n");
+        return true;
+    }
+    if (result != GORC_OK) {
+        std::fprintf(stderr, "枚举显示器失败：%d\n", result);
+        return false;
+    }
+    std::vector<gorc_display_info> displays(count);
+    size_t written = 0;
+    if (count > 0 && gorc_display_list(displays.data(), displays.size(), &written) != GORC_OK) {
+        std::fprintf(stderr, "第二次枚举显示器失败\n");
+        return false;
+    }
+    int primaries = 0;
+    for (size_t i = 0; i < displays.size() && i < written; ++i) {
+        const gorc_display_info &display = displays[i];
+        std::printf("显示器 %zu：%d×%d @%d Hz，缩放 %d%%%s\n", i, display.width, display.height, display.refresh_rate,
+                    display.scale_percent, display.primary ? "，主显示器" : "");
+        if (display.width <= 0 || display.height <= 0 || display.refresh_rate <= 0 || display.scale_percent <= 0 ||
+            display.name[GORC_DISPLAY_NAME_LENGTH - 1] != '\0') {
+            std::fprintf(stderr, "显示器信息不对\n");
+            return false;
+        }
+        if (display.primary != 0 && primaries++ == 0 && i != 0) {
+            std::fprintf(stderr, "主显示器应排在最前\n");
+            return false;
+        }
+    }
+    if (primaries > 1) {
+        std::fprintf(stderr, "不应有多块主显示器\n");
+        return false;
+    }
+    // 输入映射：主显示器总能设置；不存在的显示器返回 NOT_FOUND。不支持输入注入的平台返回 NOT_SUPPORTED。
+    const int input = gorc_input_set_display(0);
+    if (input != GORC_OK && input != GORC_ERR_NOT_SUPPORTED) {
+        std::fprintf(stderr, "设置输入显示器失败：%d\n", input);
+        return false;
+    }
+    if (input == GORC_OK && gorc_input_set_display(kMissingDisplay) != GORC_ERR_NOT_FOUND) {
+        std::fprintf(stderr, "不存在的显示器应返回 GORC_ERR_NOT_FOUND\n");
+        return false;
+    }
+    return true;
+}
+
 // 推流中调整参数（画质档位，docs/04 §3）：状态先反映新的目标，缩小尺寸后主控端解出新尺寸的画面（新编码器带新 SPS）。
 VideoResult testRetarget(Side &controller, Side &controlled) {
     gorc_video_sender_state state{};
@@ -270,6 +326,13 @@ VideoResult testVideo(Side &controller, Side &controlled) {
     }
     if (received.width != 640 || received.height != 360 || sent.keyframes_sent < 1) {
         std::fprintf(stderr, "视频参数不对\n");
+        return VideoResult::Failed;
+    }
+    // 合成画面只有一块“显示器”：选主显示器可以，选不存在的返回 NOT_FOUND；主控端没有推流。
+    if (gorc_video_sender_select_display(controlled.peer, 0) != GORC_OK ||
+        gorc_video_sender_select_display(controlled.peer, kMissingDisplay) != GORC_ERR_NOT_FOUND ||
+        gorc_video_sender_select_display(controller.peer, 0) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "切换采集的显示器结果不对\n");
         return VideoResult::Failed;
     }
     const VideoResult retarget = testRetarget(controller, controlled);
@@ -370,6 +433,7 @@ int run() {
         return 1;
     }
 
+    if (!testDisplays()) return 1;
     const VideoResult video = testVideo(controller, controlled);
     gorc_peer_destroy(controller.peer);
     gorc_peer_destroy(controlled.peer);

@@ -9,6 +9,8 @@
 // - 桌面切换（UAC 安全桌面、锁屏）、分辨率变化、全屏独占程序会让复制失效（ACCESS_LOST）：重新打开，
 //   尺寸变了就重建转换与编码器（新关键帧带新的 SPS，接收端自动跟上）。
 // - 显卡不支持视频处理器时退回 CPU 缩放与颜色转换（就近采样），保证虚拟机等环境也能出画面。
+// - 多显示器（docs/04 §7）：selectDisplay 记下要采集的显示器（\\.\DISPLAYn 的 n），采集线程重开桌面复制选中对应的输出，
+//   下一帧为关键帧；那块显示器不在了时采集主显示器。
 // - 推流中调整参数（画质档位）：configure 只记下新参数，采集线程在下一轮循环开始时应用——尺寸变化只重建缩放转换与编码器
 //   （桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时直接改编码器。
 // 不需要系统授权；以管理员身份运行的程序窗口照常能采到，但 UAC 安全桌面要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。
@@ -32,8 +34,10 @@
 
 #include "gorc/engine.h"
 #include "platform/windows/d3d11_video.hpp"
+#include "platform/windows/display_windows.hpp"
 #include "platform/windows/h264_encoder_mf.hpp"
 #include "util/log.hpp"
+#include "video/display.hpp"
 #include "video/frame_size.hpp"
 #include "video/video_pipeline.hpp"
 
@@ -132,6 +136,14 @@ public:
         pending_ = options;
     }
 
+    int selectDisplay(int64_t displayId) override {
+        RECT rect{};
+        if (!gorc::win::findMonitor(displayId, rect)) return GORC_ERR_NOT_FOUND;
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        pendingDisplay_ = displayId;
+        return GORC_OK;
+    }
+
     SenderState state() override {
         std::lock_guard<std::mutex> lock(stateMutex_);
         return state_;
@@ -168,26 +180,30 @@ private:
             log::warn(kTag, "创建 DXGI 工厂失败（" + gorc::win::hresultText(hr) + "）");
             return GORC_ERR_INTERNAL;
         }
-        // 输入注入的 MOUSEEVENTF_ABSOLUTE 坐标对应主显示器，采集同一个（input_windows.cpp）。
+        // 选要采集的输出：指定的显示器（\\.\DISPLAYn），没有指定或它已不在时用主显示器，再不行用第一块。
+        // 输入注入按同一个显示器 id 映射坐标（input_windows.cpp）。
         const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         ComPtr<IDXGIAdapter1> chosenAdapter;
         ComPtr<IDXGIOutput> chosenOutput;
+        int chosenRank = 0;  // 3 指定的显示器，2 主显示器，1 其他
         ComPtr<IDXGIAdapter1> adapter;
         for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
             ComPtr<IDXGIOutput> output;
             for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
                 DXGI_OUTPUT_DESC desc{};
-                if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop &&
-                    (desc.Monitor == primary || !chosenOutput)) {
-                    chosenAdapter = adapter;
-                    chosenOutput = output;
-                    if (desc.Monitor == primary) break;
+                if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop) {
+                    const bool wanted =
+                        targetDisplay_ != 0 && gorc::win::displayIdFromDeviceName(desc.DeviceName) == targetDisplay_;
+                    const int rank = wanted ? 3 : (desc.Monitor == primary ? 2 : 1);
+                    if (rank > chosenRank) {
+                        chosenAdapter = adapter;
+                        chosenOutput = output;
+                        chosenRank = rank;
+                    }
                 }
                 output.Reset();
             }
             adapter.Reset();
-            DXGI_OUTPUT_DESC chosen{};
-            if (chosenOutput && SUCCEEDED(chosenOutput->GetDesc(&chosen)) && chosen.Monitor == primary) break;
         }
         if (!chosenOutput) {
             log::warn(kTag, "找不到可采集的显示器");
@@ -348,16 +364,27 @@ private:
     /** 在采集线程上应用 configure 记下的参数；返回 false 表示编码器建不起来。 */
     bool applyPending() {
         std::optional<SenderOptions> next;
+        std::optional<int64_t> display;
         {
             std::lock_guard<std::mutex> lock(pendingMutex_);
             next.swap(pending_);
+            display.swap(pendingDisplay_);
         }
-        if (!next) return true;
-        options_.maxLongSide = next->maxLongSide;
-        options_.fps = next->fps;
-        options_.bitrateKbps = next->bitrateKbps;
-        // 复制失效、等待重开时什么也不用做：openCapture 会按新参数建全部资源。
-        if (duplication_) {
+        if (!next && !display) return true;
+        if (next) {
+            options_.maxLongSide = next->maxLongSide;
+            options_.fps = next->fps;
+            options_.bitrateKbps = next->bitrateKbps;
+        }
+        if (display && *display != targetDisplay_) {
+            // 换显示器：按新显示器与当前参数整体重开（尺寸不同时重建编码器），下一帧为关键帧。
+            targetDisplay_ = *display;
+            const int reopened = openCapture();
+            if (reopened == GORC_ERR_NOT_SUPPORTED) return false;
+            if (reopened != GORC_OK) duplication_.Reset();  // 安全桌面等：走重开流程重试
+            keyframeRequested_.store(true);
+        } else if (next && duplication_) {
+            // 复制失效、等待重开时什么也不用做：openCapture 会按新参数建全部资源。
             int width = 0;
             int height = 0;
             fitSize(sourceWidth_, sourceHeight_, options_.maxLongSide, width, height);
@@ -517,11 +544,13 @@ private:
     // configure 记下的参数，由采集线程取走。
     std::mutex pendingMutex_;
     std::optional<SenderOptions> pending_;
+    std::optional<int64_t> pendingDisplay_;
     std::mutex stateMutex_;
     SenderState state_;
 
     // 以下只在采集线程上访问（start 返回之前由启动方等待，不会并发）。
     SenderOptions options_;
+    int64_t targetDisplay_ = 0;  // 要采集的显示器（\\.\DISPLAYn 的 n），0 为主显示器
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGIOutputDuplication> duplication_;
@@ -571,6 +600,9 @@ public:
         std::lock_guard<std::mutex> lock(pendingMutex_);
         pending_ = options;
     }
+
+    // 合成画面不随显示器变化；只检查显示器存在，会话层的切换流程（列表、选择、回报）在测试里照样走得通。
+    int selectDisplay(int64_t displayId) override { return displayExists(displayId) ? GORC_OK : GORC_ERR_NOT_FOUND; }
 
     SenderState state() override {
         std::lock_guard<std::mutex> lock(stateMutex_);

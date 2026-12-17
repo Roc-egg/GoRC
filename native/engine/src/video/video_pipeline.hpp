@@ -60,6 +60,11 @@ public:
     virtual void configure(const SenderOptions &options) = 0;
     /** 当前状态；尺寸变化在新尺寸的第一帧编码后才体现。 */
     virtual SenderState state() = 0;
+    /**
+     * 改为采集 displayId（0 为主显示器）。显示器不存在返回 GORC_ERR_NOT_FOUND；否则不阻塞地在采集线程上切换，
+     * 之后第一帧为关键帧，[state] 的显示器尺寸与刷新率随之更新。
+     */
+    virtual int selectDisplay(int64_t displayId) = 0;
     /** 停止采集与编码；返回后不再调用 sink。 */
     virtual void stop() = 0;
 };

@@ -140,4 +140,6 @@
     <string name="settings_lan_direct">Allow LAN discovery and direct connections</string>
     <string name="settings_lan_direct_hint">Devices on this network can find this device and connect directly, without a server. The temporary password is still required.</string>
     <string name="approval_subtitle_lan">%1$s · LAN %2$s</string>
+    <!-- Display switching (docs/04 §7): 1 is the main display, the rest left to right -->
+    <string name="remote_displays">Display</string>
 </resources>

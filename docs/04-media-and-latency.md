@@ -144,7 +144,9 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 - **静止细化（V1.x）**：画面静止 300 ms 后，以更低 QP 再编码一帧，提升静态文字清晰度。
 - **光标分离**：采集时不绘制光标；光标位置以显示器刷新率经 `gorc-cursor` 通道发送，形状变化时经 `gorc-aux` 发送，主控端本地绘制。`gorc-cursor` 实现之前（ADR-023 P2）macOS 被控端先把光标画进画面（`show_cursor`），主控端才能看到远端光标。
 - **颜色**：GPU 着色器把 BGRA 转为 NV12，BT.709 limited range；V1 不支持 HDR（HDR 屏幕按 SDR 色调映射）。
-- **多显示器**：V1 一次只传一块显示器，切换时重建采集与编码并发 IDR。
+- **多显示器**：V1 一次只传一块显示器，切换时重建采集与编码并发 IDR。被控端在 `gorc-control` 打开时与显示器变化（插拔、改分辨率，每 2 秒复查）时发 `displays`；主控端选中后发 `select-display`，被控端改采集的显示器（`gorc_video_sender_select_display`）并把输入坐标映射到它（`gorc_input_set_display`），再按新显示器的原始尺寸重算画质目标（§3.6）。所看的显示器被拔掉时退回主显示器。
+  - macOS：`SCStream` 的 `updateContentFilter` 与 `updateConfiguration` 换显示器与输出尺寸，完成后下一帧编为关键帧；显示器 id 为 `CGDirectDisplayID`，名称取 `NSScreen.localizedName`。
+  - Windows：采集线程重开桌面复制，选 `\\.\DISPLAYn` 对应的输出，显示器 id 即 n；名称取显示器的友好名（`DisplayConfigGetDeviceInfo`）。输入用 `MOUSEEVENTF_VIRTUALDESK` 把坐标映射到该显示器在虚拟桌面上的区域。
 - **帧率控制**：采集按显示器刷新率触发，按目标帧率均匀抽帧。
 
 ## 8. 接收与呈现

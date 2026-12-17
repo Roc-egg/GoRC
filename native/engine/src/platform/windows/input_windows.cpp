@@ -1,13 +1,15 @@
 // Windows 输入注入（engine.h 的 gorc_input_*，ADR-023 P4）：SendInput 把键鼠事件插进系统输入流，应用看到的与本机键鼠相同。
 //
-// - 坐标：MOUSEEVENTF_ABSOLUTE 的 0–65535 正好对应主显示器，与 DXGI 采集的显示器一致（video_source_windows.cpp），
-//   与 DPI 缩放无关。
+// - 坐标：默认映射到主显示器（MOUSEEVENTF_ABSOLUTE 的 0–65535 正好对应它，与 DPI 缩放无关）；
+//   gorc_input_set_display 指定别的显示器后，先换算成该显示器上的像素，再用 MOUSEEVENTF_VIRTUALDESK 映射到虚拟桌面，
+//   与 DXGI 采集的显示器一致（video_source_windows.cpp）。显示器区域每秒复查一次，被拔掉时退回主显示器。
 // - 按键用扫描码（KEYEVENTF_SCANCODE）：协议里的 HID 用法码表示物理键位，扫描码同样是物理键位，由被控端当前的
 //   键盘布局解释；少数没有稳定扫描码的键（Pause、PrintScreen、NumLock、音量）改用虚拟键码。
 // - 不需要系统授权。但按 UIPI，普通权限的进程向管理员权限的窗口注入会被系统静默丢弃，UAC 安全桌面也收不到；
 //   这些场景要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。
 // - 引擎记录按下的按钮与按键，会话结束（gorc_input_reset）时全部抬起，被控端不会留下“粘住”的键。
 #include "input/input_injector.hpp"
+#include "platform/windows/display_windows.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -165,6 +167,7 @@ public:
             move.mi.dx = x;
             move.mi.dy = y;
             move.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+            if (display_ != 0 && mapToDisplay(x, y, move.mi.dx, move.mi.dy)) move.mi.dwFlags |= MOUSEEVENTF_VIRTUALDESK;
             inputs.push_back(move);
             x_ = x;
             y_ = y;
@@ -262,7 +265,54 @@ private:
         return GORC_ERR_PERMISSION_DENIED;
     }
 
+public:
+    /** 0 为主显示器；显示器不存在时返回 NOT_FOUND，映射不变。 */
+    int setDisplay(int64_t displayId) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RECT rect{};
+        if (displayId != 0 && !gorc::win::findMonitor(displayId, rect)) return GORC_ERR_NOT_FOUND;
+        display_ = displayId;
+        displayRect_ = rect;
+        displayCheckedAt_ = GetTickCount64();
+        displayFound_ = displayId != 0;
+        // 同一组归一化坐标在另一块显示器上是另一个位置：下一次指针事件一定要移动。
+        hasPosition_ = false;
+        return GORC_OK;
+    }
+
+private:
+    /**
+     * 调用方持有 [mutex_]。归一化坐标 → 目标显示器上的像素 → 虚拟桌面上的 0–65535。
+     * 显示器已不在（区域每秒复查一次）时返回 false，调用方按主显示器注入。
+     */
+    bool mapToDisplay(int x, int y, LONG &dx, LONG &dy) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - displayCheckedAt_ >= kDisplayRecheckMillis) {
+            displayFound_ = gorc::win::findMonitor(display_, displayRect_);
+            displayCheckedAt_ = now;
+        }
+        if (!displayFound_) return false;
+        const int width = displayRect_.right - displayRect_.left;
+        const int height = displayRect_.bottom - displayRect_.top;
+        const int virtualLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int virtualTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int virtualWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        const int virtualHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (width <= 0 || height <= 0 || virtualWidth <= 1 || virtualHeight <= 1) return false;
+        const int pixelX = displayRect_.left + MulDiv(x, width - 1, kCoordinateMax);
+        const int pixelY = displayRect_.top + MulDiv(y, height - 1, kCoordinateMax);
+        dx = MulDiv(pixelX - virtualLeft, kCoordinateMax, virtualWidth - 1);
+        dy = MulDiv(pixelY - virtualTop, kCoordinateMax, virtualHeight - 1);
+        return true;
+    }
+
+    static constexpr ULONGLONG kDisplayRecheckMillis = 1000;
+
     std::mutex mutex_;
+    int64_t display_ = 0;  // 坐标映射的显示器（\\.\DISPLAYn 的 n），0 为主显示器
+    RECT displayRect_{};
+    ULONGLONG displayCheckedAt_ = 0;
+    bool displayFound_ = false;
     int x_ = 0;
     int y_ = 0;
     bool hasPosition_ = false;
@@ -291,5 +341,7 @@ int key(int usage, bool pressed, int) { return injector().key(usage, pressed); }
 int text(const char *utf8) { return injector().text(utf8); }
 
 int reset() { return injector().reset(); }
+
+int setDisplay(int64_t displayId) { return injector().setDisplay(displayId); }
 
 }  // namespace gorc::input

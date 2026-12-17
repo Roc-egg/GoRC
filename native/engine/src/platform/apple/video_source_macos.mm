@@ -17,10 +17,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "gorc/engine.h"
 #include "platform/apple/h264_encoder_apple.hpp"
 #include "util/log.hpp"
+#include "video/display.hpp"
 #include "video/frame_size.hpp"
 #include "video/video_pipeline.hpp"
 
@@ -48,6 +50,63 @@ dispatch_source_t startTimer(dispatch_queue_t queue, double intervalSeconds, dis
     return timer;
 }
 
+/** 同步取可采集的内容（显示器列表）；超时或失败返回 nil 并给出错误码。不要在主线程调用。 */
+SCShareableContent *fetchShareableContent(int &result) {
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    __block SCShareableContent *content = nil;
+    __block NSInteger errorCode = 0;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                               onScreenWindowsOnly:YES
+                                                 completionHandler:^(SCShareableContent *found, NSError *error) {
+                                                   content = found;
+                                                   errorCode = error != nil ? error.code : 0;
+                                                   dispatch_semaphore_signal(ready);
+                                                 }];
+    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
+        log::warn(kTag, "枚举显示器超时");
+        result = GORC_ERR_TIMEOUT;
+        return nil;
+    }
+    if (content == nil) {
+        log::warn(kTag, "枚举显示器失败（" + std::to_string(static_cast<long>(errorCode)) + "）");
+        result = errorCode == SCStreamErrorUserDeclined ? GORC_ERR_PERMISSION_DENIED : GORC_ERR_INTERNAL;
+        return nil;
+    }
+    result = GORC_OK;
+    return content;
+}
+
+SCDisplay *findDisplay(SCShareableContent *content, CGDirectDisplayID id) {
+    for (SCDisplay *candidate in content.displays) {
+        if (candidate.displayID == id) return candidate;
+    }
+    return nil;
+}
+
+/** 显示器当前是否可采集（已连接、未关闭）。 */
+bool isActiveDisplay(CGDirectDisplayID id) {
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess || count == 0) return false;
+    std::vector<CGDirectDisplayID> ids(count);
+    if (CGGetActiveDisplayList(count, ids.data(), &count) != kCGErrorSuccess) return false;
+    return std::find(ids.begin(), ids.begin() + count, id) != ids.begin() + count;
+}
+
+/**
+ * 在 SCStream 上执行一次带完成回调的更新并等它完成（最多 5 秒）。回调只发信号，不碰调用方的对象：
+ * 超时返回后回调才到也不会访问已释放的内存。
+ */
+bool awaitStreamUpdate(void (^update)(void (^completion)(NSError *))) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSInteger errorCode = 0;
+    update(^(NSError *error) {
+      errorCode = error != nil ? error.code : 0;
+      dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) return false;
+    return errorCode == 0;
+}
+
 void stopTimer(dispatch_source_t timer, dispatch_queue_t queue) {
     if (timer == nil) return;
     dispatch_source_cancel(timer);
@@ -68,6 +127,7 @@ public:
     int start();
     void requestKeyframe() override { keyframeRequested_.store(true); }
     void configure(const SenderOptions &options) override;
+    int selectDisplay(int64_t displayId) override;
     SenderState state() override {
         std::lock_guard<std::mutex> lock(stateMutex_);
         return state_;
@@ -114,6 +174,9 @@ private:
     }
 
     void applyOptions(const SenderOptions &next);
+    void switchDisplay(CGDirectDisplayID target);
+    /** 按显示器的显示模式取像素尺寸与刷新率（SCDisplay 的宽高是点，Retina 屏会被降成一半清晰度）。 */
+    void readGeometry(SCDisplay *display);
     void publishState();
 
     SenderOptions options_;  // start 之后只在 queue_ 上读写
@@ -126,7 +189,8 @@ private:
     GorcScreenStreamOutput *output_ = nil;
     CVPixelBufferRef lastBuffer_ = nullptr;
     double lastEncodeTime_ = 0;
-    int pixelWidth_ = 0;  // 显示器像素尺寸与刷新率，start 时确定
+    CGDirectDisplayID displayId_ = kCGNullDirectDisplay;  // 正在采集的显示器
+    int pixelWidth_ = 0;  // 显示器像素尺寸与刷新率，start 与换显示器时确定
     int pixelHeight_ = 0;
     int refreshRate_ = kDefaultRefreshRate;
     int captureWidth_ = 0;  // 交给 ScreenCaptureKit 的输出尺寸
@@ -144,43 +208,14 @@ int ScreenSource::start() {
         log::warn(kTag, "没有屏幕录制权限，无法开始屏幕采集");
         return GORC_ERR_PERMISSION_DENIED;
     }
-    dispatch_semaphore_t contentReady = dispatch_semaphore_create(0);
-    __block SCShareableContent *content = nil;
-    __block NSInteger contentError = 0;
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                               onScreenWindowsOnly:YES
-                                                 completionHandler:^(SCShareableContent *result, NSError *error) {
-                                                   content = result;
-                                                   contentError = error != nil ? error.code : 0;
-                                                   dispatch_semaphore_signal(contentReady);
-                                                 }];
-    if (dispatch_semaphore_wait(contentReady, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
-        log::warn(kTag, "枚举显示器超时");
-        return GORC_ERR_TIMEOUT;
-    }
-    if (content == nil) {
-        log::warn(kTag, "枚举显示器失败（" + std::to_string(static_cast<long>(contentError)) + "）");
-        return contentError == SCStreamErrorUserDeclined ? GORC_ERR_PERMISSION_DENIED : GORC_ERR_INTERNAL;
-    }
-    const CGDirectDisplayID mainDisplay = CGMainDisplayID();
-    SCDisplay *display = nil;
-    for (SCDisplay *candidate in content.displays) {
-        if (candidate.displayID == mainDisplay) display = candidate;
-    }
+    int contentResult = GORC_OK;
+    SCShareableContent *content = fetchShareableContent(contentResult);
+    if (content == nil) return contentResult;
+    // 先采主显示器；换显示器由 selectDisplay 完成。
+    SCDisplay *display = findDisplay(content, CGMainDisplayID());
     if (display == nil) display = content.displays.firstObject;
     if (display == nil) return GORC_ERR_NOT_FOUND;
-
-    // SCDisplay 的宽高是点；按显示模式的像素尺寸算，Retina 屏才不会被降成一半清晰度。
-    pixelWidth_ = static_cast<int>(display.width);
-    pixelHeight_ = static_cast<int>(display.height);
-    if (CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display.displayID)) {
-        pixelWidth_ = static_cast<int>(CGDisplayModeGetPixelWidth(mode));
-        pixelHeight_ = static_cast<int>(CGDisplayModeGetPixelHeight(mode));
-        // 部分内建屏报告 0（可变刷新率），按默认值处理。
-        const long refresh = std::lround(CGDisplayModeGetRefreshRate(mode));
-        if (refresh > 0) refreshRate_ = static_cast<int>(refresh);
-        CGDisplayModeRelease(mode);
-    }
+    readGeometry(display);
     fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, captureWidth_, captureHeight_);
 
     encoder_ = H264Encoder::create(captureWidth_, captureHeight_, options_.fps, options_.bitrateKbps, sink_);
@@ -274,6 +309,71 @@ void ScreenSource::applyOptions(const SenderOptions &next) {
     publishState();
 }
 
+void ScreenSource::readGeometry(SCDisplay *display) {
+    displayId_ = display.displayID;
+    pixelWidth_ = static_cast<int>(display.width);
+    pixelHeight_ = static_cast<int>(display.height);
+    refreshRate_ = kDefaultRefreshRate;
+    if (CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display.displayID)) {
+        pixelWidth_ = static_cast<int>(CGDisplayModeGetPixelWidth(mode));
+        pixelHeight_ = static_cast<int>(CGDisplayModeGetPixelHeight(mode));
+        // 部分内建屏报告 0（可变刷新率），按默认值处理。
+        const long refresh = std::lround(CGDisplayModeGetRefreshRate(mode));
+        if (refresh > 0) refreshRate_ = static_cast<int>(refresh);
+        CGDisplayModeRelease(mode);
+    }
+}
+
+// 先在调用线程上确认显示器存在（调用方要据此回 NOT_FOUND），真正的切换在采集队列上做。
+int ScreenSource::selectDisplay(int64_t displayId) {
+    const CGDirectDisplayID target = displayId == 0 ? CGMainDisplayID() : static_cast<CGDirectDisplayID>(displayId);
+    if (displayId < 0 || displayId > UINT32_MAX || !isActiveDisplay(target)) return GORC_ERR_NOT_FOUND;
+    if (stopped_.load() || queue_ == nil) return GORC_ERR_INVALID_STATE;
+    ScreenSource *self = this;
+    dispatch_async(queue_, ^{
+      self->switchDisplay(target);
+    });
+    return GORC_OK;
+}
+
+/**
+ * 在 queue_ 上调用：换内容过滤器与输出尺寸，等两次更新完成后下一帧编为关键帧（尺寸变了编码器随缓冲重建）。
+ * 换之前的保活帧是旧显示器的画面，丢掉；新显示器的第一帧到达前不保活。
+ */
+void ScreenSource::switchDisplay(CGDirectDisplayID target) {
+    if (stopped_.load() || stream_ == nil || target == displayId_) return;
+    int result = GORC_OK;
+    SCShareableContent *content = fetchShareableContent(result);
+    SCDisplay *display = content != nil ? findDisplay(content, target) : nil;
+    if (display == nil) {
+        log::warn(kTag, "要切换的显示器已不可用");
+        return;
+    }
+    readGeometry(display);
+    fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, captureWidth_, captureHeight_);
+    configuration_.width = static_cast<size_t>(captureWidth_);
+    configuration_.height = static_cast<size_t>(captureHeight_);
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    SCStream *stream = stream_;
+    SCStreamConfiguration *configuration = configuration_;
+    const bool filtered = awaitStreamUpdate(^(void (^completion)(NSError *)) {
+      [stream updateContentFilter:filter completionHandler:completion];
+    });
+    const bool configured = awaitStreamUpdate(^(void (^completion)(NSError *)) {
+      [stream updateConfiguration:configuration completionHandler:completion];
+    });
+    if (!filtered || !configured) log::warn(kTag, "切换显示器时更新采集设置失败");
+    if (lastBuffer_ != nullptr) {
+        CVPixelBufferRelease(lastBuffer_);
+        lastBuffer_ = nullptr;
+    }
+    keyframeRequested_.store(true);
+    publishState();
+    log::info(kTag, "改为采集显示器 " + std::to_string(pixelWidth_) + "×" + std::to_string(pixelHeight_) + " @" +
+                        std::to_string(refreshRate_) + " Hz → " + std::to_string(captureWidth_) + "×" +
+                        std::to_string(captureHeight_));
+}
+
 void ScreenSource::publishState() {
     std::lock_guard<std::mutex> lock(stateMutex_);
     state_.sourceWidth = pixelWidth_;
@@ -329,6 +429,9 @@ public:
     }
 
     void requestKeyframe() override { keyframeRequested_.store(true); }
+
+    // 合成画面不随显示器变化；只检查显示器存在，会话层的切换流程（列表、选择、回报）在测试里照样走得通。
+    int selectDisplay(int64_t displayId) override { return displayExists(displayId) ? GORC_OK : GORC_ERR_NOT_FOUND; }
 
     void configure(const SenderOptions &options) override {
         if (stopped_.load() || queue_ == nil) return;

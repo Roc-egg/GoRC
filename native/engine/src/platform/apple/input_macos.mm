@@ -1,7 +1,8 @@
 // macOS 输入注入（engine.h 的 gorc_input_*，ADR-023 P3）：CGEvent 投递到 HID 层，应用看到的与本机键鼠相同。
 //
 // - 需要“辅助功能”授权；未授权时 CGEventPost 静默丢弃，授权状态由 gorc_input_permission 查询并引导开启。
-// - 坐标映射到主显示器，与 ScreenCaptureKit 采集的显示器一致（video_source_macos.mm）。
+// - 坐标映射到正在看的显示器（gorc_input_set_display，默认主显示器），与 ScreenCaptureKit 采集的显示器一致
+//   （video_source_macos.mm）；那块显示器被拔掉时退回主显示器。
 // - 引擎自己记录按下的按钮与按键：按住按钮时的移动注入为拖动，双击按系统双击间隔计数，会话结束时全部抬起。
 // - 修饰键按主控端给出的位图写进每个事件的 flags，Cmd+点击、Shift+滚轮等组合才能被应用识别。
 #include "input/input_injector.hpp"
@@ -15,6 +16,7 @@
 #include <bitset>
 #include <cmath>
 #include <mutex>
+#include <vector>
 
 #include "gorc/engine.h"
 
@@ -285,8 +287,33 @@ private:
         CFRelease(event);
     }
 
-    static CGPoint toGlobal(int x, int y) {
-        const CGRect bounds = CGDisplayBounds(CGMainDisplayID());
+public:
+    /** 0 表示主显示器；显示器不存在时返回 NOT_FOUND，映射不变。 */
+    int setDisplay(int64_t displayId) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (displayId < 0 || displayId > UINT32_MAX) return GORC_ERR_NOT_FOUND;
+        const auto target = static_cast<CGDirectDisplayID>(displayId);
+        if (target != kCGNullDirectDisplay && !isActive(target)) return GORC_ERR_NOT_FOUND;
+        display_ = target;
+        // 同一组归一化坐标在另一块显示器上是另一个位置：下一次指针事件一定要移动。
+        hasPosition_ = false;
+        return GORC_OK;
+    }
+
+private:
+    /** CGDisplayIsActive 对不存在的 id 也可能返回真，以活动显示器列表为准。 */
+    static bool isActive(CGDirectDisplayID id) {
+        uint32_t count = 0;
+        if (CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess || count == 0) return false;
+        std::vector<CGDirectDisplayID> ids(count);
+        if (CGGetActiveDisplayList(count, ids.data(), &count) != kCGErrorSuccess) return false;
+        return std::find(ids.begin(), ids.begin() + count, id) != ids.begin() + count;
+    }
+
+    // 每个指针事件都要算：不查显示器列表，被拔掉的显示器 CGDisplayBounds 为空矩形，此时退回主显示器。
+    CGPoint toGlobal(int x, int y) const {
+        CGRect bounds = display_ != kCGNullDirectDisplay ? CGDisplayBounds(display_) : CGRectNull;
+        if (CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) bounds = CGDisplayBounds(CGMainDisplayID());
         const double width = std::max(0.0, bounds.size.width - 1);
         const double height = std::max(0.0, bounds.size.height - 1);
         return CGPointMake(bounds.origin.x + std::round(x * width / kCoordinateMax),
@@ -331,6 +358,7 @@ private:
     }
 
     std::mutex mutex_;
+    CGDirectDisplayID display_ = kCGNullDirectDisplay;  // 坐标映射的显示器，空为主显示器
     CGPoint position_{};
     bool hasPosition_ = false;
     int buttons_ = 0;
@@ -358,6 +386,8 @@ int permission(bool request) {
 }
 
 int pointer(int x, int y, int buttons) { return injector().pointer(x, y, buttons); }
+
+int setDisplay(int64_t displayId) { return injector().setDisplay(displayId); }
 
 int wheel(int deltaX, int deltaY) { return injector().wheel(deltaX, deltaY); }
 

@@ -617,6 +617,18 @@ int Peer::setVideoSenderTarget(int maxLongSide, int fps, int bitrateKbps) {
     return GORC_OK;
 }
 
+int Peer::selectVideoSenderDisplay(int64_t displayId) {
+    int result = GORC_OK;
+    {
+        // 视频源的 selectDisplay 只检查显示器并投递切换，不阻塞，可以在锁内调用。
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!source_) return GORC_ERR_INVALID_STATE;
+        result = source_->selectDisplay(displayId);
+    }
+    if (result == GORC_OK) log::info(kTag, "视频发送改为采集另一块显示器");
+    return result;
+}
+
 int Peer::videoSenderState(gorc_video_sender_state &out) {
     video::SenderState state;
     {

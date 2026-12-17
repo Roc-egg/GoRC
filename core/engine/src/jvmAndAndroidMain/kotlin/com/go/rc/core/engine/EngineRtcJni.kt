@@ -103,6 +103,23 @@ internal object EngineRtcJni {
         out: IntArray,
     ): Int
 
+    /**
+     * 枚举显示器：ids 的长度即容量；每块在 ints 里占 7 个（x、y、width、height、refreshRate、scalePercent、primary），
+     * 名称为 UTF-8 字节。返回总数（可能大于容量），< 0 为错误码。
+     */
+    @JvmStatic external fun displayList(
+        ids: LongArray,
+        ints: IntArray,
+        names: Array<ByteArray?>,
+    ): Int
+
+    @JvmStatic external fun videoSenderSelectDisplay(
+        handle: Long,
+        displayId: Long,
+    ): Int
+
+    @JvmStatic external fun inputSetDisplay(displayId: Long): Int
+
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
 
@@ -201,6 +218,31 @@ private object JniEngineRtc : EngineRtc {
     override val input: EngineInput? by lazy {
         if (EngineRtcJni.inputPermission(false) == GORC_ERR_NOT_SUPPORTED) null else JniEngineInput
     }
+
+    override fun displays(): List<EngineDisplay>? {
+        val ids = LongArray(MAX_DISPLAYS)
+        val ints = IntArray(MAX_DISPLAYS * DISPLAY_INTS)
+        val names = arrayOfNulls<ByteArray>(MAX_DISPLAYS)
+        val count = EngineRtcJni.displayList(ids, ints, names)
+        if (count == GORC_ERR_NOT_SUPPORTED) return null
+        if (count < 0) checkRtcResult(count, "枚举显示器")
+        return (0 until minOf(count, MAX_DISPLAYS)).map { i ->
+            val base = i * DISPLAY_INTS
+            EngineDisplay(
+                id = ids[i],
+                x = ints[base],
+                y = ints[base + 1],
+                width = ints[base + 2],
+                height = ints[base + 3],
+                refreshRate = ints[base + 4],
+                scalePercent = ints[base + 5],
+                primary = ints[base + 6] != 0,
+                name = names[i]?.decodeToString().orEmpty(),
+            )
+        }
+    }
+
+    private const val DISPLAY_INTS = 7
 }
 
 private object JniEngineInput : EngineInput {
@@ -226,6 +268,8 @@ private object JniEngineInput : EngineInput {
     override fun text(text: String): Int = EngineRtcJni.inputText(text.encodeToByteArray())
 
     override fun reset(): Int = EngineRtcJni.inputReset()
+
+    override fun setDisplay(displayId: Long): Int = EngineRtcJni.inputSetDisplay(displayId)
 }
 
 private class JniEnginePeer(
@@ -320,6 +364,10 @@ private class JniEnginePeer(
             checkRtcResult(result, "读取视频发送状态")
             EngineVideoSenderState(out[0], out[1], out[2], out[3], out[4], out[5], out[6])
         }
+
+    override fun selectVideoSenderDisplay(displayId: Long) {
+        guard.use { checkRtcResult(EngineRtcJni.videoSenderSelectDisplay(handle, displayId), "切换采集的显示器") }
+    }
 
     override fun startVideoReceiver(renderTarget: Long) {
         guard.use { checkRtcResult(EngineRtcJni.videoReceiverStart(handle, renderTarget), "开始视频接收") }

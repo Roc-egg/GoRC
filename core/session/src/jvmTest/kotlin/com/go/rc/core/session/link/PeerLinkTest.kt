@@ -10,6 +10,7 @@ import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.realtime.PointerButton
+import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.RtcEngine
 import com.go.rc.core.rtc.VideoSenderState
@@ -111,7 +112,28 @@ class PeerLinkTest {
             input.key(usage = 0x04, pressed = true, repeat = false, modifiers = 0)
             input.key(usage = 0x04, pressed = false, repeat = false, modifiers = 0)
             withTimeout(5_000) { while (injector.events.size < 3) delay(20) }
-            assertEquals(listOf("pointer 100,200 1", "key 4 true 0", "key 4 false 0"), injector.events.take(3))
+            assertEquals(
+                listOf("pointer 100,200 1", "key 4 true 0", "key 4 false 0"),
+                injector.events.filterNot { it.startsWith("display") }.take(3),
+            )
+            // 会话开始时输入映射回到主显示器。
+            assertEquals("display 0", injector.events.first())
+
+            // 多显示器（docs/04 §7）：主控端收到被控端的显示器列表；选中后被控端把输入映射到同一块并回报。
+            // 合成画面不随显示器变化，这里验证的是列表、选择与回报的流程。
+            val localDisplays = engine.displays()
+            if (localDisplays.isNotEmpty()) {
+                val list = withTimeout(5_000) { controllerLink.remoteDisplays.first { it != null } }!!
+                assertEquals(localDisplays.size, list.displays.size)
+                assertEquals(localDisplays.indexOfFirst { it.primary }.coerceAtLeast(0), list.active)
+                val target = localDisplays.last()
+                controllerLink.selectDisplay(localDisplays.lastIndex)
+                withTimeout(5_000) { while ("display ${target.id}" !in injector.events) delay(20) }
+                withTimeout(5_000) { controllerLink.remoteDisplays.first { it?.active == localDisplays.lastIndex } }
+                controllerLink.selectDisplay(99) // 不存在的序号被忽略
+            } else {
+                println("本机没有可枚举的显示器，跳过多显示器流程")
+            }
 
             // 剪贴板（gorc-aux）：双向同步会话中新复制的文本，写入对方后不会再被弹回来。
             controllerClipboard.current = "主控端复制的 😀"
@@ -170,6 +192,22 @@ class PeerLinkTest {
             session.close()
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
+
+    @Test
+    fun displayListMarksActiveDisplayAndKeepsKnownNames() {
+        val main = DisplayDescriptor(1, 0, 0, 2880, 1800, 120, 200, primary = true, name = "内建显示器")
+        val side = DisplayDescriptor(7, 1440, 0, 3840, 2160, 60, 150, primary = false, name = "DELL U2720Q")
+        val onMain = displayListMessage(listOf(main, side), activeId = 0)
+        assertEquals(0, onMain.active, "0 表示主显示器")
+        assertEquals(listOf(0, 1), onMain.displays.map { it.index })
+        assertEquals(1.5f, onMain.displays[1].scale)
+        assertEquals(1, displayListMessage(listOf(main, side), activeId = 7).active)
+        // 正在看的显示器不在列表里时不越界。
+        assertEquals(0, displayListMessage(listOf(main), activeId = 7).active)
+        // 这一次读名称超时（空名称）：沿用上次的名称，列表不算变化。
+        val refreshed = mergeDisplayNames(listOf(main.copy(name = ""), side), listOf(main, side))
+        assertEquals(listOf(main, side), refreshed)
+    }
 
     @Test
     fun controlMessagesIgnoreGarbageAndUnknownTypes() {
@@ -259,6 +297,8 @@ class PeerLinkTest {
         override fun releaseAll() {
             events.add("releaseAll")
         }
+
+        override fun setDisplay(displayId: Long) = events.add("display $displayId")
     }
 
     private fun rtcEngine(): RtcEngine? {

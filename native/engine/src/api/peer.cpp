@@ -9,6 +9,7 @@
 #include "gorc/engine.h"
 #include "transport/peer.hpp"
 #include "util/log.hpp"
+#include "video/display.hpp"
 #include "video/video_pipeline.hpp"
 
 struct gorc_peer {
@@ -39,6 +40,15 @@ int copyOut(const std::string &value, char **out) {
     std::memcpy(buffer, value.c_str(), value.size() + 1);
     *out = buffer;
     return GORC_OK;
+}
+
+// 复制 UTF-8 名称：放不下时截断在完整字符处，结尾补 0。
+void copyName(const std::string &name, char *out, size_t size) {
+    size_t length = std::min(name.size(), size - 1);
+    // 截断点落在多字节字符中间（后续字节形如 10xxxxxx）时往前退到字符开头。
+    while (length > 0 && length < name.size() && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) --length;
+    std::memcpy(out, name.data(), length);
+    out[length] = '\0';
 }
 
 // 推流参数的合理范围：上限防止误传的大数让编码器建不起来，下限防止编出不可用的画面。≤ 0 返回 0（取默认值或保持不变）。
@@ -184,6 +194,41 @@ GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, in
     return guarded("调整视频发送", [&] {
         return peer->peer->setVideoSenderTarget(limitLongSide(max_long_side), limitFps(fps), limitBitrate(bitrate_kbps));
     });
+}
+
+GORC_API int gorc_display_list(gorc_display_info *out, size_t capacity, size_t *count) {
+    if (count == nullptr || (out == nullptr && capacity > 0)) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("枚举显示器", [&] {
+        std::vector<gorc::video::DisplayInfo> displays;
+        const int result = gorc::video::listDisplays(displays);
+        if (result != GORC_OK) return result;
+        // 主显示器在前，其余按桌面上从左到右、从上到下（docs/03 §9.2 的 displays 列表顺序）。
+        std::stable_sort(displays.begin(), displays.end(), [](const auto &a, const auto &b) {
+            if (a.primary != b.primary) return a.primary;
+            return a.x != b.x ? a.x < b.x : a.y < b.y;
+        });
+        *count = displays.size();
+        for (size_t i = 0; i < displays.size() && i < capacity; ++i) {
+            const auto &display = displays[i];
+            gorc_display_info &info = out[i];
+            info = gorc_display_info{};
+            info.id = display.id;
+            info.x = display.x;
+            info.y = display.y;
+            info.width = display.width;
+            info.height = display.height;
+            info.refresh_rate = display.refreshRate > 0 ? display.refreshRate : gorc::video::kDefaultRefreshRate;
+            info.scale_percent = display.scalePercent > 0 ? display.scalePercent : 100;
+            info.primary = display.primary ? 1 : 0;
+            copyName(display.name, info.name, sizeof(info.name));
+        }
+        return GORC_OK;
+    });
+}
+
+GORC_API int gorc_video_sender_select_display(gorc_peer *peer, int64_t display_id) {
+    if (peer == nullptr || display_id < 0) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("切换采集的显示器", [&] { return peer->peer->selectVideoSenderDisplay(display_id); });
 }
 
 GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_state *out) {

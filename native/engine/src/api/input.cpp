@@ -65,4 +65,9 @@ GORC_API int gorc_input_reset(void) {
     return guarded("释放输入", [&] { return gorc::input::reset(); });
 }
 
+GORC_API int gorc_input_set_display(int64_t display_id) {
+    if (display_id < 0) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("设置输入显示器", [&] { return gorc::input::setDisplay(display_id); });
+}
+
 }  // extern "C"

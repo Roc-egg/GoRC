@@ -11,6 +11,7 @@ import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.SealedBody
+import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
@@ -76,6 +77,8 @@ enum class CaptureStatus {
  * 5. `gorc-control` 打开后双方各发一次 `caps`；主控端发 `quality`（档位、帧率上限、编码偏好，切换时再发），
  *    被控端按档位、链路类型与推流状态算出编码目标（docs/04 §3）下发给引擎，并回 `video-state`（[remoteVideo]）。
  * 6. 会话授予 clipboard 权限且宿主提供了剪贴板时，经 `gorc-aux` 双向同步文本剪贴板（[ClipboardSync]）。
+ * 7. 多显示器（docs/04 §7）：被控端发 `displays`（显示器变化时再发），主控端 [selectDisplay] 后被控端改采集的显示器，
+ *    输入坐标映射到同一块，再按新显示器的尺寸重算编码目标。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -86,7 +89,7 @@ class PeerLink(
     iceServers: List<IceServerConfig>,
     /** 只在该地址上收集主机候选，仅供诊断（如本机多开时绕开 TUN 代理）；正式会话为 null。 */
     bindAddress: String?,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val videoSource: VideoSource = VideoSource.SCREEN,
     /** 被控端注入输入的实现；默认用引擎的系统注入，测试换成记录事件的假实现（不弹系统授权、不动真实键鼠）。 */
     private val inputInjector: InputInjector? = engine.inputInjector,
@@ -117,6 +120,11 @@ class PeerLink(
 
     /** 主控端：被控端最近一次报告的编码参数（统计浮层）；被控端始终为 null。 */
     val remoteVideo: StateFlow<ControlMessage.VideoState?> = mutableRemoteVideo.asStateFlow()
+
+    private val mutableRemoteDisplays = MutableStateFlow<ControlMessage.DisplayList?>(null)
+
+    /** 主控端：被控端的显示器与正在看的那块（工具栏的显示器切换）；被控端始终为 null。 */
+    val remoteDisplays: StateFlow<ControlMessage.DisplayList?> = mutableRemoteDisplays.asStateFlow()
 
     val peer: RtcPeer =
         engine.createPeer(
@@ -167,6 +175,10 @@ class PeerLink(
     private var viewerRefreshRate: Int? = null
     private var appliedTarget: EncoderTarget? = null
 
+    /** 被控端：本机显示器（引擎给出的顺序）与正在采集的那块（0 为主显示器）。 */
+    private var displays: List<DisplayDescriptor> = emptyList()
+    private var activeDisplayId = 0L
+
     /** 剪贴板同步：只有会话授予 clipboard 且宿主提供了剪贴板时才存在（授权在被控端执行：没授予就不接收）。 */
     private val clipboardSync: ClipboardSync? =
         clipboard?.takeIf { SessionPermission.CLIPBOARD in secure.granted }?.let { access ->
@@ -178,6 +190,12 @@ class PeerLink(
         control.attach()
         clipboardSync?.attach()
         scope.launch { run() }
+    }
+
+    /** 主控端：改看被控端的第 [index] 块显示器（[remoteDisplays] 里的序号）；被控端调用时忽略。可以从任意线程调用。 */
+    fun selectDisplay(index: Int) {
+        if (secure.role != SessionRole.CONTROLLER) return
+        events.trySend(Event.LocalSelectDisplay(index))
     }
 
     /**
@@ -233,7 +251,11 @@ class PeerLink(
             withContext(NonCancellable) {
                 control.detach()
                 clipboardSync?.detach()
-                receiver?.detach()
+                receiver?.let {
+                    it.detach()
+                    // 输入映射是引擎里的全局状态，交还时回到主显示器。
+                    inputInjector?.setDisplay(0L)
+                }
                 peer.close()
                 mutableState.value = LinkState.Closed
             }
@@ -272,7 +294,12 @@ class PeerLink(
             }
 
             Event.QualityRecheck -> {
+                checkDisplays()
                 applyQuality()
+            }
+
+            is Event.LocalSelectDisplay -> {
+                if (controlOpen) control.send(ControlMessage.SelectDisplay(event.index))
             }
 
             is Event.ClipboardBaseline -> {
@@ -360,15 +387,53 @@ class PeerLink(
 
     private fun onControlOpened() {
         controlOpen = true
-        val caps =
-            when (secure.role) {
-                // 编码能力列表在接入 H.265 时填写；目前两端都只有 H.264，由 SDP 协商（docs/04 §9）。
-                SessionRole.CONTROLLER -> ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate)
-
-                SessionRole.CONTROLLED -> ControlMessage.Capabilities(local.platform)
+        when (secure.role) {
+            // 编码能力列表在接入 H.265 时填写；目前两端都只有 H.264，由 SDP 协商（docs/04 §9）。
+            SessionRole.CONTROLLER -> {
+                control.send(ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate))
+                quality?.let(control::send)
             }
-        control.send(caps)
-        if (secure.role == SessionRole.CONTROLLER) quality?.let(control::send)
+
+            SessionRole.CONTROLLED -> {
+                refreshDisplays()
+                val list = displayListMessage(displays, activeDisplayId)
+                control.send(ControlMessage.Capabilities(local.platform, displays = list.displays))
+                control.send(list)
+            }
+        }
+    }
+
+    /** 被控端：重新取显示器列表，变了返回 true。 */
+    private fun refreshDisplays(): Boolean {
+        val current = mergeDisplayNames(engine.displays(), displays)
+        if (current == displays) return false
+        displays = current
+        return true
+    }
+
+    /** 被控端（定期复查时）：显示器插拔、改分辨率后告诉主控端；正在看的那块被拔掉时退回主显示器。 */
+    private fun checkDisplays() {
+        if (secure.role != SessionRole.CONTROLLED || !controlOpen || !refreshDisplays()) return
+        if (activeDisplayId != 0L && displays.none { it.id == activeDisplayId }) {
+            log.i { "正在看的显示器已断开，改看主显示器" }
+            switchDisplay(0L)
+        }
+        control.send(displayListMessage(displays, activeDisplayId))
+    }
+
+    /**
+     * 被控端：采集与输入映射一起换到 [displayId]（0 为主显示器）。新显示器的尺寸要等采集线程切换后才体现在推流状态里，
+     * 稍后复核一次编码目标。
+     */
+    private fun switchDisplay(displayId: Long): Boolean {
+        if (mutableCapture.value == CaptureStatus.STREAMING && !peer.selectVideoSenderDisplay(displayId)) return false
+        activeDisplayId = displayId
+        if (receiver != null) inputInjector?.setDisplay(displayId)
+        scope.launch {
+            delay(DISPLAY_SWITCH_RECHECK_MILLIS)
+            events.send(Event.QualityRecheck)
+        }
+        return true
     }
 
     private fun onControl(message: ControlMessage) {
@@ -383,8 +448,24 @@ class PeerLink(
                 applyQuality()
             }
 
+            secure.role == SessionRole.CONTROLLED && message is ControlMessage.SelectDisplay -> {
+                // 选看哪块显示器只影响“看”，仅查看的会话也可以切换（docs/03 §9.2）。
+                val display = displays.getOrNull(message.index)
+                if (display == null) {
+                    log.d { "忽略不存在的显示器序号 ${message.index}" }
+                } else if (switchDisplay(display.id)) {
+                    log.i { "改看第 ${message.index + 1} 块显示器（${display.width}×${display.height}）" }
+                    control.send(displayListMessage(displays, activeDisplayId))
+                }
+            }
+
             secure.role == SessionRole.CONTROLLER && message is ControlMessage.VideoState -> {
                 mutableRemoteVideo.value = message
+            }
+
+            secure.role == SessionRole.CONTROLLER && message is ControlMessage.DisplayList -> {
+                // 对方给的列表只用于显示；过长的截掉，不让对端撑爆工具栏。
+                mutableRemoteDisplays.value = message.copy(displays = message.displays.take(MAX_REMOTE_DISPLAYS))
             }
 
             else -> {
@@ -472,6 +553,8 @@ class PeerLink(
             return
         }
         receiver = InputReceiver(injector, peer).also { it.attach() }
+        // 输入映射是引擎里的全局状态：每次会话从主显示器开始，与采集一致。
+        injector.setDisplay(0L)
         if (injector.hasPermission(request = false)) {
             mutableInput.value = InputStatus.READY
         } else {
@@ -508,6 +591,10 @@ class PeerLink(
 
         class ControlReceived(
             val message: ControlMessage,
+        ) : Event
+
+        class LocalSelectDisplay(
+            val index: Int,
         ) : Event
 
         class LocalQuality(
@@ -553,6 +640,12 @@ private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"
 
 /** 等待用户在系统设置里授权时的复查间隔。 */
 private const val PERMISSION_POLL_MILLIS = 2_000L
+
+/** 换显示器后多久复核一次编码目标：等采集线程切换完、推流状态更新为新显示器的尺寸。 */
+private const val DISPLAY_SWITCH_RECHECK_MILLIS = 500L
+
+/** 主控端最多显示的显示器数量。 */
+private const val MAX_REMOTE_DISPLAYS = 16
 
 /** 被控端复核编码目标的间隔；目标没变时不做任何事。 */
 private const val QUALITY_RECHECK_MILLIS = 2_000L

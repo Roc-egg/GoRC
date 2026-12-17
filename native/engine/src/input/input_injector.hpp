@@ -2,6 +2,8 @@
 // macOS 在 platform/apple/input_macos.mm，其余平台暂由 platform/input_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
 #pragma once
 
+#include <cstdint>
+
 namespace gorc::input {
 
 /** 归一化坐标上限（docs/03 §9.3）。 */
@@ -17,5 +19,7 @@ int wheel(int deltaX, int deltaY);
 int key(int usage, bool pressed, int modifiers);
 int text(const char *utf8);
 int reset();
+/** 之后的指针坐标映射到 displayId（0 为主显示器）；显示器不存在返回 GORC_ERR_NOT_FOUND。 */
+int setDisplay(int64_t displayId);
 
 }  // namespace gorc::input

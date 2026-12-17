@@ -484,6 +484,47 @@ typedef struct gorc_video_sender_state {
 /** 读取推流状态；未推流返回 GORC_ERR_INVALID_STATE。 */
 GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_state *out);
 
+/* ==================================================================================================
+ * 多显示器（docs/04 §7；控制消息 displays / select-display，docs/03 §9.2）
+ *
+ * 显示器 id 在显示器保持连接期间不变：macOS 为 CGDirectDisplayID，Windows 为 \\.\DISPLAYn 的 n。
+ * 0 表示“主显示器”。采集与输入注入各自记着当前显示器，调用方切换时两者都要设置。
+ * ================================================================================================== */
+
+/** 显示器名称的缓冲大小（含结尾 0）；名称过长时截断到完整的 UTF-8 字符。 */
+#define GORC_DISPLAY_NAME_LENGTH 64
+
+typedef struct gorc_display_info {
+    int64_t id;
+    int x;             /* 在桌面上的位置（macOS 为点，Windows 为像素），只用于排列顺序 */
+    int y;
+    int width;         /* 像素尺寸 */
+    int height;
+    int refresh_rate;  /* Hz；系统不报告时为 60 */
+    int scale_percent; /* 系统缩放：Retina 为 200，Windows 为 DPI / 96 × 100 */
+    int primary;       /* 非 0：主显示器 */
+    char name[GORC_DISPLAY_NAME_LENGTH]; /* UTF-8；取不到时为空串 */
+} gorc_display_info;
+
+/**
+ * 枚举可以采集的显示器（没有关闭、没有镜像到别的显示器）。最多写入 capacity 个，*count 为实际数量（可能大于 capacity）。
+ * 不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_display_list(gorc_display_info *out, size_t capacity, size_t *count);
+
+/**
+ * 被控端：推流中改为采集 display_id（0 为主显示器）。不阻塞：采集在自己的线程上切换，之后的第一帧为关键帧，
+ * 尺寸不同时重建编码器；推流状态的显示器尺寸与刷新率随之更新。
+ * 未推流返回 GORC_ERR_INVALID_STATE，显示器不存在返回 GORC_ERR_NOT_FOUND。
+ */
+GORC_API int gorc_video_sender_select_display(gorc_peer *peer, int64_t display_id);
+
+/**
+ * 之后的 gorc_input_pointer 坐标映射到 display_id（0 为主显示器）。显示器之后被拔掉时退回主显示器。
+ * 显示器不存在返回 GORC_ERR_NOT_FOUND（映射不变）；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_input_set_display(int64_t display_id);
+
 #ifdef __cplusplus
 }
 #endif

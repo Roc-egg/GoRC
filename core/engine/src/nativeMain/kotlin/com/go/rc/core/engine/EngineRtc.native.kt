@@ -4,12 +4,15 @@ import cnames.structs.gorc_peer
 import com.go.rc.core.engine.cinterop.gorc_channel_buffered_amount
 import com.go.rc.core.engine.cinterop.gorc_channel_send
 import com.go.rc.core.engine.cinterop.gorc_channel_spec
+import com.go.rc.core.engine.cinterop.gorc_display_info
+import com.go.rc.core.engine.cinterop.gorc_display_list
 import com.go.rc.core.engine.cinterop.gorc_free
 import com.go.rc.core.engine.cinterop.gorc_ice_server
 import com.go.rc.core.engine.cinterop.gorc_input_key
 import com.go.rc.core.engine.cinterop.gorc_input_permission
 import com.go.rc.core.engine.cinterop.gorc_input_pointer
 import com.go.rc.core.engine.cinterop.gorc_input_reset
+import com.go.rc.core.engine.cinterop.gorc_input_set_display
 import com.go.rc.core.engine.cinterop.gorc_input_text
 import com.go.rc.core.engine.cinterop.gorc_input_wheel
 import com.go.rc.core.engine.cinterop.gorc_peer_add_remote_candidate
@@ -28,6 +31,7 @@ import com.go.rc.core.engine.cinterop.gorc_video_receiver_stop
 import com.go.rc.core.engine.cinterop.gorc_video_sender_config
 import com.go.rc.core.engine.cinterop.gorc_video_sender_get_state
 import com.go.rc.core.engine.cinterop.gorc_video_sender_request_keyframe
+import com.go.rc.core.engine.cinterop.gorc_video_sender_select_display
 import com.go.rc.core.engine.cinterop.gorc_video_sender_set_target
 import com.go.rc.core.engine.cinterop.gorc_video_sender_start
 import com.go.rc.core.engine.cinterop.gorc_video_sender_state
@@ -112,6 +116,29 @@ private object CinteropEngineRtc : EngineRtc {
     override val input: EngineInput? by lazy {
         if (gorc_input_permission(0) == GORC_ERR_NOT_SUPPORTED) null else CinteropEngineInput
     }
+
+    override fun displays(): List<EngineDisplay>? =
+        memScoped {
+            val displays = allocArray<gorc_display_info>(MAX_DISPLAYS)
+            val count = alloc<size_tVar>()
+            val result = gorc_display_list(displays, MAX_DISPLAYS.convert(), count.ptr)
+            if (result == GORC_ERR_NOT_SUPPORTED) return@memScoped null
+            checkRtcResult(result, "枚举显示器")
+            (0 until minOf(count.value.toInt(), MAX_DISPLAYS)).map { i ->
+                val display = displays[i]
+                EngineDisplay(
+                    id = display.id,
+                    x = display.x,
+                    y = display.y,
+                    width = display.width,
+                    height = display.height,
+                    refreshRate = display.refresh_rate,
+                    scalePercent = display.scale_percent,
+                    primary = display.primary != 0,
+                    name = display.name.toKString(),
+                )
+            }
+        }
 
     private fun MemScope.callbackTable(): gorc_peer_callbacks {
         val table = alloc<gorc_peer_callbacks>()
@@ -244,6 +271,10 @@ private class CinteropEnginePeer(
             }
         }
 
+    override fun selectVideoSenderDisplay(displayId: Long) {
+        guard.use { checkRtcResult(gorc_video_sender_select_display(peer, displayId), "切换采集的显示器") }
+    }
+
     override fun startVideoReceiver(renderTarget: Long) {
         guard.use { checkRtcResult(gorc_video_receiver_start(peer, renderTarget.toCPointer<CPointed>()), "开始视频接收") }
     }
@@ -361,4 +392,6 @@ private object CinteropEngineInput : EngineInput {
     override fun text(text: String): Int = gorc_input_text(text)
 
     override fun reset(): Int = gorc_input_reset()
+
+    override fun setDisplay(displayId: Long): Int = gorc_input_set_display(displayId)
 }

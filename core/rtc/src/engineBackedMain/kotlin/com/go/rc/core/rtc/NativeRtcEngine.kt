@@ -52,6 +52,16 @@ internal class NativeRtcEngine(
     override fun screenCapturePermission(request: Boolean): Boolean? = engine.screenCapturePermission(request)
 
     override val inputInjector: InputInjector? by lazy { engine.input?.let(::NativeInputInjector) }
+
+    override fun displays(): List<DisplayDescriptor> =
+        try {
+            engine.displays().orEmpty().map {
+                DisplayDescriptor(it.id, it.x, it.y, it.width, it.height, it.refreshRate, it.scalePercent, it.primary, it.name)
+            }
+        } catch (error: EngineException) {
+            log.w(error) { "枚举显示器失败" }
+            emptyList()
+        }
 }
 
 /** 引擎结果码 0 为成功；失败不逐个记日志（每秒可能上百个事件），由会话层按需统计。 */
@@ -82,6 +92,8 @@ private class NativeInputInjector(
     override fun releaseAll() {
         input.reset()
     }
+
+    override fun setDisplay(displayId: Long): Boolean = input.setDisplay(displayId) == 0
 }
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -167,6 +179,19 @@ private class NativeRtcPeer(
             false // 与 close 并发
         } catch (error: EngineException) {
             log.w(error) { "调整视频发送失败" }
+            false
+        }
+    }
+
+    override fun selectVideoSenderDisplay(displayId: Long): Boolean {
+        if (closed.load()) return false
+        return try {
+            peer.selectVideoSenderDisplay(displayId)
+            true
+        } catch (_: IllegalStateException) {
+            false // 与 close 并发
+        } catch (error: EngineException) {
+            log.w(error) { "切换采集的显示器失败" }
             false
         }
     }

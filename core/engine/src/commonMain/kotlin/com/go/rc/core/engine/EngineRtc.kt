@@ -24,7 +24,24 @@ interface EngineRtc {
 
     /** 被控端的输入注入（engine.h 的 `gorc_input_*`）；本平台引擎没有实现时为 null（ADR-023 先做 macOS）。 */
     val input: EngineInput?
+
+    /** 可以采集的显示器（engine.h 的 `gorc_display_list`，主显示器在前）；不支持的平台为 null。 */
+    fun displays(): List<EngineDisplay>?
 }
+
+/** engine.h 的 `gorc_display_info`（docs/04 §7）。 */
+data class EngineDisplay(
+    /** macOS 为 CGDirectDisplayID，Windows 为 \\.\DISPLAYn 的 n；0 在调用引擎时表示主显示器。 */
+    val id: Long,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val refreshRate: Int,
+    val scalePercent: Int,
+    val primary: Boolean,
+    val name: String,
+)
 
 /**
  * 输入注入（engine.h 的 `gorc_input_*`，ADR-023 P3）。坐标是主显示器上的归一化值 0–65535，按钮与修饰键位图
@@ -60,6 +77,9 @@ interface EngineInput {
 
     /** 抬起仍按着的全部按钮与按键（会话结束时调用）。 */
     fun reset(): Int
+
+    /** 之后的指针坐标映射到 [displayId]（0 为主显示器）；显示器不存在返回 [GORC_ERR_NOT_FOUND]。 */
+    fun setDisplay(displayId: Long): Int
 }
 
 /** engine.h 的 `gorc_peer_config`。 */
@@ -166,6 +186,9 @@ interface EnginePeer {
     /** 被控端推流状态；未推流时为 null。 */
     fun videoSenderState(): EngineVideoSenderState?
 
+    /** 被控端：推流中改为采集 [displayId]（0 为主显示器）；不阻塞。显示器不存在、未推流时抛 [EngineException]。 */
+    fun selectVideoSenderDisplay(displayId: Long)
+
     /** 主控端：开始接收并解码；[renderTarget] 为平台图层指针（macOS 为 CALayer *），0 只解码。已开始时只更换渲染目标。 */
     fun startVideoReceiver(renderTarget: Long)
 
@@ -218,6 +241,10 @@ const val PEER_STATE_CLOSED: Int = 5
 const val PATH_LAN_DIRECT: Int = 0
 const val PATH_P2P: Int = 1
 const val PATH_RELAY: Int = 2
+
+/** 一次最多取的显示器数量：再多的显示器桌面也极少见，多出的不列出。 */
+internal const val MAX_DISPLAYS: Int = 16
+
 const val VIDEO_SOURCE_SCREEN: Int = 0
 const val VIDEO_SOURCE_TEST_PATTERN: Int = 1
 

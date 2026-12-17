@@ -140,4 +140,6 @@
     <string name="settings_lan_direct">允许局域网发现与直连</string>
     <string name="settings_lan_direct_hint">同一局域网内的设备可以发现本机并直接连接，不经过服务器；连接仍需临时密码。</string>
     <string name="approval_subtitle_lan">%1$s · 局域网 %2$s</string>
+    <!-- 多显示器切换（docs/04 §7）：1 为主显示器，其余按桌面上从左到右 -->
+    <string name="remote_displays">显示器</string>
 </resources>

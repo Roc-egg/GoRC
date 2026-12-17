@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,6 +39,7 @@ import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.remote_disconnect
+import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_link_connecting
 import gorc.shared.generated.resources.remote_safety_number
 import gorc.shared.generated.resources.remote_secure_established
@@ -55,6 +59,7 @@ import org.jetbrains.compose.resources.stringResource
  * 进入本页时端到端加密握手已经完成（[safetyNumber] 为双方身份的安全码）；[link] 在加密会话上建立 WebRTC 连接，
  * 核对 DTLS 指纹后画面由原生引擎直接渲染到平台图层（[RemoteVideoSurface]），视频帧不经过 Kotlin。
  * 桌面上画面是重量级图层，会盖住叠放在同一区域的 Compose 内容，所以工具栏放在画面上方而不是悬浮在画面上（Spike S3），
+ * 被控端有多块显示器时工具栏显示“显示器 1 2 …”（1 为主显示器，其余按桌面上从左到右，docs/04 §7），选中后画面与键鼠一起切换。
  * 统计也是工具栏下的一行而不是浮层：解码尺寸与帧率取本机统计，目标帧率与码率取被控端经 gorc-control 报告的编码参数。
  * [viewOnly] 以被控端实际授予的权限为准（没有操控权限即为仅查看）。[link] 为 null 表示本机没有传输实现。
  */
@@ -71,6 +76,7 @@ fun RemoteScreen(
     val state by (link?.state ?: NoLink).collectAsState()
     val connected = state as? LinkState.Connected
     val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
+    val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
     var firstFrame by remember(link) { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var decoded by remember(link) { mutableStateOf(DecodeSample()) }
@@ -119,6 +125,9 @@ fun RemoteScreen(
                     Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box(modifier = Modifier.weight(1f))
+                remoteDisplays?.takeIf { it.displays.size > 1 }?.let { list ->
+                    DisplaySelector(list, onSelect = { index -> link?.selectDisplay(index) })
+                }
                 QualityModeSelector(selected = qualityMode, onSelect = onQualityModeChange)
                 TextButton(onClick = { showStats = !showStats }) { Text(stringResource(Res.string.remote_stats)) }
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.remote_disconnect)) }
@@ -162,6 +171,32 @@ fun RemoteScreen(
     }
 }
 
+/** 被控端的显示器：按序号显示（1 为主显示器），当前看的那块选中。 */
+@Composable
+private fun DisplaySelector(
+    list: ControlMessage.DisplayList,
+    onSelect: (Int) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(Res.string.remote_displays),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SingleChoiceSegmentedButtonRow {
+            list.displays.forEachIndexed { position, display ->
+                SegmentedButton(
+                    selected = display.index == list.active,
+                    onClick = { if (display.index != list.active) onSelect(display.index) },
+                    shape = SegmentedButtonDefaults.itemShape(position, list.displays.size),
+                ) {
+                    Text("${display.index + 1}")
+                }
+            }
+        }
+    }
+}
+
 /** 一秒内的解码帧数与最近一次解码输出的尺寸。 */
 private data class DecodeSample(
     val fps: Int = 0,
@@ -190,6 +225,8 @@ private fun statsLine(
 private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)
 
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
+
+private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)
 
 private const val FIRST_FRAME_POLL_MILLIS = 250L
 

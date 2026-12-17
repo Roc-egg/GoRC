@@ -87,6 +87,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     enable_language(OBJCXX)
     set(GORC_APPLE_VIDEO_SOURCES
+        engine/src/platform/apple/display_macos.mm
         engine/src/platform/apple/h264_encoder_apple.mm
         engine/src/platform/apple/video_source_macos.mm
         engine/src/platform/apple/video_renderer_apple.mm)
@@ -99,6 +100,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 elseif(WIN32)
     target_sources(gorc_engine PRIVATE
         engine/src/platform/windows/win_common.cpp
+        engine/src/platform/windows/display_windows.cpp
         engine/src/platform/windows/d3d11_video.cpp
         engine/src/platform/windows/h264_encoder_mf.cpp
         engine/src/platform/windows/h264_decoder_mf.cpp
