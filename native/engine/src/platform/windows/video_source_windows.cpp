@@ -271,21 +271,29 @@ private:
                 readback_.Reset();
             }
         }
-        if (!gpuConvert_) {
-            desc.Width = static_cast<UINT>(sourceWidth);
-            desc.Height = static_cast<UINT>(sourceHeight);
-            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.MiscFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            hr = device_->CreateTexture2D(&desc, nullptr, &readback_);
-            if (FAILED(hr)) {
-                log::warn(kTag, "创建读回纹理失败（" + gorc::win::hresultText(hr) + "）");
-                return false;
-            }
-            cpuFrame_.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 3 / 2);
+        return gpuConvert_ || enableCpuConversion(sourceWidth, sourceHeight, width, height);
+    }
+
+    /** CPU 转换路径：整幅桌面读回系统内存，在 CPU 上缩放并转 NV12。 */
+    bool enableCpuConversion(int sourceWidth, int sourceHeight, int width, int height) {
+        gpuConvert_ = false;
+        nv12_.Reset();
+        readback_.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(sourceWidth);
+        desc.Height = static_cast<UINT>(sourceHeight);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &readback_);
+        if (FAILED(hr)) {
+            log::warn(kTag, "创建读回纹理失败（" + gorc::win::hresultText(hr) + "）");
+            return false;
         }
+        cpuFrame_.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 3 / 2);
         return true;
     }
 
@@ -363,7 +371,13 @@ private:
         if (gpuConvert_) {
             const RECT source{0, 0, sourceWidth_, sourceHeight_};
             const RECT dest{0, 0, encodedWidth_, encodedHeight_};
-            if (!blitter_->blit(composed_.Get(), 0, source, nv12_.Get(), dest)) return;
+            if (blitter_->blit(composed_.Get(), 0, source, nv12_.Get(), dest) != gorc::win::BlitResult::Ok) {
+                // 驱动不接受这组纹理（失败的步骤已由 VideoBlitter 记录）：改走 CPU，保证有画面。
+                log::warn(kTag, "显卡视频处理器无法转换桌面画面，改用 CPU 转换（CPU 占用较高）");
+                if (!enableCpuConversion(sourceWidth_, sourceHeight_, encodedWidth_, encodedHeight_)) return;
+            }
+        }
+        if (gpuConvert_) {
             context_->CopyResource(readback_.Get(), nv12_.Get());
             if (FAILED(context_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
             const auto *luma = static_cast<const uint8_t *>(mapped.pData);

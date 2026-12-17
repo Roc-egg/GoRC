@@ -7,6 +7,8 @@
 // - 渲染目标可以随时更换或清空：Canvas removeNotify 之前 Kotlin 会清空，这里在调用线程上同步释放旧交换链，
 //   之后不再碰那个 HWND。没有渲染目标时只解码（诊断与测试），不创建 D3D 设备。
 // - 窗口缩放而画面静止时，100 ms 内按新尺寸重画最后一帧。
+// - 显卡视频处理器对纹理的要求因驱动而异：输出视图建不起来就经中间纹理，输入视图建不起来就换纹理绑定方式，
+//   都不行退回 CPU 缩放与颜色转换，保证有画面（失败的步骤记日志，便于后续针对性优化）。
 #include "platform/windows/win_common.hpp"
 
 #include <d3d11.h>
@@ -20,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -45,6 +48,51 @@ constexpr double kKeyframeRequestInterval = 0.3;
 constexpr auto kIdleWake = std::chrono::milliseconds(100);
 /** 接收队列上限：解码长时间跟不上时清空，从下一个关键帧继续，不让延迟无限累积。 */
 constexpr size_t kMaxQueuedFrames = 60;
+/**
+ * GPU 路径画面纹理的绑定标志候选：视频处理器输入视图对绑定标志的要求因驱动而异（实测有驱动拒绝只带
+ * SHADER_RESOURCE 的纹理），解码器输出纹理用的 DECODER 最通用，排在最前。
+ */
+constexpr UINT kFrameBindFlags[] = {D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_RENDER_TARGET, 0};
+/** 一帧里 GPU 路径最多尝试几次（换输出方式、换纹理绑定方式）。 */
+constexpr int kMaxGpuAttempts = 6;
+
+uint8_t clampByte(int value) { return static_cast<uint8_t>(std::clamp(value, 0, 255)); }
+
+/**
+ * CPU 兜底的 NV12（BT.709 limited）→ BGRA：把 visible 区域就近采样缩放到 canvas 的 dest 区域，
+ * canvas 其余部分由调用方预先清零（黑边）。frame 为紧凑排列，行跨度等于 frameWidth。
+ */
+void convertNv12ToBgra(const uint8_t *frame, int frameWidth, int frameHeight, const RECT &visible, uint8_t *canvas,
+                       UINT canvasWidth, const RECT &dest) {
+    const LONG destWidth = dest.right - dest.left;
+    const LONG destHeight = dest.bottom - dest.top;
+    const LONG visibleWidth = visible.right - visible.left;
+    const LONG visibleHeight = visible.bottom - visible.top;
+    if (destWidth <= 0 || destHeight <= 0 || visibleWidth <= 0 || visibleHeight <= 0) return;
+    const auto pitch = static_cast<size_t>(frameWidth);
+    const uint8_t *chroma = frame + pitch * static_cast<size_t>(frameHeight);
+    std::vector<size_t> columns(static_cast<size_t>(destWidth));
+    for (LONG x = 0; x < destWidth; ++x) {
+        columns[static_cast<size_t>(x)] = static_cast<size_t>(visible.left + x * visibleWidth / destWidth);
+    }
+    for (LONG y = 0; y < destHeight; ++y) {
+        const auto sourceY = static_cast<size_t>(visible.top + y * visibleHeight / destHeight);
+        const uint8_t *lumaRow = frame + sourceY * pitch;
+        const uint8_t *chromaRow = chroma + (sourceY / 2) * pitch;
+        uint8_t *out = canvas + (static_cast<size_t>(dest.top + y) * canvasWidth + static_cast<size_t>(dest.left)) * 4;
+        for (const size_t sourceX : columns) {
+            const size_t pair = sourceX & ~static_cast<size_t>(1);
+            const int c = lumaRow[sourceX] - 16;
+            const int d = chromaRow[pair] - 128;
+            const int e = chromaRow[pair + 1] - 128;
+            out[0] = clampByte((298 * c + 541 * d + 128) / 256);
+            out[1] = clampByte((298 * c - 55 * d - 136 * e + 128) / 256);
+            out[2] = clampByte((298 * c + 459 * e + 128) / 256);
+            out[3] = 255;
+            out += 4;
+        }
+    }
+}
 
 /** 等比缩放并居中（与主控端输入坐标的换算方式一致：RemoteInputForwarder）。 */
 RECT aspectFit(LONG contentWidth, LONG contentHeight, UINT targetWidth, UINT targetHeight) {
@@ -199,12 +247,33 @@ private:
         counters_->width.store(frame.visibleWidth);
         counters_->height.store(frame.visibleHeight);
         std::lock_guard<std::mutex> lock(presentMutex_);
-        if (target_ == nullptr || !ensureDevice()) return;
-        upload(frame);
+        if (target_ == nullptr) return;  // 只解码（诊断与测试），不碰显卡
+        storeFrame(frame);
         present();
     }
 
     // ---- 以下在 presentMutex_ 下调用 ----
+
+    /** 留一份紧凑排列的 NV12：GPU 路径换纹理重传、CPU 路径转换、窗口缩放时重画都从这里取。 */
+    void storeFrame(const H264DecoderMf::Frame &frame) {
+        const auto width = static_cast<size_t>(frame.bufferWidth);
+        const auto height = static_cast<size_t>(frame.bufferHeight);
+        lastFrame_.resize(width * height * 3 / 2);
+        for (size_t row = 0; row < height; ++row) {
+            std::memcpy(lastFrame_.data() + row * width, frame.data + row * frame.pitch, width);
+        }
+        const uint8_t *sourceChroma = frame.data + frame.pitch * height;
+        uint8_t *chroma = lastFrame_.data() + width * height;
+        for (size_t row = 0; row < height / 2; ++row) {
+            std::memcpy(chroma + row * width, sourceChroma + row * frame.pitch, width);
+        }
+        frameWidth_ = frame.bufferWidth;
+        frameHeight_ = frame.bufferHeight;
+        visible_ = RECT{frame.visibleLeft, frame.visibleTop, frame.visibleLeft + frame.visibleWidth,
+                        frame.visibleTop + frame.visibleHeight};
+        hasFrame_ = true;
+        frameUploaded_ = false;
+    }
 
     bool ensureDevice() {
         if (device_) return true;
@@ -219,22 +288,22 @@ private:
         return true;
     }
 
-    bool createFrameTextures(int width, int height) {
+    /** GPU 路径的 NV12 画面纹理：视频处理器对输入纹理绑定标志的要求因驱动而异，从 bindIndex_ 起依次尝试。 */
+    bool createFrameTexture() {
         frameTexture_.Reset();
         uploadTexture_.Reset();
-        hasFrame_ = false;
+        frameUploaded_ = false;
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = static_cast<UINT>(width);
-        desc.Height = static_cast<UINT>(height);
+        desc.Width = static_cast<UINT>(frameWidth_);
+        desc.Height = static_cast<UINT>(frameHeight_);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_NV12;
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
-        // 视频处理器的输入纹理：不同驱动接受的绑定标志不同，依次尝试。
         HRESULT hr = E_FAIL;
-        for (const UINT bind : {static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE), static_cast<UINT>(D3D11_BIND_DECODER), 0u}) {
-            desc.BindFlags = bind;
+        for (; bindIndex_ < std::size(kFrameBindFlags); ++bindIndex_) {
+            desc.BindFlags = kFrameBindFlags[bindIndex_];
             hr = device_->CreateTexture2D(&desc, nullptr, &frameTexture_);
             if (SUCCEEDED(hr)) break;
         }
@@ -250,34 +319,97 @@ private:
             uploadTexture_.Reset();
             return false;
         }
-        textureWidth_ = width;
-        textureHeight_ = height;
+        textureWidth_ = frameWidth_;
+        textureHeight_ = frameHeight_;
         return true;
     }
 
-    void upload(const H264DecoderMf::Frame &frame) {
-        if ((!frameTexture_ || textureWidth_ != frame.bufferWidth || textureHeight_ != frame.bufferHeight) &&
-            !createFrameTextures(frame.bufferWidth, frame.bufferHeight)) {
-            return;
-        }
+    bool uploadFrame() {
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context_->Map(uploadTexture_.Get(), 0, D3D11_MAP_WRITE, 0, &mapped))) return;
+        if (FAILED(context_->Map(uploadTexture_.Get(), 0, D3D11_MAP_WRITE, 0, &mapped))) return false;
         auto *luma = static_cast<uint8_t *>(mapped.pData);
-        const auto width = static_cast<size_t>(frame.bufferWidth);
-        const auto height = static_cast<size_t>(frame.bufferHeight);
+        const auto width = static_cast<size_t>(frameWidth_);
+        const auto height = static_cast<size_t>(frameHeight_);
         const size_t rowPitch = mapped.RowPitch;
         // D3D11 的 NV12 映射：UV 平面紧跟在 Y 平面之后（RowPitch × 高度处），行跨度相同。
-        for (size_t row = 0; row < height; ++row) std::memcpy(luma + row * rowPitch, frame.data + row * frame.pitch, width);
+        for (size_t row = 0; row < height; ++row) {
+            std::memcpy(luma + row * rowPitch, lastFrame_.data() + row * width, width);
+        }
         uint8_t *chroma = luma + rowPitch * height;
-        const uint8_t *sourceChroma = frame.data + frame.pitch * height;
+        const uint8_t *sourceChroma = lastFrame_.data() + width * height;
         for (size_t row = 0; row < height / 2; ++row) {
-            std::memcpy(chroma + row * rowPitch, sourceChroma + row * frame.pitch, width);
+            std::memcpy(chroma + row * rowPitch, sourceChroma + row * width, width);
         }
         context_->Unmap(uploadTexture_.Get(), 0);
         context_->CopyResource(frameTexture_.Get(), uploadTexture_.Get());
-        visible_ = RECT{frame.visibleLeft, frame.visibleTop, frame.visibleLeft + frame.visibleWidth,
-                        frame.visibleTop + frame.visibleHeight};
-        hasFrame_ = true;
+        frameUploaded_ = true;
+        return true;
+    }
+
+    ID3D11Texture2D *ensureIntermediate(UINT width, UINT height) {
+        if (intermediate_ && intermediateWidth_ == width && intermediateHeight_ == height) return intermediate_.Get();
+        intermediate_.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(device_->CreateTexture2D(&desc, nullptr, &intermediate_))) {
+            intermediate_.Reset();
+            return nullptr;
+        }
+        intermediateWidth_ = width;
+        intermediateHeight_ = height;
+        return intermediate_.Get();
+    }
+
+    /**
+     * GPU 路径：视频处理器把画面缩放、转色后画进交换链缓冲。按失败的步骤调整——输出视图建不起来就经中间纹理再复制，
+     * 输入视图建不起来就换一种纹理绑定方式；都不行返回 false，由调用方退回 CPU 路径。
+     */
+    bool presentGpu(ID3D11Texture2D *backBuffer, UINT width, UINT height, const RECT &dest) {
+        if (!blitter_->configure(static_cast<UINT>(frameWidth_), static_cast<UINT>(frameHeight_), DXGI_FORMAT_NV12,
+                                 width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+            return false;
+        }
+        for (int attempt = 0; attempt < kMaxGpuAttempts; ++attempt) {
+            if ((!frameTexture_ || textureWidth_ != frameWidth_ || textureHeight_ != frameHeight_) &&
+                !createFrameTexture()) {
+                return false;
+            }
+            if (!frameUploaded_ && !uploadFrame()) return false;
+            ID3D11Texture2D *output = useIntermediate_ ? ensureIntermediate(width, height) : backBuffer;
+            if (output == nullptr) return false;
+            const gorc::win::BlitResult result = blitter_->blit(frameTexture_.Get(), 0, visible_, output, dest);
+            if (result == gorc::win::BlitResult::Ok) {
+                if (useIntermediate_) context_->CopyResource(backBuffer, output);
+                return true;
+            }
+            if (result == gorc::win::BlitResult::OutputViewFailed && !useIntermediate_) {
+                useIntermediate_ = true;
+                log::info(kTag, "交换链缓冲不能直接作视频处理器输出，改经中间纹理");
+                continue;
+            }
+            if (result == gorc::win::BlitResult::InputViewFailed && bindIndex_ + 1 < std::size(kFrameBindFlags)) {
+                ++bindIndex_;
+                log::info(kTag, "换一种画面纹理绑定方式重试（第 " + std::to_string(bindIndex_ + 1) + " 种）");
+                frameTexture_.Reset();
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /** CPU 兜底：在 CPU 上缩放并转成 BGRA，直接写进交换链缓冲。画质与性能都不如 GPU 路径，但不挑显卡驱动。 */
+    void presentCpu(ID3D11Texture2D *backBuffer, UINT width, UINT height, const RECT &dest) {
+        canvas_.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 0);
+        convertNv12ToBgra(lastFrame_.data(), frameWidth_, frameHeight_, visible_, canvas_.data(), width, dest);
+        context_->UpdateSubresource(backBuffer, 0, nullptr, canvas_.data(), width * 4, 0);
     }
 
     bool clientSize(UINT &width, UINT &height) const {
@@ -349,18 +481,20 @@ private:
         }
     }
 
+    /** 丢掉整套显卡对象（设备丢失、渲染器停止）；最近一帧的 CPU 副本保留，设备重建后可以立即重画。 */
     void releaseDevice() {
         releaseSwapChain();
         frameTexture_.Reset();
         uploadTexture_.Reset();
+        intermediate_.Reset();
         blitter_.reset();
         context_.Reset();
         device_.Reset();
-        hasFrame_ = false;
+        frameUploaded_ = false;
     }
 
     void present() {
-        if (target_ == nullptr || !hasFrame_ || !device_ || !blitter_) return;
+        if (target_ == nullptr || !hasFrame_ || !ensureDevice()) return;
         UINT width = 0;
         UINT height = 0;
         if (!clientSize(width, height)) return;
@@ -375,16 +509,18 @@ private:
             swapWidth_ = width;
             swapHeight_ = height;
         }
-        if (!blitter_->configure(static_cast<UINT>(textureWidth_), static_cast<UINT>(textureHeight_), DXGI_FORMAT_NV12,
-                                 width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
-            return;
-        }
         ComPtr<ID3D11Texture2D> backBuffer;
         if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) return;
         const RECT dest = aspectFit(visible_.right - visible_.left, visible_.bottom - visible_.top, width, height);
-        const bool drawn = blitter_->blit(frameTexture_.Get(), 0, visible_, backBuffer.Get(), dest);
+        if (!cpuPath_ && !presentGpu(backBuffer.Get(), width, height, dest)) {
+            cpuPath_ = true;
+            frameTexture_.Reset();
+            uploadTexture_.Reset();
+            intermediate_.Reset();
+            log::warn(kTag, "显卡视频处理器无法呈现画面，改用 CPU 缩放与颜色转换（CPU 占用较高）");
+        }
+        if (cpuPath_) presentCpu(backBuffer.Get(), width, height, dest);
         backBuffer.Reset();
-        if (!drawn) return;
         const HRESULT hr = swapChain_->Present(0, 0);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             // 显卡驱动更新、TDR 等：丢掉整套设备，下一帧重建。
@@ -394,7 +530,8 @@ private:
         }
         if (!loggedFirstPresent_) {
             loggedFirstPresent_ = true;
-            log::info(kTag, "首帧已呈现到窗口");
+            log::info(kTag, std::string("首帧已呈现到窗口（") + (cpuPath_ ? "CPU" : useIntermediate_ ? "GPU，经中间纹理" : "GPU") +
+                                "）");
         }
     }
 
@@ -419,12 +556,23 @@ private:
     ComPtr<IDXGISwapChain1> swapChain_;
     UINT swapWidth_ = 0;
     UINT swapHeight_ = 0;
-    ComPtr<ID3D11Texture2D> frameTexture_;
-    ComPtr<ID3D11Texture2D> uploadTexture_;
-    int textureWidth_ = 0;
-    int textureHeight_ = 0;
+    std::vector<uint8_t> lastFrame_;  // 最近一帧 NV12，紧凑排列（行跨度 = 缓冲宽度）
+    int frameWidth_ = 0;
+    int frameHeight_ = 0;
     RECT visible_{};
     bool hasFrame_ = false;
+    bool frameUploaded_ = false;
+    ComPtr<ID3D11Texture2D> frameTexture_;   // GPU 路径：视频处理器的输入
+    ComPtr<ID3D11Texture2D> uploadTexture_;  // GPU 路径：上传用的暂存纹理
+    ComPtr<ID3D11Texture2D> intermediate_;   // GPU 路径：交换链缓冲不能直接作输出时的中间纹理
+    UINT intermediateWidth_ = 0;
+    UINT intermediateHeight_ = 0;
+    int textureWidth_ = 0;
+    int textureHeight_ = 0;
+    size_t bindIndex_ = 0;
+    bool useIntermediate_ = false;
+    bool cpuPath_ = false;
+    std::vector<uint8_t> canvas_;  // CPU 路径：窗口大小的 BGRA
     bool deviceFailed_ = false;
     bool loggedSwapChainFailure_ = false;
     bool loggedFirstPresent_ = false;

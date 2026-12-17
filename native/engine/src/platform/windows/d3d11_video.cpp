@@ -80,8 +80,8 @@ bool VideoBlitter::configure(UINT inputWidth, UINT inputHeight, DXGI_FORMAT inpu
     }
     if (SUCCEEDED(hr)) hr = videoDevice_->CreateVideoProcessor(enumerator_.Get(), 0, &processor_);
     if (FAILED(hr)) {
-        if (!loggedFailure_) {
-            loggedFailure_ = true;
+        if (!loggedConfigureFailure_) {
+            loggedConfigureFailure_ = true;
             log::info(kTag, "显卡视频处理器不可用（" + hresultText(hr) + "）");
         }
         processor_.Reset();
@@ -107,38 +107,41 @@ bool VideoBlitter::configure(UINT inputWidth, UINT inputHeight, DXGI_FORMAT inpu
     return true;
 }
 
-bool VideoBlitter::blit(ID3D11Texture2D *input, UINT arraySlice, const RECT &source, ID3D11Texture2D *output,
-                        const RECT &dest) {
-    if (!processor_) return false;
+BlitResult VideoBlitter::blit(ID3D11Texture2D *input, UINT arraySlice, const RECT &source, ID3D11Texture2D *output,
+                              const RECT &dest) {
+    if (!processor_) return BlitResult::NotConfigured;
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDesc{};
     inputDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
     inputDesc.Texture2D.MipSlice = 0;
     inputDesc.Texture2D.ArraySlice = arraySlice;
     ComPtr<ID3D11VideoProcessorInputView> inputView;
     HRESULT hr = videoDevice_->CreateVideoProcessorInputView(input, enumerator_.Get(), &inputDesc, &inputView);
+    if (FAILED(hr)) return fail(BlitResult::InputViewFailed, "创建输入视图", hr);
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputDesc{};
     outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
     outputDesc.Texture2D.MipSlice = 0;
     ComPtr<ID3D11VideoProcessorOutputView> outputView;
-    if (SUCCEEDED(hr)) hr = videoDevice_->CreateVideoProcessorOutputView(output, enumerator_.Get(), &outputDesc, &outputView);
-    if (SUCCEEDED(hr)) {
-        const RECT target{0, 0, static_cast<LONG>(outputWidth_), static_cast<LONG>(outputHeight_)};
-        videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &source);
-        videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &dest);
-        videoContext_->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &target);
-        D3D11_VIDEO_PROCESSOR_STREAM stream{};
-        stream.Enable = TRUE;
-        stream.pInputSurface = inputView.Get();
-        hr = videoContext_->VideoProcessorBlt(processor_.Get(), outputView.Get(), 0, 1, &stream);
+    hr = videoDevice_->CreateVideoProcessorOutputView(output, enumerator_.Get(), &outputDesc, &outputView);
+    if (FAILED(hr)) return fail(BlitResult::OutputViewFailed, "创建输出视图", hr);
+    const RECT target{0, 0, static_cast<LONG>(outputWidth_), static_cast<LONG>(outputHeight_)};
+    videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &source);
+    videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &dest);
+    videoContext_->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &target);
+    D3D11_VIDEO_PROCESSOR_STREAM stream{};
+    stream.Enable = TRUE;
+    stream.pInputSurface = inputView.Get();
+    hr = videoContext_->VideoProcessorBlt(processor_.Get(), outputView.Get(), 0, 1, &stream);
+    if (FAILED(hr)) return fail(BlitResult::BltFailed, "转换", hr);
+    return BlitResult::Ok;
+}
+
+BlitResult VideoBlitter::fail(BlitResult result, const char *step, HRESULT hr) {
+    const unsigned bit = 1u << static_cast<unsigned>(result);
+    if ((loggedBlitFailures_ & bit) == 0) {
+        loggedBlitFailures_ |= bit;
+        log::warn(kTag, std::string("视频处理器") + step + "失败（" + hresultText(hr) + "）");
     }
-    if (FAILED(hr)) {
-        if (!loggedFailure_) {
-            loggedFailure_ = true;
-            log::warn(kTag, "视频处理器转换失败（" + hresultText(hr) + "），后续同类错误不再记录");
-        }
-        return false;
-    }
-    return true;
+    return result;
 }
 
 }  // namespace gorc::win
