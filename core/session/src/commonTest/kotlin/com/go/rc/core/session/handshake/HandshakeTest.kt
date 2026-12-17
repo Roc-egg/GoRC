@@ -5,7 +5,6 @@ import com.go.rc.core.crypto.IdentityKeyStore
 import com.go.rc.core.crypto.Spake2Plus
 import com.go.rc.core.crypto.platformCryptoProvider
 import com.go.rc.core.crypto.platformIdentityKeyStore
-import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.PeerMessage
@@ -43,7 +42,7 @@ class HandshakeTest {
             val session = assertIs<HandshakeOutcome.Established>(outcome).session
             assertEquals(1, env.approvals.size, "认证通过后应弹出一次确认窗口")
             val request = env.approvals.single()
-            assertEquals(CONTROLLER_ID, request.peerDeviceId)
+            assertEquals(PeerAddress.Relay(CONTROLLER_ID), request.peer)
             assertEquals(session.safetyNumber, request.safetyNumber, "两端的安全码应一致")
             assertEquals(setOf(SessionPermission.VIEW_SCREEN, SessionPermission.CONTROL_INPUT), session.granted)
 

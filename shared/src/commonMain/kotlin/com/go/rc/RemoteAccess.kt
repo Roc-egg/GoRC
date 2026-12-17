@@ -5,12 +5,12 @@ import com.go.rc.core.crypto.CryptoProvider
 import com.go.rc.core.crypto.PasswordVerifier
 import com.go.rc.core.crypto.Spake2Plus
 import com.go.rc.core.log.Log
-import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.PeerMessage
 import com.go.rc.core.session.handshake.ApprovalPrompt
 import com.go.rc.core.session.handshake.ApprovalRequest
+import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerEnvelope
 import com.go.rc.core.session.handshake.PeerTransport
 import com.go.rc.core.signal.SignalClient
@@ -31,17 +31,19 @@ internal class SignalPeerTransport(
     private val signal: SignalClient,
 ) : PeerTransport {
     override suspend fun send(
-        to: DeviceId,
+        to: PeerAddress,
         message: PeerMessage,
-    ): Boolean =
-        try {
-            signal.sendRelay(to, message)
+    ): Boolean {
+        val target = (to as? PeerAddress.Relay)?.deviceId ?: return false
+        return try {
+            signal.sendRelay(target, message)
         } catch (e: IllegalArgumentException) {
             Log.w(LOG_TAG, e) { "对端消息超过信令消息上限，未发送" }
             false
         }
+    }
 
-    override val incoming: Flow<PeerEnvelope> = signal.relays.map { PeerEnvelope(it.from, it.message) }
+    override val incoming: Flow<PeerEnvelope> = signal.relays.map { PeerEnvelope(PeerAddress.Relay(it.from), it.message) }
 
     private companion object {
         const val LOG_TAG = "app"
@@ -126,7 +128,7 @@ internal class ApprovalBridge : ApprovalPrompt {
     }
 }
 
-/** 发给对方显示的本机名称；还没有“设备名称”设置，先用平台名。 */
+/** 宿主取不到计算机名时发给对方显示的本机名称（还没有“设备名称”设置）。 */
 internal fun DevicePlatform.defaultDeviceName(): String =
     when (this) {
         DevicePlatform.ANDROID -> "Android"

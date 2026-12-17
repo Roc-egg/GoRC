@@ -1,10 +1,10 @@
 package com.go.rc.core.signal
 
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.CloseReason
+import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 
-/** 一条 WebSocket 文本连接；每条文本帧是一条 `SignalMessage` JSON（docs/03 §5.1）。 */
+/** 一条 WebSocket 文本连接；每条文本帧是一条 JSON（服务器信令为 `SignalMessage`，docs/03 §5.1；局域网直连见 §10）。 */
 interface SignalConnection {
     /** 收到的文本帧；对方关闭时正常结束，网络错误时抛出异常。只能收集一次。 */
     val incoming: Flow<String>
@@ -51,8 +51,9 @@ internal const val MAX_FRAME_BYTES = 128L * 1024
 /** 平台实现：带 [WebSockets] 插件的 HttpClient。 */
 internal expect fun signalHttpClient(): HttpClient
 
-private class KtorSignalConnection(
-    private val session: DefaultClientWebSocketSession,
+/** 客户端与（局域网直连的）服务端会话共用。 */
+internal class KtorSignalConnection(
+    private val session: DefaultWebSocketSession,
 ) : SignalConnection {
     // 超过上限的文本帧直接丢弃：不是所有引擎都支持在协议层设置帧上限（见 signalHttpClient）。
     override val incoming: Flow<String> =

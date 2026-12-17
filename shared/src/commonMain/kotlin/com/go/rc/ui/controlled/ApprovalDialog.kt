@@ -21,12 +21,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.go.rc.PendingApproval
 import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.ui.components.label
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.approval_accept_countdown
 import gorc.shared.generated.resources.approval_decline
 import gorc.shared.generated.resources.approval_safety_number
 import gorc.shared.generated.resources.approval_subtitle
+import gorc.shared.generated.resources.approval_subtitle_lan
 import gorc.shared.generated.resources.approval_title
 import gorc.shared.generated.resources.approval_warning
 import kotlinx.coroutines.delay
@@ -59,12 +61,13 @@ internal fun ApprovalDialog(pending: PendingApproval) {
         title = { Text(stringResource(Res.string.approval_title, request.peerName)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 经服务器时显示服务器认证的设备码；局域网直连时对方声称的设备码未经认证，改显示它的 IP（docs/03 §10）。
+                val platform = stringResource(request.peerPlatform.label)
                 Text(
-                    stringResource(
-                        Res.string.approval_subtitle,
-                        stringResource(request.peerPlatform.label),
-                        request.peerDeviceId.formatted(),
-                    ),
+                    when (val peer = request.peer) {
+                        is PeerAddress.Relay -> stringResource(Res.string.approval_subtitle, platform, peer.deviceId.formatted())
+                        is PeerAddress.Lan -> stringResource(Res.string.approval_subtitle_lan, platform, peer.host)
+                    },
                 )
                 Text(
                     stringResource(Res.string.approval_safety_number, request.safetyNumber),

@@ -14,6 +14,9 @@ import com.go.rc.core.log.LogSink
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.protocol.LanMessage
+import com.go.rc.core.protocol.ProtocolVersion
+import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.rtc.RtcEngine
 import com.go.rc.core.rtc.platformRtcEngine
 import com.go.rc.core.session.CloseReason
@@ -21,17 +24,27 @@ import com.go.rc.core.session.handshake.ControlledEndpoint
 import com.go.rc.core.session.handshake.ControllerHandshake
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
+import com.go.rc.core.session.handshake.LanOpenResult
+import com.go.rc.core.session.handshake.LanPeerTransport
 import com.go.rc.core.session.handshake.LocalDevice
+import com.go.rc.core.session.handshake.MultiPeerTransport
+import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerHub
 import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.LocalCapabilities
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.KtorSignalTransport
+import com.go.rc.core.signal.LanAddress
+import com.go.rc.core.signal.LanAdvertisement
+import com.go.rc.core.signal.LanDevice
+import com.go.rc.core.signal.LanNetwork
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.core.signal.SignalClient
 import com.go.rc.core.signal.SignalFailure
 import com.go.rc.core.signal.SignalState
 import com.go.rc.core.signal.ktorSignalTransport
+import com.go.rc.core.signal.lanFingerprint
+import com.go.rc.core.signal.platformLanNetwork
 import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.core.storage.RollingFileLogSink
 import com.go.rc.core.storage.platformDocumentStore
@@ -39,18 +52,25 @@ import com.go.rc.core.storage.platformSecretStore
 import com.go.rc.data.AssignedDeviceIdRepository
 import com.go.rc.data.RecentConnectionsRepository
 import com.go.rc.data.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -78,6 +98,15 @@ internal sealed interface SelfTestResult {
     data class Failed(
         val code: Int,
     ) : SelfTestResult
+}
+
+/** 主控端局域网直连的结果：连不上时调用方可以改经服务器重试。 */
+internal sealed interface LanConnectResult {
+    data object Unreachable : LanConnectResult
+
+    class Done(
+        val outcome: HandshakeOutcome,
+    ) : LanConnectResult
 }
 
 /** 信令连接的目标模式，由设置决定。 */
@@ -185,11 +214,29 @@ internal class AppServices(
             null
         }
 
-    /** 经信令 relay 收发握手与会话消息。 */
-    private val hub: PeerHub? = signal?.let { PeerHub(SignalPeerTransport(it), scope) }
+    /** 局域网发现与直连信令（ADR-024）；桌面以外的平台暂不支持，为 null。 */
+    private val lanNetwork: LanNetwork? =
+        identity?.let {
+            try {
+                platformLanNetwork()
+            } catch (e: Exception) {
+                Log.w(LOG_TAG, e) { "局域网直连不可用" }
+                null
+            }
+        }
+
+    /** 局域网直连上的对端消息：被控端接受入站连接，主控端经 [transport] 建连。 */
+    private val lan: LanPeerTransport? = lanNetwork?.let { LanPeerTransport(transport, ::lanHello, scope) }
+
+    /** 经信令 relay 与局域网直连收发握手与会话消息；两条路径的被控端共用同一个 [ControlledEndpoint]（忙碌状态、锁定）。 */
+    private val hub: PeerHub? =
+        if (signal != null || lan != null) PeerHub(MultiPeerTransport(signal?.let(::SignalPeerTransport), lan), scope) else null
+
+    /** 发给对方显示的本机名称。 */
+    private val deviceName: String = environment.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: environment.platform.defaultDeviceName()
 
     private val localDevice: LocalDevice? =
-        identity?.let { LocalDevice(it, environment.platform.defaultDeviceName(), environment.platform) { signal?.deviceId?.value } }
+        identity?.let { LocalDevice(it, deviceName, environment.platform) { signal?.deviceId?.value } }
 
     private val controller: ControllerHandshake? =
         if (hub != null && crypto != null && localDevice != null) ControllerHandshake(hub, crypto, localDevice, scope) else null
@@ -224,8 +271,41 @@ internal class AppServices(
     /** 本机能否发起加密连接（Web 端握手原语与传输接入前为 false）。 */
     val canConnect: Boolean get() = controller != null && rtc != null
 
+    /** 本机身份指纹（docs/03 §10）：发现列表据此排除自己。 */
+    private val ownFingerprint = MutableStateFlow<String?>(null)
+
+    /** 局域网里发现的其他设备（首页与设备页的“局域网设备”）。 */
+    val lanDevices: StateFlow<List<LanDevice>> =
+        combine(lanNetwork?.devices ?: flowOf(emptyList()), ownFingerprint) { devices, own -> devices.filter { it.fingerprint != own } }
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** 被控端局域网直连的监听端口（未监听为 null）与首选地址。 */
+    private val lanListening = MutableStateFlow<LanAddress?>(null)
+    private val lanMutex = Mutex()
+    private var lanPort: Int? = null
+
     init {
         password?.refresh()
+        if (lanNetwork != null && identity != null && crypto != null) {
+            scope.launch {
+                ownFingerprint.value = lanFingerprint(crypto.sha256(identity.publicKey()))
+                // 主控端：一直浏览局域网（只收不发）；被控端的发布与监听随设置开关（applyLanSettings）。
+                lanNetwork.startBrowsing()
+            }
+            // 连上服务器拿到设备码后重新发布：主控端输入设备码时，局域网里同一设备码的设备优先直连。
+            signal?.let { client ->
+                scope.launch {
+                    client.deviceId.collect { lanMutex.withLock { if (lanPort != null) advertiseLocked() } }
+                }
+            }
+            // 换 Wi-Fi、插拔网线后首页显示的局域网地址跟着变。
+            scope.launch {
+                while (isActive) {
+                    delay(LAN_ADDRESS_REFRESH_MILLIS)
+                    lanMutex.withLock { refreshLanAddress() }
+                }
+            }
+        }
         endpoint?.let { controlled ->
             scope.launch {
                 controlled.start()
@@ -284,13 +364,19 @@ internal class AppServices(
         val handshake = controller ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         val requested = if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
-        return withContext(Dispatchers.Default) { handshake.connect(target, key, password, requested, onStage) }
+        return withContext(Dispatchers.Default) { handshake.connect(PeerAddress.Relay(target), key, password, requested, onStage) }
     }
 
     /** 首页显示的本机设备码与服务器连接状态。 */
     val localDeviceStatus: StateFlow<LocalDeviceStatus> =
-        combine(signalMode, signal?.state ?: flowOf(SignalState.Idle), signal?.deviceId ?: flowOf(null), ::toLocalStatus)
-            .stateIn(scope, SharingStarted.Eagerly, LocalDeviceStatus(deviceId = null, connection = ServerConnection.OFFLINE))
+        combine(
+            signalMode,
+            signal?.state ?: flowOf(SignalState.Idle),
+            signal?.deviceId ?: flowOf(null),
+            lanListening,
+        ) { mode, state, id, lanAddress ->
+            toLocalStatus(mode, state, id).copy(lanAddress = lanAddress)
+        }.stateIn(scope, SharingStarted.Eagerly, LocalDeviceStatus(deviceId = null, connection = ServerConnection.OFFLINE))
 
     /**
      * 按设置连接信令服务器：地址取设置里的 signalServer，空则用内置的 [BuildInfo.DEFAULT_SIGNAL_SERVER]（ADR-020）；
@@ -311,11 +397,143 @@ internal class AppServices(
         if (mode is SignalMode.Enabled) signal?.start(mode.address) else signal?.stop()
     }
 
+    /**
+     * 被控端的局域网发现与直连（docs/03 §10）：设置允许且本机可以被控时监听 `/v1/lan` 并经 mDNS 发布本机，否则停止。
+     * 设置没变时什么也不做。
+     */
+    fun applyLanSettings(settings: AppSettings) {
+        val network = lanNetwork ?: return
+        val transport = lan ?: return
+        val enabled = settings.lanDirect && endpoint != null
+        scope.launch {
+            lanMutex.withLock {
+                val running = lanPort != null
+                if (enabled == running) return@withLock
+                if (enabled) {
+                    val port = network.startServer(LanAddress.DEFAULT_PORT) { transport.accept(it) }
+                    if (port == null) {
+                        Log.w(LOG_TAG) { "局域网直连无法监听端口，只能经服务器连接本机" }
+                        return@withLock
+                    }
+                    lanPort = port
+                    advertiseLocked()
+                    refreshLanAddress()
+                } else {
+                    lanPort = null
+                    network.stopAdvertising()
+                    network.stopServer()
+                    lanListening.value = null
+                }
+            }
+        }
+    }
+
+    /** 发布内容（设备码在连上服务器后才有）变化时重新发布。调用方持有 [lanMutex]。 */
+    private suspend fun advertiseLocked() {
+        val network = lanNetwork ?: return
+        val port = lanPort ?: return
+        val fingerprint = ownFingerprint.value ?: ownFingerprint.first { it != null } ?: return
+        network.advertise(
+            LanAdvertisement(
+                port = port,
+                name = deviceName,
+                platform = environment.platform,
+                fingerprint = fingerprint,
+                deviceId = signal?.deviceId?.value,
+            ),
+        )
+    }
+
+    private fun refreshLanAddress() {
+        val port = lanPort ?: return
+        lanListening.value = lanNetwork?.primaryAddress()?.let { LanAddress(it, port) }
+    }
+
+    /** 被控端的 `lan-hello`（docs/03 §10）；本机不接受被控或已关闭局域网直连时为 null，入站连接直接断开。 */
+    private suspend fun lanHello(): LanMessage.Hello? {
+        if (endpoint == null || lanPort == null) return null
+        val device = localDevice ?: return null
+        return LanMessage.Hello(
+            protocol = ProtocolVersion.CURRENT,
+            publicKey = encodePublicKey(device.identity.publicKey()),
+            name = device.name,
+            platform = device.platform,
+            deviceId = signal?.deviceId?.value,
+        )
+    }
+
+    /**
+     * 主控端局域网直连（docs/03 §10）：连到 [target]、读出 `lan-hello`，在同一条连接上握手。
+     * [expectedFingerprint] 来自发现列表：对方身份指纹与之不一致说明这个地址上已不是所选设备，按连不上处理。
+     * 会话结束或握手失败时关闭连接。
+     */
+    suspend fun connectLan(
+        target: LanAddress,
+        expectedFingerprint: String?,
+        password: String,
+        viewOnly: Boolean,
+        onStage: (HandshakeStage) -> Unit,
+    ): LanConnectResult {
+        val transport = lan ?: return LanConnectResult.Unreachable
+        val handshake = controller ?: return LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR))
+        val primitives = crypto ?: return LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR))
+        return withContext(Dispatchers.Default) {
+            when (val opened = transport.open(target)) {
+                LanOpenResult.Unreachable -> {
+                    LanConnectResult.Unreachable
+                }
+
+                LanOpenResult.Incompatible -> {
+                    LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.PROTOCOL_UNSUPPORTED))
+                }
+
+                is LanOpenResult.Opened -> {
+                    connectOpened(transport, handshake, primitives, opened, expectedFingerprint, password, viewOnly, onStage)
+                }
+            }
+        }
+    }
+
+    private suspend fun connectOpened(
+        transport: LanPeerTransport,
+        handshake: ControllerHandshake,
+        primitives: CryptoProvider,
+        opened: LanOpenResult.Opened,
+        expectedFingerprint: String?,
+        password: String,
+        viewOnly: Boolean,
+        onStage: (HandshakeStage) -> Unit,
+    ): LanConnectResult {
+        var keepOpen = false
+        try {
+            val key = decodePublicKey(opened.hello.publicKey) ?: return LanConnectResult.Unreachable
+            if (expectedFingerprint != null && lanFingerprint(primitives.sha256(key)) != expectedFingerprint) {
+                Log.w(LOG_TAG) { "${opened.address} 上已不是所选的设备（身份指纹不一致）" }
+                return LanConnectResult.Unreachable
+            }
+            val requested = if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
+            val outcome = handshake.connect(opened.address, key, password, requested, onStage)
+            if (outcome is HandshakeOutcome.Established) {
+                keepOpen = true
+                scope.launch {
+                    outcome.session.ended.first { it != null }
+                    transport.close(opened.address)
+                }
+            }
+            return LanConnectResult.Done(outcome)
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            if (!keepOpen) withContext(NonCancellable) { transport.close(opened.address) }
+        }
+    }
+
     /** 发起连接前查询对方是否在线（docs/01 §7.2 Resolving）。 */
     suspend fun lookup(target: DeviceId): LookupResult = signal?.lookup(target) ?: LookupResult.NotConnected
 
     fun close() {
         hub?.close()
+        lanNetwork?.close()
         password?.close()
         signal?.stop()
         scope.cancel()
@@ -397,6 +615,9 @@ internal class AppServices(
         }
 
     @OptIn(ExperimentalEncodingApi::class)
+    private fun encodePublicKey(key: ByteArray): String = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(key)
+
+    @OptIn(ExperimentalEncodingApi::class)
     private fun decodePublicKey(text: String): ByteArray? =
         try {
             Base64.UrlSafe
@@ -409,5 +630,6 @@ internal class AppServices(
 
     private companion object {
         const val LOG_TAG = "app"
+        const val LAN_ADDRESS_REFRESH_MILLIS = 15_000L
     }
 }

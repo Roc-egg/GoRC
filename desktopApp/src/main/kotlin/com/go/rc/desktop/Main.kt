@@ -13,6 +13,7 @@ import com.go.rc.core.storage.ProfileSecretStore
 import java.awt.DisplayMode
 import java.awt.GraphicsEnvironment
 import java.io.File
+import java.net.InetAddress
 
 /** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main() {
@@ -29,6 +30,7 @@ fun main() {
                     ) ?: System.getenv("GORC_RTC_BIND_ADDRESS")
                 )?.trim()?.ifEmpty { null },
             displayRefreshRate = primaryRefreshRate(),
+            deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
         )
     application {
@@ -65,6 +67,39 @@ private fun primaryRefreshRate(): Int? =
     } catch (_: Exception) {
         null
     }
+
+/**
+ * 系统的计算机名（对方确认窗口、局域网设备列表里显示）：Windows 为 `COMPUTERNAME`，macOS 为“共享”设置里的电脑名称
+ * （`scutil --get ComputerName`，macOS 自己的 Bonjour 也广播它）。取不到时用主机名，再不行返回 null。
+ */
+private fun computerName(): String? {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    val name =
+        try {
+            when {
+                os.startsWith("windows") -> {
+                    System.getenv("COMPUTERNAME")
+                }
+
+                os.startsWith("mac") -> {
+                    val process = ProcessBuilder("scutil", "--get", "ComputerName").redirectErrorStream(true).start()
+                    val output =
+                        process.inputStream
+                            .bufferedReader(Charsets.UTF_8)
+                            .readText()
+                            .trim()
+                    output.takeIf { process.waitFor() == 0 }
+                }
+
+                else -> {
+                    null
+                }
+            } ?: InetAddress.getLocalHost().hostName.removeSuffix(".local")
+        } catch (_: Exception) {
+            null
+        }
+    return name?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_DEVICE_NAME_LENGTH)
+}
 
 /**
  * 按操作系统选平台与目录：
@@ -114,3 +149,6 @@ private fun desktopEnvironment(profile: String?): AppEnvironment {
 }
 
 private const val APP_DIR = "GoRC"
+
+/** 设备名上限：局域网 TXT 记录与确认窗口标题都放得下。 */
+private const val MAX_DEVICE_NAME_LENGTH = 40

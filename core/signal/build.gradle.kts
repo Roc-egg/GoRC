@@ -27,6 +27,12 @@ kotlin {
         matching { it.name == "jvmAndAndroidMain" }.configureEach {
             dependencies { implementation(libs.ktor.client.okhttp) }
         }
+        // 局域网直连（ADR-024）：桌面被控端监听 /v1/lan 并经 mDNS 发布、主控端浏览，只在 jvm 源集。
+        jvmMain.dependencies {
+            implementation(libs.ktor.server.cio)
+            implementation(libs.ktor.server.websockets)
+            implementation(libs.jmdns)
+        }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
         }

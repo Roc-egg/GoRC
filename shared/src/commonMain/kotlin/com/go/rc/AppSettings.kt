@@ -1,8 +1,10 @@
 package com.go.rc
 
 import com.go.rc.core.model.CodecPreference
+import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.signal.LanAddress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -29,12 +31,38 @@ data class AppSettings(
     @Transient
     val relayCredential: String = "",
     val lanOnly: Boolean = false,
+    /** 被控端在局域网内发布本机并监听直连（docs/03 §10，ADR-024）；关闭后只能经服务器连接本机。 */
+    val lanDirect: Boolean = true,
     val forceRelay: Boolean = false,
     val requireApproval: Boolean = true,
 )
 
-/** 从首页发起的一次连接请求。 */
+/** 发起连接的目标（docs/01 §7.2、§7.5）。 */
+sealed interface ConnectTarget {
+    /** 界面上显示的对方：设备码按 3 位分组，局域网设备显示名称与地址。 */
+    val label: String
+
+    /** 按设备码连接：经服务器，或该设备就在局域网里时直连。[lanHint] 是粘贴的连接信息里一并给出的局域网地址，先试它。 */
+    data class Device(
+        val deviceId: DeviceId,
+        val lanHint: LanAddress? = null,
+    ) : ConnectTarget {
+        override val label: String get() = deviceId.formatted()
+    }
+
+    /** 按局域网地址直连；从发现列表选中时带着对方的名称与身份指纹（连上后核对，docs/03 §10）。 */
+    data class Lan(
+        val address: LanAddress,
+        val name: String? = null,
+        val fingerprint: String? = null,
+    ) : ConnectTarget {
+        override val label: String get() = name?.takeIf { it.isNotBlank() }?.let { "$it（$address）" } ?: address.toString()
+    }
+}
+
+/** 从首页发起的一次连接请求；[password] 是粘贴的连接信息里的临时密码，有它时不再询问。 */
 data class ConnectRequest(
-    val deviceIdText: String,
+    val target: ConnectTarget,
     val viewOnly: Boolean,
+    val password: String? = null,
 )

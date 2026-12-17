@@ -215,7 +215,7 @@ class ControlledEndpoint(
                     sessionId = sessionId,
                     peerName = connect.controller.name,
                     peerPlatform = connect.controller.platform,
-                    peerDeviceId = channel.peer,
+                    peer = channel.peer,
                     safetyNumber = safetyNumber(crypto, controllerKey, myKey),
                     requested = supported,
                 )

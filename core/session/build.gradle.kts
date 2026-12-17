@@ -12,6 +12,8 @@ kotlin {
             api(project(":core:crypto"))
             api(project(":core:rtc"))
             api(project(":core:media"))
+            // 局域网直连信令的连接与地址类型（LanPeerTransport，ADR-024）。
+            api(project(":core:signal"))
         }
     }
 }

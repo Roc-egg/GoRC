@@ -101,7 +101,7 @@ fun RemoteScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(request.deviceIdText, style = MaterialTheme.typography.titleSmall)
+                Text(request.target.label, style = MaterialTheme.typography.titleSmall)
                 if (viewOnly) {
                     Text(
                         stringResource(Res.string.remote_view_only_badge),

@@ -71,7 +71,7 @@ internal class HandshakeEnv(
         requested: Set<SessionPermission> = setOf(SessionPermission.CONTROL_INPUT),
     ): HandshakeOutcome {
         repeat(BUSY_RETRIES) {
-            val outcome = controller.connect(CONTROLLED_ID, controlledKey, password, requested)
+            val outcome = controller.connect(PeerAddress.Relay(CONTROLLED_ID), controlledKey, password, requested)
             if (outcome !is HandshakeOutcome.Failed || outcome.rejectReason != RejectReason.BUSY) return outcome
             delay(BUSY_RETRY_DELAY_MILLIS)
         }
@@ -90,7 +90,7 @@ internal class HandshakeEnv(
                 message
             }
         val target = if (from == CONTROLLER_ID) toControlled else toController
-        target.emit(PeerEnvelope(from, delivered))
+        target.emit(PeerEnvelope(PeerAddress.Relay(from), delivered))
     }
 
     private fun flipFirstChar(text: String): String = (if (text[0] == 'A') 'B' else 'A') + text.substring(1)
@@ -102,7 +102,7 @@ private class MemoryTransport(
     private val route: suspend (DeviceId, PeerMessage) -> Unit,
 ) : PeerTransport {
     override suspend fun send(
-        to: DeviceId,
+        to: PeerAddress,
         message: PeerMessage,
     ): Boolean {
         route(self, message)

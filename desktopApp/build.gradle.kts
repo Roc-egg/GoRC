@@ -41,6 +41,10 @@ compose.desktop {
 
         nativeDistributions {
             appResourcesRootDir.set(layout.buildDirectory.dir("gorcEngineResources"))
+            // 打包的精简 JRE 默认只含 java.base、java.desktop 等少数模块。局域网直连的 Ktor 服务端（ADR-024）
+            // 用到 jdk.unsupported（ktor-server-core）与 java.management（ktor-utils），缺了只会在安装包里失败，开发运行时发现不了。
+            // 新增依赖后用 ./gradlew :desktopApp:suggestRuntimeModules 复查。
+            modules("java.management", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "GoRC"
             packageVersion =
@@ -54,6 +58,17 @@ compose.desktop {
                 bundleID = "com.go.rc"
                 dockName = "Go远程"
                 appCategory = "public.app-category.utilities"
+                // 局域网发现与直连（ADR-024）：macOS 15 起访问本地网络要经用户允许，系统弹窗显示这段说明；
+                // 不允许时发往局域网的数据包都会失败（No route to host）。
+                infoPlist {
+                    extraKeysRawXml =
+                        """
+                        <key>NSLocalNetworkUsageDescription</key>
+                        <string>Go远程需要访问本地网络，才能发现同一局域网内的设备并与之直连。</string>
+                        <key>NSBonjourServices</key>
+                        <array><string>_gorc._tcp</string></array>
+                        """.trimIndent()
+                }
                 // jpackage 要求 macOS 版本号首位大于 0；1.0 之前 macOS 安装包固定为 1.0.0，正式 1.0 起与 versionName 一致。
                 packageVersion = "1.0.0"
                 dmgPackageVersion = "1.0.0"

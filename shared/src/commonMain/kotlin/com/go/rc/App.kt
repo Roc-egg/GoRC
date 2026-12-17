@@ -34,6 +34,7 @@ import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
 import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.PeerLink
+import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.RecentConnection
 import com.go.rc.ui.connect.PasswordDialog
@@ -41,6 +42,7 @@ import com.go.rc.ui.controlled.ApprovalDialog
 import com.go.rc.ui.controlled.ControlledBanner
 import com.go.rc.ui.devices.DevicesScreen
 import com.go.rc.ui.home.HomeScreen
+import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.remote.RemoteScreen
 import com.go.rc.ui.settings.SettingsScreen
 import com.go.rc.ui.theme.GoRcTheme
@@ -123,75 +125,151 @@ fun App(environment: AppEnvironment) {
         var connectStatus by remember { mutableStateOf<ConnectStatus>(ConnectStatus.Idle) }
         var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
         var connectJob by remember { mutableStateOf<Job?>(null) }
+        // 被控端的局域网发现与直连随设置开关（ADR-024）。
+        LaunchedEffect(services, settings.lanDirect, settingsLoaded) {
+            if (settingsLoaded) services.applyLanSettings(settings)
+        }
+        val lanDevices by services.lanDevices.collectAsState()
+        var remoteDraft by remember { mutableStateOf(RemoteDraft()) }
         val scope = rememberCoroutineScope()
-        // docs/01 §7.2：查找对方 → 输入临时密码 → SPAKE2+ 握手 → 等待对方接受 → 进入会话页。
-        val connect: (ConnectRequest) -> Unit = connect@{ request ->
-            val target = DeviceId.parse(request.deviceIdText)
-            if (target == null || connectStatus.inProgress) return@connect
-            when {
-                !services.canConnect -> {
-                    connectStatus = ConnectStatus.Unsupported
-                }
-
-                else -> {
-                    connectStatus = ConnectStatus.Resolving
-                    connectJob =
-                        scope.launch {
-                            connectStatus =
-                                when (val result = services.lookup(target)) {
-                                    is LookupResult.Online -> {
-                                        val publicKey = result.publicKey
-                                        if (publicKey == null) {
-                                            ConnectStatus.Failed
-                                        } else {
-                                            passwordPrompt = PasswordPrompt(request, target, publicKey)
-                                            ConnectStatus.Idle
-                                        }
-                                    }
-
-                                    LookupResult.Offline, LookupResult.TimedOut -> {
-                                        ConnectStatus.PeerOffline
-                                    }
-
-                                    LookupResult.NotConnected -> {
-                                        ConnectStatus.NotConnected
-                                    }
-
-                                    is LookupResult.Failed -> {
-                                        ConnectStatus.Failed
-                                    }
-                                }
+        // 握手在后台线程回调进度，切回界面协程再改状态。
+        val onStage: (HandshakeStage) -> Unit = { stage ->
+            scope.launch {
+                if (connectStatus.inProgress) {
+                    connectStatus =
+                        when (stage) {
+                            HandshakeStage.AUTHENTICATING -> ConnectStatus.Authenticating
+                            HandshakeStage.AWAITING_APPROVAL -> ConnectStatus.AwaitingApproval
                         }
                 }
             }
         }
-        val authenticate: (PasswordPrompt, String) -> Unit = { prompt, password ->
-            passwordPrompt = null
-            connectStatus = ConnectStatus.Authenticating
+        val finish: (ConnectRequest, HandshakeOutcome) -> ConnectStatus = { request, outcome ->
+            when (outcome) {
+                is HandshakeOutcome.Established -> {
+                    session = RemoteSession(request, outcome.session, services.openLink(outcome.session))
+                    ConnectStatus.Idle
+                }
+
+                is HandshakeOutcome.Failed -> {
+                    ConnectStatus.Ended(outcome.reason, outcome.rejectReason, outcome.retryAfterSeconds)
+                }
+            }
+        }
+        // 经服务器（docs/01 §7.2）：查找对方 → 输入临时密码（粘贴过就不再问）→ SPAKE2+ 握手 → 等待对方接受。
+        val resolveRelay: suspend (ConnectRequest, DeviceId) -> ConnectStatus = { request, deviceId ->
+            when (val result = services.lookup(deviceId)) {
+                is LookupResult.Online -> {
+                    val publicKey = result.publicKey
+                    val password = request.password
+                    when {
+                        publicKey == null -> {
+                            ConnectStatus.Failed
+                        }
+
+                        password != null -> {
+                            connectStatus = ConnectStatus.Authenticating
+                            finish(request, services.connect(deviceId, publicKey, password, request.viewOnly, onStage))
+                        }
+
+                        else -> {
+                            passwordPrompt = PasswordPrompt(request, Route.Relay(deviceId, publicKey))
+                            ConnectStatus.Idle
+                        }
+                    }
+                }
+
+                LookupResult.Offline, LookupResult.TimedOut -> {
+                    ConnectStatus.PeerOffline
+                }
+
+                LookupResult.NotConnected -> {
+                    ConnectStatus.NotConnected
+                }
+
+                is LookupResult.Failed -> {
+                    ConnectStatus.Failed
+                }
+            }
+        }
+        // 局域网直连（docs/03 §10）：连不上且还知道设备码时改经服务器。
+        val runLan: suspend (ConnectRequest, Route.Lan, String) -> ConnectStatus = { request, route, password ->
+            when (val result = services.connectLan(route.address, route.fingerprint, password, request.viewOnly, onStage)) {
+                is LanConnectResult.Done -> {
+                    finish(request, result.outcome)
+                }
+
+                LanConnectResult.Unreachable -> {
+                    val fallback = route.fallback
+                    if (fallback == null) {
+                        ConnectStatus.LanUnreachable
+                    } else {
+                        connectStatus = ConnectStatus.Resolving
+                        resolveRelay(request.copy(password = password), fallback)
+                    }
+                }
+            }
+        }
+        val connect: (ConnectRequest) -> Unit = connect@{ request ->
+            if (connectStatus.inProgress) return@connect
+            if (!services.canConnect) {
+                connectStatus = ConnectStatus.Unsupported
+                return@connect
+            }
+            // null：经服务器（先查找对方）；否则局域网直连。
+            val route: Route.Lan? =
+                when (val target = request.target) {
+                    is ConnectTarget.Lan -> {
+                        Route.Lan(target.address, target.fingerprint, fallback = null)
+                    }
+
+                    is ConnectTarget.Device -> {
+                        // 设备码对应的设备就在局域网里：直连，不经服务器；粘贴的连接信息带了地址时先试它。
+                        val nearby = lanDevices.firstOrNull { it.deviceId == target.deviceId }
+                        when {
+                            nearby != null -> Route.Lan(nearby.address, nearby.fingerprint, fallback = target.deviceId)
+                            target.lanHint != null -> Route.Lan(target.lanHint, null, fallback = target.deviceId)
+                            else -> null
+                        }
+                    }
+                }
+            val password = request.password
+            connectStatus = ConnectStatus.Resolving
             connectJob =
                 scope.launch {
-                    val outcome =
-                        services.connect(prompt.target, prompt.publicKey, password, prompt.request.viewOnly) { stage ->
-                            // 握手在后台线程回调进度，切回界面协程再改状态。
-                            scope.launch {
-                                if (connectStatus.inProgress) {
-                                    connectStatus =
-                                        when (stage) {
-                                            HandshakeStage.AUTHENTICATING -> ConnectStatus.Authenticating
-                                            HandshakeStage.AWAITING_APPROVAL -> ConnectStatus.AwaitingApproval
-                                        }
-                                }
-                            }
-                        }
                     connectStatus =
-                        when (outcome) {
-                            is HandshakeOutcome.Established -> {
-                                session = RemoteSession(prompt.request, outcome.session, services.openLink(outcome.session))
-                                ConnectStatus.Idle
+                        when {
+                            route == null -> {
+                                resolveRelay(request, (request.target as ConnectTarget.Device).deviceId)
                             }
 
-                            is HandshakeOutcome.Failed -> {
-                                ConnectStatus.Ended(outcome.reason, outcome.rejectReason, outcome.retryAfterSeconds)
+                            password != null -> {
+                                runLan(request, route, password)
+                            }
+
+                            else -> {
+                                passwordPrompt = PasswordPrompt(request, route)
+                                ConnectStatus.Idle
+                            }
+                        }
+                }
+        }
+        val authenticate: (PasswordPrompt, String) -> Unit = { prompt, password ->
+            passwordPrompt = null
+            connectStatus = if (prompt.route is Route.Lan) ConnectStatus.Resolving else ConnectStatus.Authenticating
+            connectJob =
+                scope.launch {
+                    connectStatus =
+                        when (val route = prompt.route) {
+                            is Route.Relay -> {
+                                finish(
+                                    prompt.request,
+                                    services.connect(route.deviceId, route.publicKey, password, prompt.request.viewOnly, onStage),
+                                )
+                            }
+
+                            is Route.Lan -> {
+                                runLan(prompt.request, route, password)
                             }
                         }
                 }
@@ -247,17 +325,32 @@ fun App(environment: AppEnvironment) {
                                         localStatus = localStatus,
                                         temporaryPassword = temporaryPassword,
                                         onRefreshPassword = services::refreshTemporaryPassword,
+                                        clipboard = environment.clipboard,
+                                        draft = remoteDraft,
+                                        onDraftChange = { draft ->
+                                            remoteDraft = draft
+                                            if (!connectStatus.inProgress) connectStatus = ConnectStatus.Idle
+                                        },
+                                        lanDevices = lanDevices,
                                         recentConnections = recentConnections,
                                         connectStatus = connectStatus,
                                         onConnect = connect,
                                         onCancelConnect = cancelConnect,
-                                        onInputChange = { if (!connectStatus.inProgress) connectStatus = ConnectStatus.Idle },
                                         modifier = contentModifier,
                                     )
                                 }
 
                                 Destination.DEVICES -> {
-                                    DevicesScreen(recentConnections, modifier = contentModifier)
+                                    DevicesScreen(
+                                        lanDevices = lanDevices,
+                                        recentConnections = recentConnections,
+                                        // 选中后回首页填好，由用户选“远程控制”或“仅查看”。
+                                        onSelectLanDevice = { device ->
+                                            remoteDraft = RemoteDraft.forDevice(device)
+                                            destination = Destination.HOME
+                                        },
+                                        modifier = contentModifier,
+                                    )
                                 }
 
                                 Destination.SETTINGS -> {
@@ -278,7 +371,7 @@ fun App(environment: AppEnvironment) {
 
         passwordPrompt?.let { prompt ->
             PasswordDialog(
-                deviceIdText = prompt.request.deviceIdText,
+                deviceIdText = prompt.request.target.label,
                 onSubmit = { password -> authenticate(prompt, password) },
                 onDismiss = { passwordPrompt = null },
             )
@@ -287,11 +380,25 @@ fun App(environment: AppEnvironment) {
     }
 }
 
-/** 查到对方在线后等待输入密码：[publicKey] 为服务器登记的对方身份公钥（base64url），握手时绑定身份。 */
+/** 连接路线：经服务器（[Relay.publicKey] 为服务器登记的对方身份公钥，base64url），或局域网直连。 */
+private sealed interface Route {
+    class Relay(
+        val deviceId: DeviceId,
+        val publicKey: String,
+    ) : Route
+
+    /** [fingerprint] 来自发现列表，连上后核对；[fallback] 为局域网连不上时改经服务器连接的设备码。 */
+    class Lan(
+        val address: LanAddress,
+        val fingerprint: String?,
+        val fallback: DeviceId?,
+    ) : Route
+}
+
+/** 等待输入密码的连接。 */
 private class PasswordPrompt(
     val request: ConnectRequest,
-    val target: DeviceId,
-    val publicKey: String,
+    val route: Route,
 )
 
 /** 主控端已建立的加密会话与其上的媒体连接（本机没有传输实现时 [link] 为 null）。 */

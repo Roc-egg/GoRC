@@ -48,6 +48,8 @@ import gorc.shared.generated.resources.settings_engine_version
 import gorc.shared.generated.resources.settings_force_relay
 import gorc.shared.generated.resources.settings_force_relay_hint
 import gorc.shared.generated.resources.settings_fps_follow
+import gorc.shared.generated.resources.settings_lan_direct
+import gorc.shared.generated.resources.settings_lan_direct_hint
 import gorc.shared.generated.resources.settings_lan_only
 import gorc.shared.generated.resources.settings_lan_only_hint
 import gorc.shared.generated.resources.settings_license
@@ -223,6 +225,12 @@ private fun NetworkSection(
             hint = stringResource(Res.string.settings_lan_only_hint),
             checked = settings.lanOnly,
             onCheckedChange = { onChange(settings.copy(lanOnly = it, forceRelay = settings.forceRelay && !it)) },
+        )
+        SwitchRow(
+            title = stringResource(Res.string.settings_lan_direct),
+            hint = stringResource(Res.string.settings_lan_direct_hint),
+            checked = settings.lanDirect,
+            onCheckedChange = { onChange(settings.copy(lanDirect = it)) },
         )
         SwitchRow(
             title = stringResource(Res.string.settings_force_relay),

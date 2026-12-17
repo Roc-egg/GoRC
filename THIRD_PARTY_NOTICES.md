@@ -15,7 +15,9 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 
 | 组件 | 许可证 |
 |---|---|
-| Ktor（JetBrains） | Apache-2.0 |
+| Ktor（JetBrains；桌面另含局域网直连用的 CIO 服务端，ADR-024） | Apache-2.0 |
+| JmDNS（仅桌面，局域网发现，ADR-024） | Apache-2.0 |
+| SLF4J API（JmDNS 与 Ktor 的日志门面） | MIT |
 | Netty | Apache-2.0 |
 | Logback | EPL-1.0 / LGPL-2.1 双许可（本项目按 LGPL-2.1 使用） |
 | SQLite JDBC（xerial，内含 SQLite 本体） | Apache-2.0（SQLite 为公有领域） |

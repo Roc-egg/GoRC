@@ -28,6 +28,10 @@ data class AppEnvironment(
      * 宿主取不到时为 null，此时不按主控端屏幕限制。
      */
     val displayRefreshRate: Int? = null,
+    /**
+     * 本机名称（桌面为系统的计算机名）：显示在对方的确认窗口、局域网设备列表里。宿主取不到时为 null，改用平台名。
+     */
+    val deviceName: String? = null,
     /** 系统剪贴板（文本），会话授予 clipboard 权限时双向同步（docs/03 §9.4）。宿主还没有实现时为 null，此时不同步。 */
     val clipboard: ClipboardAccess? = null,
 )

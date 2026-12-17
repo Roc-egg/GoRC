@@ -3,6 +3,7 @@ package com.go.rc
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.session.CloseReason
+import com.go.rc.core.signal.LanAddress
 
 /** 首页“允许远程控制本机”卡片上的服务器连接状态（docs/01 §8.1）。 */
 internal enum class ServerConnection {
@@ -22,10 +23,11 @@ internal enum class ServerConnection {
     INVALID_ADDRESS,
 }
 
-/** 本机设备码（未知为 null）与连接状态。 */
+/** 本机设备码（未知为 null）、服务器连接状态与局域网地址（没有监听直连时为 null）。 */
 internal data class LocalDeviceStatus(
     val deviceId: DeviceId?,
     val connection: ServerConnection,
+    val lanAddress: LanAddress? = null,
 )
 
 /** 首页发起连接的进度与失败原因（docs/01 §7.2、§7.8）。 */
@@ -64,6 +66,9 @@ internal sealed interface ConnectStatus {
 
     /** 本机没有连上信令服务器。 */
     data object NotConnected : ConnectStatus
+
+    /** 局域网直连连不上（对方没开 Go远程、关了局域网直连、不在同一网段，或地址上已不是所选设备）。 */
+    data object LanUnreachable : ConnectStatus
 
     /** 服务器返回错误（如限流）。 */
     data object Failed : ConnectStatus

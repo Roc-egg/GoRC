@@ -16,23 +16,48 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 对端消息的收发管道（docs/03 §6.1）：经信令服务器 relay，或将来的局域网直连 WebSocket。
+ * 对端在传输层的地址（docs/03 §10）：
+ * - [Relay]：经信令服务器转发，设备码由服务器按已认证身份填写，可以作为身份显示；
+ * - [Lan]：局域网直连的一条 WebSocket 连接。对方声称的设备码未经认证，界面只能显示它的 IP。
+ */
+sealed interface PeerAddress {
+    data class Relay(
+        val deviceId: DeviceId,
+    ) : PeerAddress {
+        override fun toString(): String = deviceId.toString()
+    }
+
+    /** [host] 为对方 IP；[connection] 区分同一主机上的多条连接（由局域网传输分配）。日志里 IP 打码。 */
+    data class Lan(
+        val host: String,
+        val port: Int,
+        val connection: Long,
+    ) : PeerAddress {
+        override fun toString(): String = "局域网 ${Redact.ip(host)}#$connection"
+    }
+}
+
+/** 经服务器认证的设备码；局域网连接没有。 */
+val PeerAddress.verifiedDeviceId: DeviceId? get() = (this as? PeerAddress.Relay)?.deviceId
+
+/**
+ * 对端消息的收发管道（docs/03 §6.1、§10）：经信令服务器 relay，或局域网直连 WebSocket。
  * 握手与会话只依赖这个接口，测试用内存实现。
  */
 interface PeerTransport {
-    /** 发给 [to]；没有连上（信令离线）时返回 false。 */
+    /** 发给 [to]；没有连上（信令离线、局域网连接已断开）或不支持这类地址时返回 false。 */
     suspend fun send(
-        to: DeviceId,
+        to: PeerAddress,
         message: PeerMessage,
     ): Boolean
 
-    /** 收到的对端消息；[PeerEnvelope.from] 必须是经过认证的来源（信令服务器按已认证身份填写）。 */
+    /** 收到的对端消息；[PeerEnvelope.from] 必须由传输层填写（信令服务器按已认证身份、局域网按连接），不能取自消息内容。 */
     val incoming: Flow<PeerEnvelope>
 }
 
 /** 来自 [from] 的一条对端消息。 */
 data class PeerEnvelope(
-    val from: DeviceId,
+    val from: PeerAddress,
     val message: PeerMessage,
 )
 
@@ -73,7 +98,7 @@ class PeerHub(
 
     /** 主控端发起连接前登记路由，之后对方关于 [sessionId] 的回复都进入返回的管道。 */
     suspend fun open(
-        peer: DeviceId,
+        peer: PeerAddress,
         sessionId: String,
     ): PeerChannel {
         val inbox = Channel<PeerMessage>(INBOX_CAPACITY)
@@ -87,7 +112,7 @@ class PeerHub(
     }
 
     internal suspend fun unregister(
-        peer: DeviceId,
+        peer: PeerAddress,
         sessionId: String,
     ) {
         mutex.withLock { routes.remove(RouteKey(peer, sessionId)) }?.close()
@@ -137,7 +162,7 @@ class PeerHub(
     }
 
     private data class RouteKey(
-        val peer: DeviceId,
+        val peer: PeerAddress,
         val sessionId: String,
     )
 
@@ -148,7 +173,7 @@ class PeerHub(
 
 /** 与某个对端、某次连接尝试（[sessionId]）之间的消息管道。 */
 class PeerChannel internal constructor(
-    val peer: DeviceId,
+    val peer: PeerAddress,
     val sessionId: String,
     private val hub: PeerHub,
     private val inbox: Channel<PeerMessage>,

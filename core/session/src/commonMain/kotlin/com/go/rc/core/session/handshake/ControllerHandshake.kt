@@ -10,7 +10,6 @@ import com.go.rc.core.crypto.Spake2PlusProver
 import com.go.rc.core.crypto.Spake2PlusResult
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
-import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.AuthMethod
 import com.go.rc.core.protocol.PeerIdentity
@@ -45,13 +44,13 @@ class ControllerHandshake(
     private val log = Logger("handshake")
 
     /**
-     * 向 [target] 发起连接。[targetPublicKey] 是信令服务器 `presence` 给出的对方身份公钥（32 字节）：
-     * SPAKE2+ 需要先知道 idVerifier；服务器给了假公钥也只会让确认失败（docs/03 §6.2）。
+     * 向 [target] 发起连接。[targetPublicKey] 是信令服务器 `presence`（或局域网 `lan-hello`）给出的对方身份公钥（32 字节）：
+     * SPAKE2+ 需要先知道 idVerifier；给了假公钥也只会让确认失败（docs/03 §6.2、§10）。
      *
      * 取消调用（用户放弃连接）时会通知对方并清理。
      */
     suspend fun connect(
-        target: DeviceId,
+        target: PeerAddress,
         targetPublicKey: ByteArray,
         password: String,
         requested: Set<SessionPermission>,
@@ -138,8 +137,8 @@ class ControllerHandshake(
             }
         val claimedKey = Base64Url.decode(pakeReply.controlled.publicKey)
         if (claimedKey == null || !claimedKey.contentEquals(targetPublicKey)) {
-            // 回复里的身份与服务器登记的不一致：可能是中间人，不再继续。
-            log.w { "对方在 pake-reply 中声明的身份公钥与服务器登记的不一致" }
+            // 回复里的身份与服务器登记（或 lan-hello 声明）的不一致：可能是中间人，不再继续。
+            log.w { "对方在 pake-reply 中声明的身份公钥与之前给出的不一致" }
             return attempt.abort(CloseReason.SECURITY_VIOLATION, RejectReason.NOT_ALLOWED)
         }
         val shareV = Base64Url.decode(pakeReply.shareV)
@@ -198,7 +197,7 @@ class ControllerHandshake(
             }
         val peer =
             VerifiedPeer(
-                deviceId = channel.peer,
+                address = channel.peer,
                 publicKey = targetPublicKey.copyOf(),
                 name = pakeReply.controlled.name,
                 platform = pakeReply.controlled.platform,

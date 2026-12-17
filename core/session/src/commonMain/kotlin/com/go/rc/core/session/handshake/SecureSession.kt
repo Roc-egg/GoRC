@@ -33,14 +33,17 @@ enum class SessionRole {
     CONTROLLED,
 }
 
-/** 握手确认过的对端：[publicKey] 已经 identity-proof 验证，[deviceId] 是信令服务器认证的来源。 */
+/** 握手确认过的对端：[publicKey] 已经 identity-proof 验证；[address] 是消息来源（经服务器时为服务器认证的设备码）。 */
 class VerifiedPeer(
-    val deviceId: DeviceId,
+    val address: PeerAddress,
     val publicKey: ByteArray,
     /** 对方自报的名称与平台，仅用于显示。 */
     val name: String,
     val platform: DevicePlatform,
-)
+) {
+    /** 服务器认证过的设备码；局域网直连的对端没有。 */
+    val deviceId: DeviceId? get() = address.verifiedDeviceId
+}
 
 /**
  * 握手完成后的加密会话（docs/03 §6.3）：之后的 offer / answer / candidate / bye 都经 [send] 加密发送、从 [incoming] 解密收取。

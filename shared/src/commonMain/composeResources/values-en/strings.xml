@@ -19,13 +19,13 @@
     <string name="home_connect_not_connected">You\'re not connected to the server, so you can\'t connect yet.</string>
     <string name="home_connect_failed">Couldn\'t look up the device. Try again later.</string>
     <string name="home_remote_title">Control a remote device</string>
-    <string name="home_remote_id_label">Partner device ID</string>
+    <string name="home_remote_id_label">Partner device ID or LAN address</string>
     <string name="home_remote_id_invalid">This device ID is not valid. Please check it.</string>
     <string name="home_action_control">Control</string>
     <string name="home_action_view">View only</string>
     <string name="home_recent_title">Recent</string>
     <string name="devices_lan_title">On this network</string>
-    <string name="devices_lan_empty">No devices found</string>
+    <string name="devices_lan_empty">Looking for devices running GoRC on this network…</string>
     <string name="path_lan">LAN</string>
     <string name="path_p2p">P2P</string>
     <string name="path_relay">Relay</string>
@@ -53,7 +53,7 @@
     <string name="settings_relay_credential">Relay password</string>
     <string name="settings_relay_server_hint_own">You can host only your own relay and keep using the official signaling server.</string>
     <string name="settings_lan_only">LAN only</string>
-    <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect.</string>
+    <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect, still with the temporary password.</string>
     <string name="settings_force_relay">Always relay</string>
     <string name="settings_force_relay_hint">Hides your IP address from the partner. Adds latency.</string>
     <string name="settings_security_title">Security</string>
@@ -124,4 +124,20 @@
     <string name="platform_windows">Windows</string>
     <string name="platform_macos">macOS</string>
     <string name="platform_web">Browser</string>
+    <!-- LAN direct connections and copying / pasting connection info (docs/01 §7.5, §8.1, ADR-024) -->
+    <string name="home_local_lan_address">LAN address</string>
+    <string name="home_copy_connection">Copy connection info</string>
+    <string name="home_copied">Copied</string>
+    <string name="home_remote_placeholder">123 456 789 or 192.168.1.20</string>
+    <string name="home_paste">Paste</string>
+    <string name="home_paste_empty">No device ID or LAN address on the clipboard</string>
+    <string name="home_password_filled">Temporary password filled in. Click “Remote control” to connect.</string>
+    <string name="home_connect_lan_unreachable">Can’t reach this device. Make sure GoRC is open on it with LAN connections allowed, and that both devices are on the same network.</string>
+    <string name="share_title">[GoRC] Remote assistance</string>
+    <string name="share_device_id">Device ID: %1$s</string>
+    <string name="share_lan_address">LAN address: %1$s</string>
+    <string name="share_password">Temporary password: %1$s</string>
+    <string name="settings_lan_direct">Allow LAN discovery and direct connections</string>
+    <string name="settings_lan_direct_hint">Devices on this network can find this device and connect directly, without a server. The temporary password is still required.</string>
+    <string name="approval_subtitle_lan">%1$s · LAN %2$s</string>
 </resources>

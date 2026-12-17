@@ -58,8 +58,8 @@ data class ApprovalRequest(
     /** 对方自报的名称与平台；身份公钥已经 identity-proof 验证。 */
     val peerName: String,
     val peerPlatform: DevicePlatform,
-    /** 信令服务器按已认证身份填写的来源设备码。 */
-    val peerDeviceId: DeviceId,
+    /** 来源：经服务器时是服务器认证的设备码，局域网直连时是对方的连接（确认窗口显示其 IP，docs/03 §10）。 */
+    val peer: PeerAddress,
     /** 双方身份公钥的安全码（docs/03 §6.5）。 */
     val safetyNumber: String,
     /** 对方申请的权限；不含本机平台不支持的部分。 */

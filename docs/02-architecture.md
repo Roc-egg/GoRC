@@ -50,7 +50,7 @@ GoRC/
 │   ├── model/            领域模型（无平台依赖，服务端也用）
 │   ├── protocol/         线协议（服务端也用）
 │   ├── crypto/           E2EE 协议流程 + CryptoProvider 接口；设备身份 IdentityKeyStore 的各平台实现（B2）
-│   ├── signal/           信令客户端：WebSocket（Ktor）、认证、心跳、重连、在线查询、消息转发（B2）
+│   ├── signal/           信令客户端：WebSocket（Ktor）、认证、心跳、重连、在线查询、消息转发（B2）；局域网发现与直连信令（ADR-024，桌面）
 │   ├── rtc/              WebRTC 抽象；各平台 actual 在 B4 加入
 │   ├── media/            画质策略、统计
 │   └── session/          会话状态机与编排
@@ -85,7 +85,7 @@ GoRC/
 | server | model、protocol | crypto 以外的客户端模块 |
 | 平台宿主 | shared | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
 
-所有模块都可以依赖 `core:log`，表中不再逐一列出。B2 起 `core:crypto` 依赖 `core:engine`（Ed25519 等原语）与 `core:storage`（身份私钥存安全存储），B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`。
+所有模块都可以依赖 `core:log`，表中不再逐一列出。B2 起 `core:crypto` 依赖 `core:engine`（Ed25519 等原语）与 `core:storage`（身份私钥存安全存储），B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`，ADR-024 起 `core:session` 依赖 `core:signal`（局域网直连的连接与地址类型，`LanPeerTransport`）。
 
 目标平台由约定插件统一声明：默认构建 `android + iosArm64 + iosSimulatorArm64 + jvm + wasmJs`；鸿蒙构建 `android + iosArm64 + iosSimulatorArm64 + ohosArm64`。
 
@@ -257,9 +257,14 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 ### 5.4 局域网直连
 
-- 被控端在 `21900/tcp`（可配置）监听直连信令 WebSocket `ws://<ip>:21900/v1/lan`，并通过 mDNS 发布 `_gorc._tcp`（TXT 字段见 docs/03 §10）。
-- 主控端从设备页选择或手动输入 `IP[:端口]`，直接在该 WebSocket 上交换 `PeerMessage`，握手、加密与经服务器时完全相同。
+- 被控端在 `21900/tcp`（被占用时由系统分配）监听直连信令 WebSocket `ws://<ip>:21900/v1/lan`，并通过 mDNS 发布 `_gorc._tcp`（TXT 字段见 docs/03 §10）。
+- 主控端从首页或设备页的局域网设备列表选择、手动输入 `IP[:端口]`、或粘贴对方复制的连接信息，直接在该 WebSocket 上交换 `PeerMessage`，握手、加密与经服务器时完全相同。连上之后 WebRTC 用双方的主机候选直连，链路标识为“局域网”。
 - WebSocket 本身不加 TLS：其上传输的只有可公开的 SPAKE2+ 消息与已加密的 Sealed 消息。
+- “仅局域网”模式：不连接信令服务器（首页不显示设备码，改显示本机局域网地址），局域网发现与直连照常；没有 STUN/TURN，只能连同一网段的设备。
+- 实现（ADR-024，桌面先行）：
+  - core:signal 的 `LanNetwork`（jvm 实现 `JvmLanNetwork`）：Ktor CIO 承载 `/v1/lan`，在连接进来时检查来源地址与频率；JmDNS 在每块局域网网卡上各开一个实例，发布本机并浏览其他设备，每 30 秒复查网卡（换 Wi-Fi、插拔网线）。首选地址取默认路由所在网卡，没有时取第一块局域网网卡。
+  - core:session 的 `LanPeerTransport` 把局域网连接适配为 `PeerTransport`：被控端收到连接先发 `lan-hello`，主控端 `open()` 建连并读出 `lan-hello`；`MultiPeerTransport` 把服务器 relay 与局域网合成一个 `PeerHub`，被控端的 `ControlledEndpoint`（忙碌状态、锁定）对两条路径共用。
+  - 其他平台 `platformLanNetwork()` 返回 null：只能经服务器连接（B8 补主控端的系统 DNS-SD 实现）。
 
 ### 5.5 TURN 中继
 
