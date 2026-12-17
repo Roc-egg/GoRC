@@ -66,9 +66,12 @@ internal class HandshakeEnv(
         )
 
     /** 被控端在上一次握手失败后释放“忙”状态是异步的：遇到 busy 稍等重试。 */
-    suspend fun connect(password: String): HandshakeOutcome {
+    suspend fun connect(
+        password: String,
+        requested: Set<SessionPermission> = setOf(SessionPermission.CONTROL_INPUT),
+    ): HandshakeOutcome {
         repeat(BUSY_RETRIES) {
-            val outcome = controller.connect(CONTROLLED_ID, controlledKey, password, setOf(SessionPermission.CONTROL_INPUT))
+            val outcome = controller.connect(CONTROLLED_ID, controlledKey, password, requested)
             if (outcome !is HandshakeOutcome.Failed || outcome.rejectReason != RejectReason.BUSY) return outcome
             delay(BUSY_RETRY_DELAY_MILLIS)
         }

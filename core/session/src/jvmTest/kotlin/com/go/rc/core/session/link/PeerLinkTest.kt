@@ -6,6 +6,7 @@ import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.realtime.PointerButton
@@ -33,7 +34,8 @@ import kotlin.test.fail
 
 /**
  * 主路径（ADR-023 P1/P2）在一个进程里走一遍：握手 → 经 Sealed 交换 SDP 与候选 → WebRTC 建链 → DTLS 指纹核对 →
- * 被控端推合成画面 → 主控端解码 → 主控端切换画质、被控端按档位调整推流并回报（gorc-control）→ 主控端发键鼠、被控端收到（P3）。
+ * 被控端推合成画面 → 主控端解码 → 主控端切换画质、被控端按档位调整推流并回报（gorc-control）→ 主控端发键鼠、被控端收到（P3）
+ * → 双向同步剪贴板文本（gorc-aux）。
  * 只绑 127.0.0.1（本机 TUN 代理会让主机候选互不相通），不需要屏幕录制权限。
  */
 class PeerLinkTest {
@@ -41,10 +43,14 @@ class PeerLinkTest {
     fun linkConnectsOverSealedSignalingAndDeliversVideo() =
         realTimeHandshakeTest { env ->
             val engine = rtcEngine() ?: return@realTimeHandshakeTest
-            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD)).session
+            val requested = setOf(SessionPermission.CONTROL_INPUT, SessionPermission.CLIPBOARD)
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, requested)).session
             val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
 
             val injector = RecordingInjector()
+            // 会话开始前就在剪贴板里的内容不同步（可能是密码）。
+            val controllerClipboard = FakeClipboard("会话前主控端复制的")
+            val controlledClipboard = FakeClipboard("会话前被控端复制的")
             val controlledLink =
                 PeerLink(
                     controlled,
@@ -55,9 +61,18 @@ class PeerLinkTest {
                     VideoSource.TEST_PATTERN,
                     injector,
                     local = LocalCapabilities(DevicePlatform.MACOS),
+                    clipboard = controlledClipboard,
                 )
             val controllerLink =
-                PeerLink(session, engine, emptyList(), LOOPBACK, env.scope, local = LocalCapabilities(DevicePlatform.WINDOWS, 60))
+                PeerLink(
+                    session,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    local = LocalCapabilities(DevicePlatform.WINDOWS, 60),
+                    clipboard = controllerClipboard,
+                )
             // 控制通道打开前设置的画质偏好在打开时发出（只保留最后一次）。
             controllerLink.setQuality(QualityMode.ORIGINAL, FrameRateLimit.DEFAULT, CodecPreference.AUTO)
             controllerLink.setQuality(QualityMode.SMOOTH, 30, CodecPreference.AUTO)
@@ -98,12 +113,62 @@ class PeerLinkTest {
             withTimeout(5_000) { while (injector.events.size < 3) delay(20) }
             assertEquals(listOf("pointer 100,200 1", "key 4 true 0", "key 4 false 0"), injector.events.take(3))
 
+            // 剪贴板（gorc-aux）：双向同步会话中新复制的文本，写入对方后不会再被弹回来。
+            controllerClipboard.current = "主控端复制的 😀"
+            withTimeout(5_000) { while (controlledClipboard.written.isEmpty()) delay(20) }
+            val longText = "被控端复制的长文本".repeat(4_000) // 超过一块（16 KiB）
+            controlledClipboard.current = longText
+            withTimeout(5_000) { while (controllerClipboard.written.isEmpty()) delay(20) }
+            delay(1_200) // 再等两轮轮询，确认没有回弹
+            assertEquals(listOf("主控端复制的 😀"), controlledClipboard.written.toList())
+            assertEquals(listOf(longText), controllerClipboard.written.toList())
+
             session.close()
             assertEquals(CloseReason.REMOTE_HANGUP, withTimeout(5_000) { controlled.ended.first { it != null } })
             withTimeout(5_000) { controllerLink.state.first { it == LinkState.Closed } }
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
             // 会话结束时抬起仍按着的按钮（左键还按着）。
             assertTrue("releaseAll" in injector.events)
+        }
+
+    @Test
+    fun clipboardIsNotSyncedWithoutPermission() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val controllerClipboard = FakeClipboard(null)
+            val controlledClipboard = FakeClipboard(null)
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    RecordingInjector(),
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                    clipboard = controlledClipboard,
+                )
+            val controllerLink =
+                PeerLink(
+                    session,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    local = LocalCapabilities(DevicePlatform.WINDOWS),
+                    clipboard = controllerClipboard,
+                )
+            withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
+            withTimeout(15_000) { controlledLink.state.first { it is LinkState.Connected } }
+            controllerClipboard.current = "不该过去"
+            controlledClipboard.current = "也不该过来"
+            delay(1_500)
+            assertTrue(controlledClipboard.written.isEmpty() && controllerClipboard.written.isEmpty(), "没有授予 clipboard 时不应同步")
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
     @Test
@@ -150,6 +215,20 @@ class PeerLinkTest {
         // 中文 3 字节、表情 4 字节（代理对不拆开）。
         assertEquals(listOf("中", "😀", "a"), splitUtf8("中😀a", 4))
         assertEquals(emptyList(), splitUtf8("", 4))
+    }
+
+    /** 内存剪贴板：测试改 [current] 模拟本机复制，[written] 记录从对方写入的内容。 */
+    private class FakeClipboard(
+        @Volatile var current: String?,
+    ) : ClipboardAccess {
+        val written: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        override fun readText(): String? = current
+
+        override fun writeText(text: String) {
+            written += text
+            current = text
+        }
     }
 
     /** 记录注入事件的假注入器：测试不弹系统授权、不动真实键鼠。回调来自引擎线程，用同步列表。 */

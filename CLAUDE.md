@@ -51,14 +51,14 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - `core/engine`：`Engines.load()`、`NativeEngine`（版本、回环自检、安全存储、`crypto` 握手原语）；`jvmAndAndroidMain/EngineJni`（JNI）、`nativeMain`（cinterop，`.def` 由构建按目标生成）
 - `core/storage`：`AppDirectories`、`DocumentStore`、`VersionedStore`、`SecretStore`（Android Keystore / iOS Keychain / Web WebCrypto；桌面与鸿蒙在 `engineSecretsMain` 经引擎）、`RollingFileLogSink`
 - `core/model`：`DeviceId`（Luhn）、`QualityMode`、`CodecNegotiation`、`DevicePlatform.capabilities`、`SessionPermission`
-- `core/protocol`：`SignalMessage`、`PeerMessage`/`SealedBody`、`ControlMessage`、`DataChannelSpec`、`realtime/RealtimeCodec`
+- `core/protocol`：`SignalMessage`、`PeerMessage`/`SealedBody`、`ControlMessage`、`DataChannelSpec`、`realtime/RealtimeCodec`、`chunked/AuxCodec`（`gorc-aux` 分块；目录不能叫 aux，Windows 保留名）
 - `core/crypto`：`CryptoProvider`（原生经 `platformCryptoProvider()` 调引擎）、`IdentityKeyStore`、`AccessPassword`、`LockoutPolicy`/`LockoutTracker`、`SafetyNumber`、`Spake2Plus`（RFC 9383）、`SealedChannel`、`IdentityProof`
 - `core/rtc`：`RtcEngine` 等 WebRTC 抽象、被控端 `InputInjector`；`platformRtcEngine()`（engineBackedMain，经 core:engine 的 `EngineRtc` 绑定）
 - `core/media`：`QualityPolicy`（与 docs/04 §3 的参数和示例表由测试锁定）、`AssumedNetwork`（带宽估计接入前按链路假定的网络，docs/04 §3.6）
-- `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）；`link/PeerLink`（加密会话上交换 SDP/候选、核对 DTLS 指纹、被控端推流、按主控端的画质档位调整推流）、`link/SessionControl`（`gorc-control` 通道的 JSON 收发与编码目标计算）、`link/RemoteInput`（主控端 `InputSender` 发键鼠，被控端 `InputReceiver` 检查授权后注入）
+- `core/session`：`SessionState`、`SessionReducer`；`handshake/`（`PeerHub` 经信令 relay 分发对端消息、`ControllerHandshake`、`ControlledEndpoint`、`SecureSession` 收发 Sealed 消息）；`link/PeerLink`（加密会话上交换 SDP/候选、核对 DTLS 指纹、被控端推流、按主控端的画质档位调整推流）、`link/SessionControl`（`gorc-control` 通道的 JSON 收发与编码目标计算）、`link/ClipboardSync`（文本剪贴板同步，`ClipboardAccess` 由宿主提供）、`link/RemoteInput`（主控端 `InputSender` 发键鼠，被控端 `InputReceiver` 检查授权后注入）
 - `core/signal`：`SignalClient`（认证、心跳、重连、lookup、relay）、`SignalState`、`SignalUrl`（ws/wss 地址规则）、`SignalTransport` / `ktorSignalTransport()`
 - `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
-- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面（桌面 `jvmMain/ui/remote`：JAWT 画面与键鼠转发 `RemoteInputForwarder`、`AwtKeyUsage`）；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
+- `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`jvmMain/AwtClipboard`（桌面剪贴板）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面（桌面 `jvmMain/ui/remote`：JAWT 画面与键鼠转发 `RemoteInputForwarder`、`AwtKeyUsage`）；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
 - `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel：回环自检、对端连接 peer.cpp）、`src/video`（视频接口、`annexb.hpp` 码流切分、`frame_size.hpp` 编码尺寸与 H.264 level 上限）、`src/input`（输入注入接口）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储；apple/ 的 macOS 采集、编解码、渲染、CGEvent 输入注入与 JAWT 图层；windows/ 的 DXGI 采集、Media Foundation 编解码、D3D11 呈现、SendInput 与 JAWT HWND；`jawt_bridge.hpp` 两端共用）、`src/jni`、`test/`（ctest）
 - `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包

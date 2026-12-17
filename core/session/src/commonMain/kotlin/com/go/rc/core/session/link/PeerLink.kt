@@ -75,6 +75,7 @@ enum class CaptureStatus {
  *    没有授予时被控端根本不接收输入通道上的数据（docs/03 §8）。
  * 5. `gorc-control` 打开后双方各发一次 `caps`；主控端发 `quality`（档位、帧率上限、编码偏好，切换时再发），
  *    被控端按档位、链路类型与推流状态算出编码目标（docs/04 §3）下发给引擎，并回 `video-state`（[remoteVideo]）。
+ * 6. 会话授予 clipboard 权限且宿主提供了剪贴板时，经 `gorc-aux` 双向同步文本剪贴板（[ClipboardSync]）。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -91,6 +92,8 @@ class PeerLink(
     private val inputInjector: InputInjector? = engine.inputInjector,
     /** 本机平台与（主控端的）屏幕刷新率，经 `caps` 告诉对方。 */
     private val local: LocalCapabilities,
+    /** 本机剪贴板；宿主不支持时为 null，此时不同步剪贴板。 */
+    private val clipboard: ClipboardAccess? = null,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -164,9 +167,16 @@ class PeerLink(
     private var viewerRefreshRate: Int? = null
     private var appliedTarget: EncoderTarget? = null
 
+    /** 剪贴板同步：只有会话授予 clipboard 且宿主提供了剪贴板时才存在（授权在被控端执行：没授予就不接收）。 */
+    private val clipboardSync: ClipboardSync? =
+        clipboard?.takeIf { SessionPermission.CLIPBOARD in secure.granted }?.let { access ->
+            ClipboardSync(peer, access) { bytes -> events.trySend(Event.RemoteClipboardChunk(bytes)) }
+        }
+
     init {
         // 监听器在交换 SDP 之前设置，通道打开时不会错过 onOpen。
         control.attach()
+        clipboardSync?.attach()
         scope.launch { run() }
     }
 
@@ -191,6 +201,7 @@ class PeerLink(
                     secure.incoming.collect { events.send(Event.Remote(it)) }
                     events.send(Event.SessionEnded)
                 }
+                if (clipboard != null && clipboardSync != null) launch { pollClipboard(clipboard) }
                 when (secure.role) {
                     SessionRole.CONTROLLER -> {
                         secure.send(SealedBody.Offer(peer.createOffer()))
@@ -221,6 +232,7 @@ class PeerLink(
         } finally {
             withContext(NonCancellable) {
                 control.detach()
+                clipboardSync?.detach()
                 receiver?.detach()
                 peer.close()
                 mutableState.value = LinkState.Closed
@@ -261,6 +273,18 @@ class PeerLink(
 
             Event.QualityRecheck -> {
                 applyQuality()
+            }
+
+            is Event.ClipboardBaseline -> {
+                clipboardSync?.remember(event.text)
+            }
+
+            is Event.LocalClipboard -> {
+                if (clipboardSync?.onLocalText(event.text) == true) log.d { "已发送剪贴板文本" }
+            }
+
+            is Event.RemoteClipboardChunk -> {
+                if (clipboardSync?.onRemoteChunk(event.bytes) == true) log.d { "已写入对方的剪贴板文本" }
             }
 
             is Event.State -> {
@@ -386,6 +410,22 @@ class PeerLink(
         control.send(ControlMessage.VideoState(VideoCodec.H264, target.width, target.height, target.fps, target.bitrateKbps))
     }
 
+    /**
+     * 轮询本机剪贴板（桌面系统没有跨平台的变化通知）：读到与上次不同的文本就交给事件循环，由 [ClipboardSync] 判断是否发送。
+     * 开始时的内容只记下不发送。读剪贴板可能被别的程序短暂占用而阻塞，放在后台线程。
+     */
+    private suspend fun pollClipboard(access: ClipboardAccess) {
+        var lastRead = withContext(Dispatchers.Default) { access.readText() }
+        events.send(Event.ClipboardBaseline(lastRead))
+        while (true) {
+            delay(CLIPBOARD_POLL_MILLIS)
+            val text = withContext(Dispatchers.Default) { access.readText() } ?: continue
+            if (text == lastRead) continue
+            lastRead = text
+            events.send(Event.LocalClipboard(text))
+        }
+    }
+
     /** docs/03 §6.6 第 3 条：实际出示的证书指纹必须与已认证 SDP 中声明的一致。 */
     private fun fingerprintMatches(): Boolean {
         val expected = remoteSdp?.let(::sdpFingerprints).orEmpty()
@@ -476,6 +516,18 @@ class PeerLink(
 
         data object QualityRecheck : Event
 
+        class ClipboardBaseline(
+            val text: String?,
+        ) : Event
+
+        class LocalClipboard(
+            val text: String,
+        ) : Event
+
+        class RemoteClipboardChunk(
+            val bytes: ByteArray,
+        ) : Event
+
         data object SessionEnded : Event
     }
 }
@@ -504,3 +556,6 @@ private const val PERMISSION_POLL_MILLIS = 2_000L
 
 /** 被控端复核编码目标的间隔；目标没变时不做任何事。 */
 private const val QUALITY_RECHECK_MILLIS = 2_000L
+
+/** 剪贴板轮询间隔：复制后半秒内到达对方，读一次剪贴板的开销可以忽略。 */
+private const val CLIPBOARD_POLL_MILLIS = 500L

@@ -134,6 +134,7 @@ GoRC/
   - Windows（ADR-023 P4 已实现）：`DesktopVideoLayer` 经 JAWT 取重量级 Canvas 自己的子窗口 HWND（`JAWT_Win32DrawingSurfaceInfo.hwnd`），引擎在其上建 flip 模型交换链，位置、大小、显隐都由 AWT 管，不需要另外下发图层位置。桌面入口设置 `sun.awt.noerasebackground=true`，避免 AWT 用 GDI 擦背景与交换链画面互相覆盖。jawt.dll 运行时加载。
   - 开始接收与挂图层分两个入口：会话层连上后调 `RtcPeer.startVideoReceiver()`（只确保在解码，不动渲染目标），画面组件出现、消失时调 `setVideoRenderTarget(handle / 0)`。两者会同时到达，`NativeRtcPeer` 记下最新目标并在调用引擎后复核，引擎的开始、停止整段串行，所以最终生效的总是最后设置的目标。原先两者共用“0 = 只解码 / 摘下”，同时到达时会把刚挂上的窗口摘掉（Windows 白屏）。
   - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域；叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
+- 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
 
 ### 3.5 Windows 与 macOS 平台层

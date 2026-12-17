@@ -6,6 +6,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.go.rc.App
 import com.go.rc.AppEnvironment
+import com.go.rc.AwtClipboard
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
@@ -28,6 +29,7 @@ fun main() {
                     ) ?: System.getenv("GORC_RTC_BIND_ADDRESS")
                 )?.trim()?.ifEmpty { null },
             displayRefreshRate = primaryRefreshRate(),
+            clipboard = AwtClipboard(),
         )
     application {
         Window(

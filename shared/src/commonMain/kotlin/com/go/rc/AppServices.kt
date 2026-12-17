@@ -256,6 +256,7 @@ internal class AppServices(
                 environment.rtcBindAddress,
                 scope,
                 local = LocalCapabilities(environment.platform, environment.displayRefreshRate),
+                clipboard = environment.clipboard,
             )
         } catch (e: Exception) {
             Log.w(LOG_TAG, e) { "无法创建媒体连接" }

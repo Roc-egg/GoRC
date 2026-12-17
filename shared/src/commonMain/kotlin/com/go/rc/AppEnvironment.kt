@@ -1,6 +1,7 @@
 package com.go.rc
 
 import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.session.link.ClipboardAccess
 import com.go.rc.core.storage.AppDirectories
 
 /**
@@ -27,4 +28,6 @@ data class AppEnvironment(
      * 宿主取不到时为 null，此时不按主控端屏幕限制。
      */
     val displayRefreshRate: Int? = null,
+    /** 系统剪贴板（文本），会话授予 clipboard 权限时双向同步（docs/03 §9.4）。宿主还没有实现时为 null，此时不同步。 */
+    val clipboard: ClipboardAccess? = null,
 )
