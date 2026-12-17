@@ -98,7 +98,7 @@ GoRC/
 | Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface | AMediaCodec | AMediaCodec → SurfaceView 的 ANativeWindow | AccessibilityService `dispatchGesture` | Android Keystore | NsdManager |
 | iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
 | HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
-| Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication（WGC 兜底） | Media Foundation 硬件 MFT（NVENC/QSV/AMF） | D3D11 视频解码 → DXGI 交换链 | SendInput | DPAPI | dns_sd / jmDNS |
+| Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication ✅（WGC 兜底） | Media Foundation：P4 先用系统同步 MFT ✅，硬件 MFT（NVENC/QSV/AMF）待接 | Media Foundation 解码 → D3D11 视频处理器 → DXGI 交换链 ✅（DXVA 待接） | SendInput ✅ | DPAPI | dns_sd / jmDNS |
 | macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权）✅ | Keychain | dns_sd |
 | Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
 
@@ -131,7 +131,7 @@ GoRC/
 - 引擎经 JNI 加载（`System.load` 从应用目录加载对应平台的动态库），JNI 绑定类与 Android 共用一份 Kotlin 代码（`jvmAndAndroidMain` 中间源集，B1 建立）。
 - 远程画面：`SwingPanel` 承载重量级 AWT `Canvas`（`shared` 的 `RemoteVideoSurface`），经 JAWT 取得原生渲染目标交给引擎直接渲染：
   - macOS（ADR-023 P2 已实现）：core:engine 的 `DesktopVideoLayer` 经 JAWT 取得窗口根图层（`JAWT_SurfaceLayers.windowLayer`），在其中加一个宿主 `CALayer`，位置按组件在根面板中的位置下发（与 Compose 自己的 Skiko 图层做法相同；不用 `JAWT_SurfaceLayers.layer`，它按含标题栏的窗口坐标定位）。引擎的视频接收器在宿主图层里加一个铺满的 `AVSampleBufferDisplayLayer`。libjawt 在运行时 `dlsym`，不在链接期依赖。
-  - Windows（ADR-023 P4）：JAWT 取 HWND。
+  - Windows（ADR-023 P4 已实现）：`DesktopVideoLayer` 经 JAWT 取重量级 Canvas 自己的子窗口 HWND（`JAWT_Win32DrawingSurfaceInfo.hwnd`），引擎在其上建 flip 模型交换链，位置、大小、显隐都由 AWT 管，不需要另外下发图层位置。桌面入口设置 `sun.awt.noerasebackground=true`，避免 AWT 用 GDI 擦背景与交换链画面互相覆盖。jawt.dll 运行时加载。
   - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域；叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
 
@@ -142,6 +142,11 @@ GoRC/
 - 编码：Media Foundation 硬件编码 MFT，D3D11 纹理直接输入；低延迟模式、无 B 帧、帧内刷新（参数见 docs/04 §5）。厂商 SDK（NVENC/AMF/QSV）直连作为后续优化项。
 - 解码与渲染：D3D11 视频解码（DXVA）到纹理，flip-model 交换链 + 可等待对象呈现；HEVC 不依赖需另装的系统扩展（Spike S5）。
 - 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
+- ADR-023 P4 的实现（先走通、再优化）：
+  - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（`gorc-cursor` 通道实现前与 macOS 的 `showsCursor=true` 一致）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 读回系统内存 → Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
+  - 接收：解码线程上 Media Foundation 同步 H.264 解码 MFT（低延迟模式，系统内存 NV12）→ 暂存纹理上传 → D3D11 视频处理器等比缩放并转 BGRA → `Present(0, 0)`；窗口缩放时即使画面静止也在 100 ms 内按新尺寸重画。没有渲染目标时只解码。
+  - `mfplat.dll` 延迟加载并在运行时探测：Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失，此时视频接口返回 `GORC_ERR_NOT_SUPPORTED`，引擎其余功能照常。
+  - 后续优化（延迟闸门阶段）：硬件编码 MFT（异步、D3D11 纹理直接输入，省去读回）、DXVA 解码直出纹理、可等待交换链。
 
 **macOS**
 - 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。ADR-023 P2 先固定长边 ≤ 1920、60 fps、12 Mbps；`gorc-cursor` 通道实现前 `showsCursor=true`（光标画进画面），之后改为 false。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
@@ -193,10 +198,10 @@ native/engine/
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）、`gorc_list_displays(out[])` | 全部 |
 | 对端连接 | `gorc_peer_create(config, callbacks, user, out)`、`gorc_peer_create_offer`（主控端）、`gorc_peer_create_answer`（被控端）、`gorc_peer_set_remote_answer`、`gorc_peer_add_remote_candidate`（远端描述前到达的候选由引擎暂存）、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy`、`gorc_free` ✅（ADR-023 P1）；回调：本地候选、状态、链路类型（prflx 按已收到的远端候选还原类型）、通道打开/关闭/消息 | 原生端 |
 | 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |
-| 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2）；`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display` | 被控端 |
-| 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2）；其他平台的 ANativeWindow* / OHNativeWindow* / HWND、`gorc_video_receiver_set_scale_mode` | 主控端 |
+| 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2；Windows，P4）；`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display` | 被控端 |
+| 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2；Windows HWND，P4）；其他平台的 ANativeWindow* / OHNativeWindow*、`gorc_video_receiver_set_scale_mode` | 主控端 |
 | 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_stats(out)`、回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)` | 全部 |
-| 输入注入 | `gorc_input_permission(request)`、`gorc_input_pointer(x, y, buttons)`（按钮位图与上次比较，变化的发按下/抬起，按住时移动即拖动）、`gorc_input_wheel(dx, dy)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_reset()` ✅（macOS CGEvent，ADR-023 P3；其他平台返回 `GORC_ERR_NOT_SUPPORTED`）；`gorc_keyboard_grab(enable)` | 被控端（桌面） |
+| 输入注入 | `gorc_input_permission(request)`、`gorc_input_pointer(x, y, buttons)`（按钮位图与上次比较，变化的发按下/抬起，按住时移动即拖动）、`gorc_input_wheel(dx, dy)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_reset()` ✅（macOS CGEvent，ADR-023 P3；Windows SendInput，P4；其他平台返回 `GORC_ERR_NOT_SUPPORTED`）；`gorc_keyboard_grab(enable)` | 被控端（桌面） |
 | 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256` ✅、`gorc_hkdf_sha256` ✅、`gorc_aes_gcm_seal/open` ✅（认证失败返回 `GORC_ERR_AUTH_FAILED`）、`gorc_argon2id` ✅、`gorc_p256_scalar_reduce/scalar_random/mul_base/mul/add/sub/point_check` ✅（B3，RFC 4231/5869/9383、GCM 规范与 Argon2id 已知答案测试；SPAKE2+ 流程在 core:crypto 里用这些原语编排） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 
 ### 4.3 线程模型

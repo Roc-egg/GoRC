@@ -60,5 +60,5 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - `core/crypto` 的设备身份：`platformIdentityKeyStore(secrets)`（原生经引擎 Ed25519，Web 经 @noble/curves）
 - `shared`：`App(environment)`、`AppEnvironment`、`AppServices`（日志、引擎、存储、身份、信令、握手装配）、`RemoteAccess`（临时密码、确认窗口桥接）、`ConnectionStatus`、`data/*`（设置、最近连接、`AssignedDeviceIdRepository`）、`ui/*` 页面（桌面 `jvmMain/ui/remote`：JAWT 画面与键鼠转发 `RemoteInputForwarder`、`AwtKeyUsage`）；`iosMain/MainViewController`、`ohosMain/MainArkUIViewController`
 - `server`：Ktor 模块 `gorcModule()`
-- `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel：回环自检、对端连接 peer.cpp）、`src/video`（视频接口）、`src/input`（输入注入接口）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储；apple/ 的 macOS 采集、编解码、渲染、CGEvent 输入注入与 JAWT 图层）、`src/jni`、`test/`（ctest）
+- `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel：回环自检、对端连接 peer.cpp）、`src/video`（视频接口、`annexb.hpp` 码流切分）、`src/input`（输入注入接口）、`src/util`（日志脱敏、SIGPIPE）、`src/platform`（安全存储；apple/ 的 macOS 采集、编解码、渲染、CGEvent 输入注入与 JAWT 图层；windows/ 的 DXGI 采集、Media Foundation 编解码、D3D11 呈现、SendInput 与 JAWT HWND；`jawt_bridge.hpp` 两端共用）、`src/jni`、`test/`（ctest）
 - `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包

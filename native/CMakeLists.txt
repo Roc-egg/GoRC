@@ -82,7 +82,8 @@ else()
     target_sources(gorc_engine PRIVATE engine/src/platform/secret_store_unsupported.cpp)
 endif()
 # 视频采集、编解码与渲染（engine.h：gorc_video_*）。ADR-023 先做 macOS（ScreenCaptureKit + VideoToolbox），
-# 其他平台的视频接口返回 GORC_ERR_NOT_SUPPORTED，传输与数据通道不受影响。
+# P4 补 Windows（DXGI 桌面复制 + Media Foundation + D3D11），其他平台的视频接口返回 GORC_ERR_NOT_SUPPORTED，
+# 传输与数据通道不受影响。
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     enable_language(OBJCXX)
     set(GORC_APPLE_VIDEO_SOURCES
@@ -95,15 +96,30 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(gorc_engine PRIVATE "-framework Foundation" "-framework CoreGraphics"
         "-framework ScreenCaptureKit" "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo"
         "-framework QuartzCore" "-framework AVFoundation")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/windows/win_common.cpp
+        engine/src/platform/windows/d3d11_video.cpp
+        engine/src/platform/windows/h264_encoder_mf.cpp
+        engine/src/platform/windows/h264_decoder_mf.cpp
+        engine/src/platform/windows/video_source_windows.cpp
+        engine/src/platform/windows/video_renderer_windows.cpp)
+    target_link_libraries(gorc_engine PRIVATE d3d11 dxgi mfplat mfuuid ole32 user32 gdi32 delayimp)
+    # Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失：mfplat.dll 延迟加载，运行时先探测（win_common.cpp），
+    # 缺失时视频接口返回 GORC_ERR_NOT_SUPPORTED，引擎 DLL 照常加载，其余功能不受影响。
+    target_link_options(gorc_engine PRIVATE "/DELAYLOAD:mfplat.dll")
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/video_unsupported.cpp)
 endif()
-# 输入注入（engine.h：gorc_input_*，ADR-023 P3）。macOS 用 CGEvent（需要“辅助功能”授权）；
-# Windows 的 SendInput 随 P4 补上，其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
+# 输入注入（engine.h：gorc_input_*）。macOS 用 CGEvent（需要“辅助功能”授权，ADR-023 P3）；
+# Windows 用 SendInput（P4），其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(gorc_engine PRIVATE engine/src/platform/apple/input_macos.mm)
     set_source_files_properties(engine/src/platform/apple/input_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(gorc_engine PRIVATE "-framework ApplicationServices" "-framework AppKit")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/input_windows.cpp)
+    target_link_libraries(gorc_engine PRIVATE user32)
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/input_unsupported.cpp)
 endif()
@@ -115,6 +131,8 @@ target_link_libraries(gorc_engine PRIVATE LibDataChannel::LibDataChannelStatic O
 
 if(MSVC)
     target_compile_options(gorc_engine PRIVATE /W4 /WX /utf-8)
+    # windows.h 默认定义 min/max 宏，会与 std::min/std::max 冲突。
+    target_compile_definitions(gorc_engine PRIVATE NOMINMAX)
 else()
     target_compile_options(gorc_engine PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -129,6 +147,10 @@ if(GORC_WITH_JNI)
         # 桌面 macOS 的远程画面经 JAWT 挂到 AWT 窗口；libjawt 在运行时 dlsym，不在链接期依赖。
         target_sources(gorc_engine PRIVATE engine/src/platform/apple/jawt_layer_macos.mm)
         set_source_files_properties(engine/src/platform/apple/jawt_layer_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
+    elseif(WIN32)
+        # 桌面 Windows 经 JAWT 取画面组件的 HWND；jawt.dll 在运行时加载，不在链接期依赖。
+        target_sources(gorc_engine PRIVATE engine/src/platform/windows/jawt_hwnd_windows.cpp)
         target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
     endif()
     if(NOT ANDROID)

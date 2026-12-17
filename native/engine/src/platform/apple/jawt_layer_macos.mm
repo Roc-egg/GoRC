@@ -7,7 +7,7 @@
 //
 // libjawt 不在链接期依赖：桌面 JVM 的库路径因发行版而异，运行时用 dlsym 找 JAWT_GetAWT，找不到再按
 // Kotlin 传入的路径（java.home/lib/libjawt.dylib）dlopen。图层操作全部在主线程上异步执行（AppKit 要求）。
-#include "platform/apple/jawt_layer_macos.hpp"
+#include "platform/jawt_bridge.hpp"
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>

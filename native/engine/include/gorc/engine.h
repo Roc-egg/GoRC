@@ -395,7 +395,8 @@ GORC_API int gorc_video_sender_request_keyframe(gorc_peer *peer);
 /**
  * 主控端：开始接收、解码并渲染；已在接收时只更换渲染目标。
  * render_target 为平台图层：macOS 为 CALayer *（引擎在其中添加一个铺满的子图层，并自行持有引用）；
- * NULL 表示只解码不显示（诊断与测试）。图层操作在主线程异步完成，可以从任意线程调用。
+ * Windows 为 HWND（引擎在其上建交换链；更换或传 NULL 时同步释放，调用方随后可以销毁窗口）；
+ * NULL 表示只解码不显示（诊断与测试）。macOS 的图层操作在主线程异步完成，可以从任意线程调用。
  */
 GORC_API int gorc_video_receiver_start(gorc_peer *peer, void *render_target);
 
@@ -427,7 +428,8 @@ GORC_API int gorc_screen_capture_permission(int request);
  * 把主控端经 gorc-input / gorc-pointer 发来的事件注入本机，效果与本机键鼠相同。会话授权（control 权限）
  * 由调用方检查，引擎只负责注入。坐标是主显示器（即 gorc_video_sender_start 采集的显示器）上的归一化值
  * 0–65535；按钮与修饰键位图与 RealtimeCodec 相同。可以从任意线程调用，引擎内部串行化。
- * macOS 用 CGEvent，需要“辅助功能”授权（未授权时系统静默丢弃事件）；其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
+ * macOS 用 CGEvent，需要“辅助功能”授权（未授权时系统静默丢弃事件）；Windows 用 SendInput，不需要授权
+ * （权限更高的窗口与 UAC 安全桌面收不到）；其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
  * ================================================================================================== */
 
 /** 输入注入权限：1 已授权、0 未授权；request 非 0 且未授权时弹出系统授权提示（macOS“辅助功能”）。 */

@@ -10,7 +10,7 @@
 
 #include "gorc/engine.h"
 #if defined(GORC_WITH_JAWT)
-#include "platform/apple/jawt_layer_macos.hpp"
+#include "platform/jawt_bridge.hpp"
 #endif
 
 namespace gorc::jni {

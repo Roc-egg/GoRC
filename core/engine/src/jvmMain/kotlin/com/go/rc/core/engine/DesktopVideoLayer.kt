@@ -4,16 +4,27 @@ import java.awt.Component
 import java.io.File
 import javax.swing.SwingUtilities
 
-private val isMacOs: Boolean =
-    System
-        .getProperty("os.name")
-        .orEmpty()
-        .lowercase()
-        .startsWith("mac")
+private val osName: String = System.getProperty("os.name").orEmpty().lowercase()
 
-/** JAWT 桥（native/engine/src/platform/apple/jawt_layer_macos.mm），只在桌面 macOS 的引擎里注册。 */
+/**
+ * 当前系统上 JAWT 库的位置（运行时库目录随 JRE 打包方式而定，引擎找不到已加载的模块时按此加载）；
+ * 不支持原生画面的系统返回 null。
+ */
+private fun jawtLibraryPath(): String? {
+    val javaHome = System.getProperty("java.home") ?: return null
+    return when {
+        osName.startsWith("mac") -> File(javaHome, "lib/libjawt.dylib").absolutePath
+        osName.startsWith("windows") -> File(javaHome, "bin/jawt.dll").absolutePath
+        else -> null
+    }
+}
+
+/**
+ * JAWT 桥（native/engine/src/platform/jawt_bridge.hpp）：macOS 实现在 apple/jawt_layer_macos.mm，
+ * Windows 在 windows/jawt_hwnd_windows.cpp，只在桌面引擎里注册。
+ */
 internal object EngineJawt {
-    /** 返回 +1 引用的 CALayer 指针，失败返回 0。 */
+    /** macOS 返回 +1 引用的 CALayer 指针，Windows 返回组件的 HWND；失败返回 0。 */
     @JvmStatic external fun attachLayer(
         component: Component,
         jawtLibrary: String,
@@ -32,15 +43,17 @@ internal object EngineJawt {
 }
 
 /**
- * 桌面远程画面的原生图层（docs/02 §3.4）：在 AWT 重量级组件所在窗口的根图层里放一个 CALayer，
- * 位置跟随组件；把 [handle] 交给 `RtcPeer.startVideoReceiver`，引擎就把解码后的画面直接渲染进去，视频帧不经过 Kotlin。
+ * 桌面远程画面的原生渲染目标（docs/02 §3.4），把 [handle] 交给 `RtcPeer.startVideoReceiver`，
+ * 引擎就把解码后的画面直接渲染进去，视频帧不经过 Kotlin：
+ * - macOS：在 AWT 重量级组件所在窗口的根图层里放一个 CALayer，位置跟随组件；
+ * - Windows：组件自己的 HWND（重量级 Canvas 有独立子窗口），引擎在其上建交换链，位置由 AWT 管。
  *
  * 重量级图层盖在 Compose 内容之上（“空域”问题），工具栏不要叠放在画面区域里（Spike S3）。
  * 全部方法都要在 AWT 事件线程上调用（Compose Desktop 的界面线程就是它）。
  */
 class DesktopVideoLayer private constructor(
     private val component: Component,
-    /** 原生图层指针（macOS 为 CALayer *）。 */
+    /** 原生渲染目标（macOS 为 CALayer *，Windows 为 HWND）。 */
     val handle: Long,
 ) {
     private var released = false
@@ -68,13 +81,12 @@ class DesktopVideoLayer private constructor(
 
     companion object {
         /**
-         * 在 [component]（已 addNotify 的重量级组件，如 java.awt.Canvas）所在窗口挂一个图层。
-         * 只有 macOS 支持（Windows 的 HWND 方案在 ADR-023 P4 实现）；不支持或失败返回 null。
+         * 为 [component]（已 addNotify 的重量级组件，如 java.awt.Canvas）取得原生渲染目标。
+         * 支持 macOS 与 Windows；其他系统或失败返回 null。
          */
         fun attach(component: Component): DesktopVideoLayer? {
-            if (!isMacOs) return null
+            val jawt = jawtLibraryPath() ?: return null
             Engines.load() ?: return null
-            val jawt = File(System.getProperty("java.home"), "lib/libjawt.dylib").absolutePath
             val handle = EngineJawt.attachLayer(component, jawt)
             if (handle == 0L) return null
             return DesktopVideoLayer(component, handle).also { it.updateBounds() }

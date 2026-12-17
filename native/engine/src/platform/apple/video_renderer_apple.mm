@@ -18,6 +18,7 @@
 
 #include "gorc/engine.h"
 #include "util/log.hpp"
+#include "video/annexb.hpp"
 #include "video/video_pipeline.hpp"
 
 namespace gorc::video::apple {
@@ -26,35 +27,7 @@ namespace {
 constexpr const char *kTag = "video";
 constexpr double kKeyframeRequestInterval = 0.3;
 
-enum NalType : uint8_t { kNalIdr = 5, kNalSps = 7, kNalPps = 8, kNalAud = 9 };
-
-struct Nal {
-    const uint8_t *data;
-    size_t size;
-    uint8_t type() const { return data[0] & 0x1F; }
-};
-
-/** 按起始码（00 00 01 / 00 00 00 01）切分 Annex-B 帧。 */
-std::vector<Nal> splitAnnexB(const uint8_t *data, size_t size) {
-    std::vector<Nal> nals;
-    size_t start = SIZE_MAX;
-    size_t i = 0;
-    while (i + 3 <= size) {
-        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-            if (start != SIZE_MAX) {
-                size_t end = i;
-                while (end > start && data[end - 1] == 0) --end;  // 四字节起始码的前导 0
-                if (end > start) nals.push_back({data + start, end - start});
-            }
-            i += 3;
-            start = i;
-        } else {
-            ++i;
-        }
-    }
-    if (start != SIZE_MAX && start < size) nals.push_back({data + start, size - start});
-    return nals;
-}
+using Nal = NalUnit;
 
 /** 显示图层与其父图层；只在主线程上读写，块里按值捕获 shared_ptr，渲染器释放后块仍可安全执行。 */
 struct LayerState {

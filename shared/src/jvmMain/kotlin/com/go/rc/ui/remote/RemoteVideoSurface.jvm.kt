@@ -19,7 +19,8 @@ import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyBoundsListener
 import java.awt.event.HierarchyEvent
 
-// 桌面：SwingPanel 承载重量级 AWT Canvas，经 JAWT 在窗口根图层里挂一个原生图层（docs/02 §3.4）。
+// 桌面：SwingPanel 承载重量级 AWT Canvas，经 JAWT 取得原生渲染目标（docs/02 §3.4）：
+// macOS 在窗口根图层里挂一个 CALayer，Windows 直接用 Canvas 自己的 HWND。
 // 键鼠事件也由这个 Canvas 接收（重量级组件上 Compose 收不到指针事件），交给 RemoteInputForwarder 转发。
 // Compose Desktop 的组合与 AWT 回调都在事件线程上，这里不需要额外同步。
 @Composable

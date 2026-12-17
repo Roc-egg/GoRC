@@ -13,6 +13,9 @@ import java.io.File
 
 /** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main() {
+    // Windows：远程画面由引擎在画面组件（重量级 Canvas）的 HWND 上直接呈现；禁止 AWT 用 GDI 擦背景，
+    // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
+    System.setProperty("sun.awt.noerasebackground", "true")
     val environment =
         desktopEnvironment(desktopProfile()).copy(
             // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。

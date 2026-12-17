@@ -1,0 +1,295 @@
+// Windows 输入注入（engine.h 的 gorc_input_*，ADR-023 P4）：SendInput 把键鼠事件插进系统输入流，应用看到的与本机键鼠相同。
+//
+// - 坐标：MOUSEEVENTF_ABSOLUTE 的 0–65535 正好对应主显示器，与 DXGI 采集的显示器一致（video_source_windows.cpp），
+//   与 DPI 缩放无关。
+// - 按键用扫描码（KEYEVENTF_SCANCODE）：协议里的 HID 用法码表示物理键位，扫描码同样是物理键位，由被控端当前的
+//   键盘布局解释；少数没有稳定扫描码的键（Pause、PrintScreen、NumLock、音量）改用虚拟键码。
+// - 不需要系统授权。但按 UIPI，普通权限的进程向管理员权限的窗口注入会被系统静默丢弃，UAC 安全桌面也收不到；
+//   这些场景要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。
+// - 引擎记录按下的按钮与按键，会话结束（gorc_input_reset）时全部抬起，被控端不会留下“粘住”的键。
+#include "input/input_injector.hpp"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <array>
+#include <bitset>
+#include <cstdint>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "gorc/engine.h"
+#include "util/log.hpp"
+
+namespace gorc::input {
+namespace {
+
+constexpr const char *kTag = "input";
+constexpr int kButtonCount = 5;
+/** 键码表的标志位：低 8 位是扫描码或虚拟键码。 */
+constexpr uint16_t kExtended = 0x100;    // E0 前缀的扩展键
+constexpr uint16_t kVirtualKey = 0x200;  // 低 8 位是虚拟键码
+constexpr uint16_t kNoKey = 0;
+
+/** USB HID 键盘页（0x07）用法码 → Set 1 扫描码（或虚拟键码）；没有对应键的为 kNoKey。 */
+const std::array<uint16_t, 256> &hidToKeyCode() {
+    static const std::array<uint16_t, 256> table = [] {
+        std::array<uint16_t, 256> map{};
+        const uint16_t letters[] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                                    0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+        for (size_t i = 0; i < std::size(letters); ++i) map[0x04 + i] = letters[i];
+        for (uint16_t i = 0; i < 10; ++i) map[0x1E + i] = static_cast<uint16_t>(0x02 + i);  // 1–9、0
+        map[0x28] = 0x1C;                // Enter
+        map[0x29] = 0x01;                // Esc
+        map[0x2A] = 0x0E;                // Backspace
+        map[0x2B] = 0x0F;                // Tab
+        map[0x2C] = 0x39;                // 空格
+        map[0x2D] = 0x0C;                // -
+        map[0x2E] = 0x0D;                // =
+        map[0x2F] = 0x1A;                // [
+        map[0x30] = 0x1B;                // ]
+        map[0x31] = 0x2B;                // 反斜杠
+        map[0x32] = 0x2B;                // 非美式键盘的 #~，与反斜杠同一扫描码
+        map[0x33] = 0x27;                // ;
+        map[0x34] = 0x28;                // '
+        map[0x35] = 0x29;                // `
+        map[0x36] = 0x33;                // ,
+        map[0x37] = 0x34;                // .
+        map[0x38] = 0x35;                // /
+        map[0x39] = 0x3A;                // CapsLock
+        for (uint16_t i = 0; i < 10; ++i) map[0x3A + i] = static_cast<uint16_t>(0x3B + i);  // F1–F10
+        map[0x44] = 0x57;                                // F11
+        map[0x45] = 0x58;                                // F12
+        map[0x46] = kVirtualKey | kExtended | VK_SNAPSHOT;  // PrintScreen
+        map[0x47] = 0x46;                                // ScrollLock
+        map[0x48] = kVirtualKey | VK_PAUSE;              // Pause（扫描码是 E1 前缀的特殊序列）
+        map[0x49] = kExtended | 0x52;                    // Insert
+        map[0x4A] = kExtended | 0x47;                    // Home
+        map[0x4B] = kExtended | 0x49;                    // PageUp
+        map[0x4C] = kExtended | 0x53;                    // Delete
+        map[0x4D] = kExtended | 0x4F;                    // End
+        map[0x4E] = kExtended | 0x51;                    // PageDown
+        map[0x4F] = kExtended | 0x4D;                    // →
+        map[0x50] = kExtended | 0x4B;                    // ←
+        map[0x51] = kExtended | 0x50;                    // ↓
+        map[0x52] = kExtended | 0x48;                    // ↑
+        map[0x53] = kVirtualKey | kExtended | VK_NUMLOCK;  // NumLock（与 Pause 共用扫描码 0x45）
+        map[0x54] = kExtended | 0x35;                    // 小键盘 /
+        map[0x55] = 0x37;                                // 小键盘 *
+        map[0x56] = 0x4A;                                // 小键盘 -
+        map[0x57] = 0x4E;                                // 小键盘 +
+        map[0x58] = kExtended | 0x1C;                    // 小键盘 Enter
+        const uint16_t keypad[] = {0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49};  // 小键盘 1–9
+        for (size_t i = 0; i < std::size(keypad); ++i) map[0x59 + i] = keypad[i];
+        map[0x62] = 0x52;                                // 小键盘 0
+        map[0x63] = 0x53;                                // 小键盘 .
+        map[0x64] = 0x56;                                // 非美式键盘的 \|
+        map[0x65] = kExtended | 0x5D;                    // 菜单键（Application）
+        map[0x67] = 0x59;                                // 小键盘 =
+        const uint16_t highFunctionKeys[] = {0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x76};
+        for (size_t i = 0; i < std::size(highFunctionKeys); ++i) map[0x68 + i] = highFunctionKeys[i];  // F13–F24
+        map[0x7F] = kVirtualKey | kExtended | VK_VOLUME_MUTE;
+        map[0x80] = kVirtualKey | kExtended | VK_VOLUME_UP;
+        map[0x81] = kVirtualKey | kExtended | VK_VOLUME_DOWN;
+        map[0x87] = 0x73;  // International1（日文 ろ）
+        map[0x88] = 0x70;  // International2（片假名/平假名）
+        map[0x89] = 0x7D;  // International3（日文 ¥）
+        map[0x8A] = 0x79;  // International4（変換）
+        map[0x8B] = 0x7B;  // International5（無変換）
+        map[0x90] = 0x72;  // LANG1（韩文 한/영、日文かな）
+        map[0x91] = 0x71;  // LANG2（韩文 한자、日文英数）
+        map[0xE0] = 0x1D;                // 左 Ctrl
+        map[0xE1] = 0x2A;                // 左 Shift
+        map[0xE2] = 0x38;                // 左 Alt
+        map[0xE3] = kExtended | 0x5B;    // 左 Win（主控端的 Cmd 也映射到这里）
+        map[0xE4] = kExtended | 0x1D;    // 右 Ctrl
+        map[0xE5] = 0x36;                // 右 Shift
+        map[0xE6] = kExtended | 0x38;    // 右 Alt（AltGr）
+        map[0xE7] = kExtended | 0x5C;    // 右 Win
+        return map;
+    }();
+    return table;
+}
+
+INPUT keyInput(uint16_t code, bool pressed) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    if ((code & kVirtualKey) != 0) {
+        const auto virtualKey = static_cast<WORD>(code & 0xFF);
+        input.ki.wVk = virtualKey;
+        input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC));
+    } else {
+        input.ki.wScan = static_cast<WORD>(code & 0xFF);
+        input.ki.dwFlags = KEYEVENTF_SCANCODE;
+    }
+    if ((code & kExtended) != 0) input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    if (!pressed) input.ki.dwFlags |= KEYEVENTF_KEYUP;
+    return input;
+}
+
+/** 协议按钮位序（左、右、中、后退、前进）→ SendInput 的按下/抬起标志与附加数据。 */
+INPUT buttonInput(int index, bool pressed) {
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    switch (index) {
+        case 0:
+            input.mi.dwFlags = pressed ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+            break;
+        case 1:
+            input.mi.dwFlags = pressed ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+            break;
+        case 2:
+            input.mi.dwFlags = pressed ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+            break;
+        default:
+            input.mi.dwFlags = pressed ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+            input.mi.mouseData = index == 3 ? XBUTTON1 : XBUTTON2;
+            break;
+    }
+    return input;
+}
+
+class Injector {
+public:
+    int pointer(int x, int y, int buttons) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<INPUT> inputs;
+        // 先移动（按住按钮时系统自然视为拖动），再在新位置上逐个处理按下、抬起。
+        if (!hasPosition_ || x != x_ || y != y_) {
+            INPUT move{};
+            move.type = INPUT_MOUSE;
+            move.mi.dx = x;
+            move.mi.dy = y;
+            move.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+            inputs.push_back(move);
+            x_ = x;
+            y_ = y;
+            hasPosition_ = true;
+        }
+        const int changed = buttons ^ buttons_;
+        for (int index = 0; index < kButtonCount; ++index) {
+            const int bit = 1 << index;
+            if ((changed & bit) == 0) continue;
+            inputs.push_back(buttonInput(index, (buttons & bit) != 0));
+        }
+        buttons_ = buttons;
+        return send(inputs);
+    }
+
+    int wheel(int deltaX, int deltaY) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // 协议与 Windows 的约定相同：一格 120，Y 正值向上（远离用户），X 正值向右。
+        std::vector<INPUT> inputs;
+        if (deltaY != 0) {
+            INPUT input{};
+            input.type = INPUT_MOUSE;
+            input.mi.dwFlags = MOUSEEVENTF_WHEEL;
+            input.mi.mouseData = static_cast<DWORD>(deltaY);
+            inputs.push_back(input);
+        }
+        if (deltaX != 0) {
+            INPUT input{};
+            input.type = INPUT_MOUSE;
+            input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+            input.mi.mouseData = static_cast<DWORD>(deltaX);
+            inputs.push_back(input);
+        }
+        return send(inputs);
+    }
+
+    int key(int usage, bool pressed) {
+        const uint16_t code = usage < 256 ? hidToKeyCode()[static_cast<size_t>(usage)] : kNoKey;
+        if (code == kNoKey) return GORC_ERR_NOT_FOUND;
+        std::lock_guard<std::mutex> lock(mutex_);
+        // 按住不放时主控端会重复发送按下，Windows 的自动重复本来就是连续的按下事件，原样注入即可。
+        keysDown_.set(static_cast<size_t>(usage), pressed);
+        return send({keyInput(code, pressed)});
+    }
+
+    int text(const char *utf8) {
+        const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, nullptr, 0);
+        if (length <= 0) return GORC_ERR_INVALID_ARGUMENT;
+        std::wstring wide(static_cast<size_t>(length), L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, wide.data(), length);
+        wide.pop_back();  // 结尾的 \0
+        std::lock_guard<std::mutex> lock(mutex_);
+        // KEYEVENTF_UNICODE 逐个 UTF-16 单元注入（代理对的两半依次送出，系统会拼回一个字符），不受当前键盘布局与修饰键影响。
+        std::vector<INPUT> inputs;
+        inputs.reserve(wide.size() * 2);
+        for (const wchar_t unit : wide) {
+            for (const bool down : {true, false}) {
+                INPUT input{};
+                input.type = INPUT_KEYBOARD;
+                input.ki.wScan = static_cast<WORD>(unit);
+                input.ki.dwFlags = KEYEVENTF_UNICODE | (down ? 0 : KEYEVENTF_KEYUP);
+                inputs.push_back(input);
+            }
+        }
+        return send(inputs);
+    }
+
+    int reset() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<INPUT> inputs;
+        for (int index = 0; index < kButtonCount; ++index) {
+            if ((buttons_ & (1 << index)) != 0) inputs.push_back(buttonInput(index, false));
+        }
+        buttons_ = 0;
+        for (size_t usage = 0; usage < keysDown_.size(); ++usage) {
+            if (!keysDown_.test(usage)) continue;
+            const uint16_t code = hidToKeyCode()[usage];
+            if (code != kNoKey) inputs.push_back(keyInput(code, false));
+        }
+        keysDown_.reset();
+        return send(inputs);
+    }
+
+private:
+    int send(const std::vector<INPUT> &inputs) {
+        if (inputs.empty()) return GORC_OK;
+        const UINT count = static_cast<UINT>(inputs.size());
+        const UINT sent = SendInput(count, const_cast<INPUT *>(inputs.data()), static_cast<int>(sizeof(INPUT)));
+        if (sent == count) return GORC_OK;
+        // 常见原因：被控端正处在 UAC 安全桌面或锁屏界面。只记一次，避免每次移动都刷日志。
+        if (!loggedFailure_) {
+            loggedFailure_ = true;
+            log::warn(kTag, "系统拒绝注入输入（错误 " + std::to_string(GetLastError()) + "），后续同类错误不再记录");
+        }
+        return GORC_ERR_PERMISSION_DENIED;
+    }
+
+    std::mutex mutex_;
+    int x_ = 0;
+    int y_ = 0;
+    bool hasPosition_ = false;
+    int buttons_ = 0;
+    std::bitset<256> keysDown_;
+    bool loggedFailure_ = false;
+};
+
+Injector &injector() {
+    static Injector instance;
+    return instance;
+}
+
+}  // namespace
+
+// Windows 注入不需要系统授权（UIPI 与安全桌面的限制见文件头）。
+int permission(bool) { return 1; }
+
+int pointer(int x, int y, int buttons) { return injector().pointer(x, y, buttons); }
+
+int wheel(int deltaX, int deltaY) { return injector().wheel(deltaX, deltaY); }
+
+// 修饰键状态由各个修饰键自己的按下/抬起事件体现，Windows 不需要像 macOS 那样把位图写进每个事件。
+int key(int usage, bool pressed, int) { return injector().key(usage, pressed); }
+
+int text(const char *utf8) { return injector().text(utf8); }
+
+int reset() { return injector().reset(); }
+
+}  // namespace gorc::input
