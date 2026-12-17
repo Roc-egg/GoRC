@@ -130,7 +130,7 @@
 - **签名材料一律不提交**：Android keystore 与 `keystore.properties`、iOS 证书与 `Local.xcconfig`、鸿蒙 `.p12/.p7b/.cer` 与 DevEco 写入 `harmonyApp/build-profile.json5` 的 `signingConfigs`、Windows 代码签名证书、Apple 公证凭据。`.gitignore` 已排除常见文件；提交前用 `git diff harmonyApp/build-profile.json5` 确认签名配置未混入。
 - 发布产物：Android APK/AAB、鸿蒙 HAP（DevEco 本机构建）、iOS 未签名 IPA（不上架 App Store，用户自行重签安装，ADR-016/022）、Windows MSI（代码签名）、macOS DMG（签名 + 公证）、Web 静态文件、服务端 Docker 镜像。每个发布附带 `SHA256SUMS`、许可证与第三方声明。
 - 打包脚本：iOS 未签名 IPA `tools/ios/package-unsigned-ipa.sh`（产物在 `build/ios/`，脚本确认未签名后才打包）；鸿蒙未签名 HAP `tools/harmony/package-unsigned-hap.sh [debug|release]`（产物在 `build/harmony/`，本机 `signingConfigs` 不为空时拒绝构建）。两者都附 `.sha256`。
-- 联调测试包：`main` 的“提交检查”通过后，`.github/workflows/windows-dev-release.yml` 把 Windows 免安装目录转存到固定的预发布 `windows-dev`（每次覆盖，附 `.sha256`；也可按运行编号手动触发）。原因是 Actions 构件经 Azure Blob 下载，国内网络常只有几 KB/s，Release 资产走 GitHub 下载 CDN 快两个数量级。它是未签名的联调包，不算正式发布，不走上面的发布清单；只接受本仓库 `main` 推送触发的运行，PR 产物不进入 Release。
+- 联调测试包：`main` 推送触发的“提交检查”中，Windows 作业一通过，`check.yml` 的 `windows-dev-release` 作业就把 Windows 免安装目录转存到固定的预发布 `windows-dev`（每次覆盖，附 `.sha256`；不等耗时的 macOS 作业）。原因是 Actions 构件经 Azure Blob 下载，国内网络常只有几 KB/s，Release 资产走 GitHub 下载 CDN 快两个数量级。它是未签名的联调包，不算正式发布，不走上面的发布清单；只接受本仓库 `main` 推送触发的运行，PR 产物不进入 Release。
 - 发布前检查清单：版本号一致（`checkVersionConsistency`）、`THIRD_PARTY_NOTICES.md` 更新、协议兼容性确认、docs/06 对应里程碑验收记录完成。
 
 ## 10. Git 与代码评审

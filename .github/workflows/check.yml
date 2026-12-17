@@ -140,7 +140,7 @@ jobs:
         # PowerShell 会在 "." 处拆开未加引号的 -P 参数，必须整体加引号。
         run: ./gradlew.bat "-Pgorc.engine.tests=required" :core:engine:jvmTest :core:storage:jvmTest
       # 免安装的应用目录（内置 JRE 与引擎），供 Windows 真机验证画面与键鼠（ADR-023 P4）；信令地址在应用设置里填写。
-      # main 通过检查后由 windows-dev-release.yml 转存到预发布 windows-dev，国内下载比构件快得多；构件名改动要同步那边。
+      # main 推送时由下面的 windows-dev-release 作业转存到预发布 windows-dev，国内下载比构件快得多；构件名改动要同步那边。
       - name: 打包 Windows 桌面应用（免安装目录）
         shell: pwsh
         run: ./gradlew.bat :desktopApp:createDistributable
@@ -151,3 +151,66 @@ jobs:
           path: desktopApp/build/compose/binaries/main/app/
           if-no-files-found: error
           retention-days: 14
+
+  # 为什么需要：Actions 构件经 Azure Blob 下载，国内网络实测只有几 KB/s，71 MB 的 Windows 包要下几个小时；
+  # Release 资产走 GitHub 的下载 CDN，快两个数量级。所以 main 的 Windows 作业一通过（约 5 分钟，不等 macOS 作业），
+  # 就把免安装目录转存到固定的预发布 windows-dev（每次覆盖），真机联调只记一个固定链接（docs/05 §9）。
+  # 只在本仓库 main 推送时运行，PR（含 fork）产物不会进入 Release。它是未签名的联调包，不是正式发布。
+  windows-dev-release:
+    name: 转存 Windows 测试包到预发布 windows-dev
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # 连续推送时依次覆盖，不并发改同一个预发布。
+    concurrency:
+      group: windows-dev-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: 下载 Windows 免安装目录
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: GoRC-windows-x64
+          path: dist/GoRC-windows-x64
+      - name: 打包并计算校验和
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test -f GoRC-windows-x64/GoRC/GoRC.exe || { echo "::error::构件里没有 GoRC/GoRC.exe"; exit 1; }
+          (cd GoRC-windows-x64 && zip -qr9 ../GoRC-windows-x64.zip GoRC)
+          sha256sum GoRC-windows-x64.zip > GoRC-windows-x64.zip.sha256
+          cat GoRC-windows-x64.zip.sha256
+      - name: 覆盖预发布 windows-dev
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA:0:7}"
+          digest=$(cut -d' ' -f1 GoRC-windows-x64.zip.sha256)
+          run_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}"
+          cat > notes.md <<EOF
+          联调用的 Windows 免安装测试包，由提交 ${GITHUB_SHA} 的[提交检查](${run_url})构建；main 每次通过 Windows 检查后自动覆盖。
+
+          - 解压后运行 \`GoRC\\GoRC.exe\`。设置与日志在 \`%LOCALAPPDATA%\\GoRC\`，覆盖升级不丢设置。
+          - 未签名：Windows 提示“已保护你的电脑”时，点“更多信息 → 仍要运行”。
+          - SHA-256：\`${digest}\`
+
+          这不是正式发布版本（docs/05 §9）。
+          EOF
+          # 先删旧发布与标签再重建：标签要指向本次提交；资产名不变，固定下载链接一直有效。
+          if gh release view windows-dev > /dev/null 2>&1; then
+            gh release delete windows-dev --cleanup-tag --yes
+          fi
+          jq -n --arg sha "$GITHUB_SHA" --arg name "Windows 测试包（${short}）" --rawfile body notes.md \
+            '{tag_name: "windows-dev", target_commitish: $sha, name: $name, body: $body, prerelease: true, make_latest: "false"}' \
+            > release.json
+          # 失败时打印响应头：403 的 X-Accepted-GitHub-Permissions 会写明缺哪项权限。
+          if ! gh api --include --method POST "repos/${GH_REPO}/releases" --input release.json > create.log 2>&1; then
+            grep -iE '^HTTP/|^x-accepted-github-permissions|"message"|^gh:' create.log || cat create.log
+            exit 1
+          fi
+          gh release upload windows-dev GoRC-windows-x64.zip GoRC-windows-x64.zip.sha256
