@@ -140,6 +140,7 @@ jobs:
         # PowerShell 会在 "." 处拆开未加引号的 -P 参数，必须整体加引号。
         run: ./gradlew.bat "-Pgorc.engine.tests=required" :core:engine:jvmTest :core:storage:jvmTest
       # 免安装的应用目录（内置 JRE 与引擎），供 Windows 真机验证画面与键鼠（ADR-023 P4）；信令地址在应用设置里填写。
+      # main 通过检查后由 windows-dev-release.yml 转存到预发布 windows-dev，国内下载比构件快得多；构件名改动要同步那边。
       - name: 打包 Windows 桌面应用（免安装目录）
         shell: pwsh
         run: ./gradlew.bat :desktopApp:createDistributable

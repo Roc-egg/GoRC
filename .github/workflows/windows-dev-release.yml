@@ -1,0 +1,91 @@
+name: Windows 测试包预发布
+
+# 为什么需要：Actions 构件经 Azure Blob 下载，国内网络实测只有几 KB/s，71 MB 的 Windows 包要下几个小时；
+# Release 资产走 GitHub 的下载 CDN，快两个数量级。所以 main 的“提交检查”通过后，在 GitHub 内部把
+# Windows 免安装目录转存到固定的预发布 windows-dev（每次覆盖），真机联调只记一个固定链接即可。
+# 它只是联调用的未签名测试包，不是正式发布（正式发布产物与签名要求见 docs/05 §9）。
+on:
+  workflow_run:
+    workflows: [提交检查]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 要转存的“提交检查”运行编号（必须是本仓库 main 分支推送触发的运行）
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+# 连续推送时按完成顺序依次覆盖，不并发改同一个预发布。
+concurrency:
+  group: windows-dev-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: 转存 Windows 测试包到预发布 windows-dev
+    # PR（尤其是 fork 的 PR）产物不得进入 Release：自动触发只接受本仓库 main 推送且整体通过的检查。
+    # 手动触发允许转存“只有其他平台作业失败”的运行（例如偶发超时的测试），来源仍在下一步核对。
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # 经环境变量传入，脚本里不直接展开用户输入，避免注入。
+      RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.run_id || github.event.workflow_run.id }}
+    steps:
+      - name: 核对来源运行
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::运行编号必须是数字"; exit 1; }
+          info=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" \
+            --jq '[.path, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
+          IFS=$'\t' read -r path event branch head_repo sha <<< "$info"
+          if [[ "$path" != ".github/workflows/check.yml" || "$event" != "push" || "$branch" != "main" || "$head_repo" != "$GH_REPO" ]]; then
+            echo "::error::只转存本仓库 main 分支推送触发的提交检查（当前：$path / $event / $branch / $head_repo）"
+            exit 1
+          fi
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: 下载 Windows 免安装目录并打包
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -n GoRC-windows-x64 -D dist/GoRC-windows-x64
+          test -f dist/GoRC-windows-x64/GoRC/GoRC.exe || { echo "::error::构件里没有 GoRC/GoRC.exe"; exit 1; }
+          cd dist/GoRC-windows-x64
+          zip -qr9 ../GoRC-windows-x64.zip GoRC
+          cd ..
+          sha256sum GoRC-windows-x64.zip > GoRC-windows-x64.zip.sha256
+          cat GoRC-windows-x64.zip.sha256
+
+      - name: 覆盖预发布 windows-dev
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          short="${SOURCE_SHA:0:7}"
+          digest=$(cut -d' ' -f1 GoRC-windows-x64.zip.sha256)
+          run_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${RUN_ID}"
+          cat > notes.md <<EOF
+          联调用的 Windows 免安装测试包，由提交 ${SOURCE_SHA} 的[提交检查](${run_url})构建；main 每次通过检查后自动覆盖。
+
+          - 解压后运行 \`GoRC\\GoRC.exe\`。设置与日志在 \`%LOCALAPPDATA%\\GoRC\`，覆盖升级不丢设置。
+          - 未签名：Windows 提示“已保护你的电脑”时，点“更多信息 → 仍要运行”。
+          - SHA-256：\`${digest}\`
+
+          这不是正式发布版本（docs/05 §9）。
+          EOF
+          # 先删旧发布与标签再重建：标签要指向新提交，资产名不变，固定下载链接保持有效。
+          if gh release view windows-dev > /dev/null 2>&1; then
+            gh release delete windows-dev --cleanup-tag --yes
+          fi
+          gh release create windows-dev GoRC-windows-x64.zip GoRC-windows-x64.zip.sha256 \
+            --target "$SOURCE_SHA" --prerelease --latest=false \
+            --title "Windows 测试包（${short}）" --notes-file notes.md

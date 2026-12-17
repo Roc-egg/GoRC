@@ -30,7 +30,7 @@
 
 进展：
 - P1–P3：2026-12-17 在 macOS 上走通（同一台电脑双开实例：局域网直连、端到端加密、60 fps H.264 画面、键鼠注入），尚未做跨设备验证。
-- P4：Windows 的采集、编解码、呈现与 SendInput 已实现，先用系统自带的同步 Media Foundation 编解码器（docs/02 §3.5）；CI 产出免安装目录 `GoRC-windows-x64`，等待 Windows 真机与 Windows ↔ macOS 互控验证。
+- P4：Windows 的采集、编解码、呈现与 SendInput 已实现，先用系统自带的同步 Media Foundation 编解码器（docs/02 §3.5）；CI 产出免安装目录 `GoRC-windows-x64`，并转存到预发布 `windows-dev` 供真机下载（docs/05 §9），等待 Windows 真机与 Windows ↔ macOS 互控验证。
 
 ## 2. 里程碑
 
