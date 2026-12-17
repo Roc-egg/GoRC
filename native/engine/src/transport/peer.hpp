@@ -85,6 +85,9 @@ private:
     // 创建后只读：通道在构造时全部建好，之后只查不改。
     std::map<int, std::shared_ptr<rtc::DataChannel>> channels_;
 
+    // 视频接收的开始与停止整段串行：会话层与画面组件会同时调用开始，并发时会各建一个解码器，
+    // 后完成的一方再把渲染目标改成自己的（Windows 上窗口被摘掉、画面白屏）。只在这两个入口里持有，先于 mutex_ 加锁。
+    std::mutex receiverMutex_;
     std::mutex mutex_;
     bool localDescriptionSet_ = false;
     bool remoteDescriptionSet_ = false;

@@ -97,21 +97,21 @@ private class RemoteVideoCanvas : Canvas() {
         if (next === peer) return
         val handle = layer?.handle
         // 换会话或离开画面页：旧连接只摘下渲染目标，接收是否继续由会话层决定。
-        if (handle != null) peer?.startVideoReceiver(0)
+        if (handle != null) peer?.setVideoRenderTarget(0)
         peer = next
-        if (handle != null) next?.startVideoReceiver(handle)
+        if (handle != null) next?.setVideoRenderTarget(handle)
     }
 
     override fun addNotify() {
         super.addNotify()
         val attached = DesktopVideoLayer.attach(this) ?: return
         layer = attached
-        peer?.startVideoReceiver(attached.handle)
+        peer?.setVideoRenderTarget(attached.handle)
     }
 
     override fun removeNotify() {
         layer?.let {
-            peer?.startVideoReceiver(0)
+            peer?.setVideoRenderTarget(0)
             it.release()
         }
         layer = null

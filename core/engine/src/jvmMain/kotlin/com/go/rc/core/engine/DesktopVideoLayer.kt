@@ -43,7 +43,7 @@ internal object EngineJawt {
 }
 
 /**
- * 桌面远程画面的原生渲染目标（docs/02 §3.4），把 [handle] 交给 `RtcPeer.startVideoReceiver`，
+ * 桌面远程画面的原生渲染目标（docs/02 §3.4），把 [handle] 交给 `RtcPeer.setVideoRenderTarget`，
  * 引擎就把解码后的画面直接渲染进去，视频帧不经过 Kotlin：
  * - macOS：在 AWT 重量级组件所在窗口的根图层里放一个 CALayer，位置跟随组件；
  * - Windows：组件自己的 HWND（重量级 Canvas 有独立子窗口），引擎在其上建交换链，位置由 AWT 管。

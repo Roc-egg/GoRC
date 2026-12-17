@@ -631,6 +631,8 @@ void Peer::sendVideoFrame(std::vector<std::byte> &&frame, double timestampSecond
 
 int Peer::startVideoReceiver(void *renderTarget) {
     if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
+    // 串行后按调用顺序生效：最后一次调用给的渲染目标就是最终结果。
+    std::lock_guard<std::mutex> serial(receiverMutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (renderer_) {
@@ -658,22 +660,16 @@ int Peer::startVideoReceiver(void *renderTarget) {
         },
         receiverCounters_, renderer);
     if (result != GORC_OK) return result;
-    std::unique_ptr<video::VideoRenderer> raced;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (renderer_) {
-            renderer_->setRenderTarget(renderTarget);
-            raced = std::move(renderer);
-        } else {
-            renderer_ = std::move(renderer);
-        }
+        renderer_ = std::move(renderer);
     }
-    if (raced) raced->stop();
     log::info(kTag, renderTarget != nullptr ? "视频接收已开始（渲染到图层）" : "视频接收已开始（只解码）");
     return GORC_OK;
 }
 
 int Peer::stopVideoReceiver() {
+    std::lock_guard<std::mutex> serial(receiverMutex_);
     std::unique_ptr<video::VideoRenderer> renderer;
     {
         std::lock_guard<std::mutex> lock(mutex_);

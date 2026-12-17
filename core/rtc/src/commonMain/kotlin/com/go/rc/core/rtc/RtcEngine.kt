@@ -156,11 +156,19 @@ interface RtcPeer {
     fun requestKeyframe()
 
     /**
-     * 主控端：开始接收、解码并渲染到 [renderTarget]——平台原生图层的指针（macOS 为 CALayer *，
-     * 桌面由 core:engine 的 DesktopVideoLayer 提供）；0 表示只解码不显示。已开始时只更换渲染目标，
-     * 因此画面组件出现、消失时用它挂上或摘下图层即可。
+     * 主控端：开始接收并解码，不改变渲染目标（会话层在连接建立后调用）；已设置过渲染目标时直接渲染到它。
+     * 已开始时什么也不做。
      */
-    fun startVideoReceiver(renderTarget: Long = 0): VideoStartResult
+    fun startVideoReceiver(): VideoStartResult
+
+    /**
+     * 主控端：设置渲染目标——平台原生图层的指针（macOS 为 CALayer *，Windows 为 HWND，
+     * 桌面由 core:engine 的 DesktopVideoLayer 提供）；0 表示摘下图层，接收与解码继续。接收未开始时会先开始。
+     * 画面组件出现、消失时调用。可以与 [startVideoReceiver] 并发：最终生效的一定是最后设置的目标。
+     *
+     * 两者分开是因为“只解码”和“摘下图层”原先共用 0：会话层确认开始时会把画面组件刚挂上的窗口摘掉（Windows 白屏）。
+     */
+    fun setVideoRenderTarget(renderTarget: Long): VideoStartResult
 
     fun stopVideoReceiver()
 

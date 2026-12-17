@@ -58,6 +58,10 @@ public:
 
     void setRenderTarget(void *target) override {
         if (stopped_.load()) return;
+        // 同一目标重复设置（会话层与画面组件各确认一次）时不重建显示图层，否则要等下一个关键帧才有画面。
+        // 调用方（Peer 的视频接收入口）已串行，不用另加锁。
+        if (target == target_) return;
+        target_ = target;
         if (target != nullptr) everHadTarget_ = true;
         CALayer *parent = (__bridge CALayer *)target;
         std::shared_ptr<LayerState> layers = layers_;
@@ -310,6 +314,7 @@ private:
     dispatch_queue_t queue_;
     std::atomic<bool> stopped_{false};
     std::atomic<bool> everHadTarget_{false};
+    void *target_ = nullptr;
 
     // 只在解码队列上访问。
     VTDecompressionSessionRef session_ = nullptr;

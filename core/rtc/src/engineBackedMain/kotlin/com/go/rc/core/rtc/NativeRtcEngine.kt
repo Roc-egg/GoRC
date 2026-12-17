@@ -29,6 +29,7 @@ import com.go.rc.core.protocol.DataChannelSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -92,6 +93,9 @@ private class NativeRtcPeer(
     private val channels: Map<Int, NativeDataChannel> = DataChannelSpec.entries.associate { it.streamId to NativeDataChannel(it, this) }
     private val closed = AtomicBoolean(false)
 
+    // 画面组件最后设置的渲染目标（0 为没有）。会话层“开始解码”时沿用它，不会把画面组件刚挂上的窗口摘掉。
+    private val renderTarget = AtomicLong(0L)
+
     // 全部 5 条通道在创建时就交给引擎：预协商通道两端各自建好，SDP 里只需一条 application 媒体行（docs/03 §9.1）。
     private val peer: EnginePeer =
         rtcCall("创建对端连接") {
@@ -150,7 +154,26 @@ private class NativeRtcPeer(
 
     override fun requestKeyframe() = ignoreWhenClosed { peer.requestKeyframe() }
 
-    override fun startVideoReceiver(renderTarget: Long): VideoStartResult = videoStart("开始视频接收") { peer.startVideoReceiver(renderTarget) }
+    override fun startVideoReceiver(): VideoStartResult = applyRenderTarget(renderTarget.load())
+
+    override fun setVideoRenderTarget(renderTarget: Long): VideoStartResult {
+        this.renderTarget.store(renderTarget)
+        return applyRenderTarget(renderTarget)
+    }
+
+    /**
+     * 读出目标与调用引擎之间可能被另一方改掉目标：调用后复核，不一致就用最新目标再调一次。
+     * 最后一次调用引擎的一方复核时一定读到最新目标，所以引擎里最终是最新目标；引擎对同一目标的重复设置不做事。
+     */
+    private fun applyRenderTarget(first: Long): VideoStartResult {
+        var target = first
+        while (true) {
+            val result = videoStart("开始视频接收") { peer.startVideoReceiver(target) }
+            val latest = renderTarget.load()
+            if (result != VideoStartResult.STARTED || latest == target) return result
+            target = latest
+        }
+    }
 
     override fun stopVideoReceiver() = ignoreWhenClosed { peer.stopVideoReceiver() }
 
