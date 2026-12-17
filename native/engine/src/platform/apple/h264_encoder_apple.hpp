@@ -26,6 +26,15 @@ public:
     /** 提交一帧；timestampSeconds 必须单调递增。编码结果异步交给 sink。 */
     void encode(CVPixelBufferRef buffer, double timestampSeconds, bool forceKeyframe);
 
+    /** 编码中更改目标码率（平均码率与单帧上限一起改），下一帧生效，不出关键帧。 */
+    void setBitrate(int bitrateKbps);
+
+    /** 编码中更改预期帧率（码控按它分配每帧的比特）。 */
+    void setFrameRate(int fps);
+
+    int width() const { return width_; }
+    int height() const { return height_; }
+
     /** 停止：丢弃尚未输出的帧，返回后不再调用 sink。 */
     void stop();
 
@@ -36,6 +45,8 @@ private:
 
     EncodedFrameSink sink_;
     VTCompressionSessionRef session_ = nullptr;
+    int width_ = 0;
+    int height_ = 0;
     std::atomic<bool> stopped_{false};
     std::atomic<bool> loggedFailure_{false};
 };

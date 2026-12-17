@@ -2,6 +2,8 @@
 //
 // 屏幕采集：NV12（BT.709 limited）直接从 IOSurface 送编码器，零拷贝；只有内容变化时 ScreenCaptureKit 才给完整帧，
 // 画面静止时用最后一帧每秒重编一次保活，收到关键帧请求时立即重编，接收端随时可以起播。
+// 推流中调整参数（画质档位）：改码率直接作用于编码器；改尺寸或帧率时更新 SCStream 配置，编码器跟随实际送来的缓冲尺寸重建，
+// 所以配置生效前的旧尺寸帧照常编码，不会出现尺寸对不上的一帧。全部状态只在采集串行队列上修改。
 // 合成测试画面不需要“屏幕录制”权限，用于引擎自检与 ctest（不弹系统授权窗口）。
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -13,11 +15,13 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "gorc/engine.h"
 #include "platform/apple/h264_encoder_apple.hpp"
 #include "util/log.hpp"
+#include "video/frame_size.hpp"
 #include "video/video_pipeline.hpp"
 
 namespace gorc::video::apple {
@@ -33,13 +37,6 @@ namespace gorc::video::apple {
 namespace {
 
 constexpr const char *kTag = "video";
-
-/** 按长边上限等比缩放，宽高取偶数（硬件编码器要求，docs/04 §3.3）。 */
-void fitSize(int sourceWidth, int sourceHeight, int maxLongSide, int &width, int &height) {
-    const double scale = std::min(1.0, static_cast<double>(maxLongSide) / std::max(sourceWidth, sourceHeight));
-    width = std::max(2, static_cast<int>(std::lround(sourceWidth * scale)) & ~1);
-    height = std::max(2, static_cast<int>(std::lround(sourceHeight * scale)) & ~1);
-}
 
 dispatch_source_t startTimer(dispatch_queue_t queue, double intervalSeconds, dispatch_block_t handler) {
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -70,6 +67,11 @@ public:
 
     int start();
     void requestKeyframe() override { keyframeRequested_.store(true); }
+    void configure(const SenderOptions &options) override;
+    SenderState state() override {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return state_;
+    }
     void stop() override;
 
     /** 在 queue_ 上调用。 */
@@ -86,7 +88,19 @@ public:
     }
 
 private:
+    /**
+     * 在 queue_ 上调用。编码器跟随缓冲的实际尺寸：更改采集尺寸后，新尺寸的第一帧到达时才重建，
+     * 在那之前的旧尺寸帧（以及用旧帧做的保活）仍由旧编码器处理，接收端不会收到尺寸与参数集不符的帧。
+     */
     void encode(CVPixelBufferRef buffer) {
+        const int width = static_cast<int>(CVPixelBufferGetWidth(buffer));
+        const int height = static_cast<int>(CVPixelBufferGetHeight(buffer));
+        if (!encoder_ || encoder_->width() != width || encoder_->height() != height) {
+            if (encoder_) encoder_->stop();
+            encoder_ = H264Encoder::create(width, height, options_.fps, options_.bitrateKbps, sink_);
+            publishState();
+            if (!encoder_) return;  // 失败已记录；下一帧或保活时再试
+        }
         const double now = CACurrentMediaTime();
         encoder_->encode(buffer, now, keyframeRequested_.exchange(false));
         lastEncodeTime_ = now;
@@ -99,18 +113,29 @@ private:
         if ((keyframeRequested_.load() && idle > 0.05) || idle >= 1.0) encode(lastBuffer_);
     }
 
-    const SenderOptions options_;
+    void applyOptions(const SenderOptions &next);
+    void publishState();
+
+    SenderOptions options_;  // start 之后只在 queue_ 上读写
     EncodedFrameSink sink_;
     std::unique_ptr<H264Encoder> encoder_;
     dispatch_queue_t queue_ = nil;
     dispatch_source_t idleTimer_ = nil;
     SCStream *stream_ = nil;
+    SCStreamConfiguration *configuration_ = nil;
     GorcScreenStreamOutput *output_ = nil;
     CVPixelBufferRef lastBuffer_ = nullptr;
     double lastEncodeTime_ = 0;
+    int pixelWidth_ = 0;  // 显示器像素尺寸与刷新率，start 时确定
+    int pixelHeight_ = 0;
+    int refreshRate_ = kDefaultRefreshRate;
+    int captureWidth_ = 0;  // 交给 ScreenCaptureKit 的输出尺寸
+    int captureHeight_ = 0;
     std::atomic<bool> keyframeRequested_{true};
     std::atomic<bool> stopped_{false};
     bool started_ = false;
+    std::mutex stateMutex_;
+    SenderState state_;
 };
 
 int ScreenSource::start() {
@@ -146,35 +171,36 @@ int ScreenSource::start() {
     if (display == nil) return GORC_ERR_NOT_FOUND;
 
     // SCDisplay 的宽高是点；按显示模式的像素尺寸算，Retina 屏才不会被降成一半清晰度。
-    int pixelWidth = static_cast<int>(display.width);
-    int pixelHeight = static_cast<int>(display.height);
+    pixelWidth_ = static_cast<int>(display.width);
+    pixelHeight_ = static_cast<int>(display.height);
     if (CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display.displayID)) {
-        pixelWidth = static_cast<int>(CGDisplayModeGetPixelWidth(mode));
-        pixelHeight = static_cast<int>(CGDisplayModeGetPixelHeight(mode));
+        pixelWidth_ = static_cast<int>(CGDisplayModeGetPixelWidth(mode));
+        pixelHeight_ = static_cast<int>(CGDisplayModeGetPixelHeight(mode));
+        // 部分内建屏报告 0（可变刷新率），按默认值处理。
+        const long refresh = std::lround(CGDisplayModeGetRefreshRate(mode));
+        if (refresh > 0) refreshRate_ = static_cast<int>(refresh);
         CGDisplayModeRelease(mode);
     }
-    int width = 0;
-    int height = 0;
-    fitSize(pixelWidth, pixelHeight, options_.maxLongSide, width, height);
+    fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, captureWidth_, captureHeight_);
 
-    encoder_ = H264Encoder::create(width, height, options_.fps, options_.bitrateKbps, sink_);
+    encoder_ = H264Encoder::create(captureWidth_, captureHeight_, options_.fps, options_.bitrateKbps, sink_);
     if (!encoder_) return GORC_ERR_INTERNAL;
 
-    SCStreamConfiguration *configuration = [[SCStreamConfiguration alloc] init];
-    configuration.width = static_cast<size_t>(width);
-    configuration.height = static_cast<size_t>(height);
-    configuration.minimumFrameInterval = CMTimeMake(1, options_.fps);
-    configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-    configuration.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
-    configuration.showsCursor = options_.showCursor ? YES : NO;
+    configuration_ = [[SCStreamConfiguration alloc] init];
+    configuration_.width = static_cast<size_t>(captureWidth_);
+    configuration_.height = static_cast<size_t>(captureHeight_);
+    configuration_.minimumFrameInterval = CMTimeMake(1, options_.fps);
+    configuration_.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    configuration_.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+    configuration_.showsCursor = options_.showCursor ? YES : NO;
     // 多留两个缓冲：保活要一直持有最后一帧，默认的 3 个会让采集偶尔等缓冲。
-    configuration.queueDepth = 5;
+    configuration_.queueDepth = 5;
 
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
     queue_ = dispatch_queue_create("com.go.rc.engine.screen-capture", DISPATCH_QUEUE_SERIAL);
     output_ = [[GorcScreenStreamOutput alloc] init];
     output_.owner = this;
-    stream_ = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:output_];
+    stream_ = [[SCStream alloc] initWithFilter:filter configuration:configuration_ delegate:output_];
     NSError *addError = nil;
     if (![stream_ addStreamOutput:output_ type:SCStreamOutputTypeScreen sampleHandlerQueue:queue_ error:&addError]) {
         log::warn(kTag, "添加采集输出失败（" + std::to_string(static_cast<long>(addError.code)) + "）");
@@ -195,13 +221,68 @@ int ScreenSource::start() {
         return startError == SCStreamErrorUserDeclined ? GORC_ERR_PERMISSION_DENIED : GORC_ERR_INTERNAL;
     }
     started_ = true;
+    publishState();
     ScreenSource *self = this;
     idleTimer_ = startTimer(queue_, 0.1, ^{
       self->onIdleTimer();
     });
-    log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(pixelWidth) + "×" + std::to_string(pixelHeight) +
-                        " → " + std::to_string(width) + "×" + std::to_string(height) + "）");
+    log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(pixelWidth_) + "×" + std::to_string(pixelHeight_) + " @" +
+                        std::to_string(refreshRate_) + " Hz → " + std::to_string(captureWidth_) + "×" +
+                        std::to_string(captureHeight_) + "）");
     return GORC_OK;
+}
+
+// 调用方（Peer）持锁调用，且 stop 之前不会再调用：stop 在队列上同步排空，之前投递的块都执行完（检查 stopped_ 后返回）。
+void ScreenSource::configure(const SenderOptions &options) {
+    if (stopped_.load() || queue_ == nil) return;
+    ScreenSource *self = this;
+    const SenderOptions next = options;
+    dispatch_async(queue_, ^{
+      self->applyOptions(next);
+    });
+}
+
+void ScreenSource::applyOptions(const SenderOptions &next) {
+    if (stopped_.load()) return;
+    const bool fpsChanged = next.fps != options_.fps;
+    const bool bitrateChanged = next.bitrateKbps != options_.bitrateKbps;
+    options_.maxLongSide = next.maxLongSide;
+    options_.fps = next.fps;
+    options_.bitrateKbps = next.bitrateKbps;
+    int width = 0;
+    int height = 0;
+    fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, width, height);
+    const bool resized = width != captureWidth_ || height != captureHeight_;
+    if ((resized || fpsChanged) && stream_ != nil) {
+        captureWidth_ = width;
+        captureHeight_ = height;
+        configuration_.width = static_cast<size_t>(width);
+        configuration_.height = static_cast<size_t>(height);
+        configuration_.minimumFrameInterval = CMTimeMake(1, options_.fps);
+        // 完成回调不引用 this：它可能在视频源释放之后才到。
+        [stream_ updateConfiguration:configuration_
+                   completionHandler:^(NSError *error) {
+                     if (error != nil) {
+                         log::warn(kTag, "更新屏幕采集配置失败（" + std::to_string(static_cast<long>(error.code)) + "）");
+                     }
+                   }];
+    }
+    if (encoder_) {
+        if (fpsChanged) encoder_->setFrameRate(options_.fps);
+        if (bitrateChanged) encoder_->setBitrate(options_.bitrateKbps);
+    }
+    publishState();
+}
+
+void ScreenSource::publishState() {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    state_.sourceWidth = pixelWidth_;
+    state_.sourceHeight = pixelHeight_;
+    state_.refreshRate = refreshRate_;
+    state_.width = encoder_ ? encoder_->width() : captureWidth_;
+    state_.height = encoder_ ? encoder_->height() : captureHeight_;
+    state_.fps = options_.fps;
+    state_.bitrateKbps = options_.bitrateKbps;
 }
 
 void ScreenSource::stop() {
@@ -237,21 +318,7 @@ public:
     ~TestPatternSource() override { stop(); }
 
     int start() {
-        // 16:9，长边取上限（合成画面没有“原始尺寸”，fitSize 只会缩小）。
-        width_ = std::max(16, options_.maxLongSide) & ~1;
-        height_ = (width_ * 9 / 16) & ~1;
-        NSDictionary *attributes = @{
-            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-            (__bridge NSString *)kCVPixelBufferWidthKey : @(width_),
-            (__bridge NSString *)kCVPixelBufferHeightKey : @(height_),
-            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
-        };
-        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attributes, &pool_) !=
-            kCVReturnSuccess) {
-            return GORC_ERR_INTERNAL;
-        }
-        encoder_ = H264Encoder::create(width_, height_, options_.fps, options_.bitrateKbps, sink_);
-        if (!encoder_) return GORC_ERR_INTERNAL;
+        if (!createPipeline()) return GORC_ERR_INTERNAL;
         queue_ = dispatch_queue_create("com.go.rc.engine.test-pattern", DISPATCH_QUEUE_SERIAL);
         TestPatternSource *self = this;
         timer_ = startTimer(queue_, 1.0 / options_.fps, ^{
@@ -263,21 +330,95 @@ public:
 
     void requestKeyframe() override { keyframeRequested_.store(true); }
 
+    void configure(const SenderOptions &options) override {
+        if (stopped_.load() || queue_ == nil) return;
+        TestPatternSource *self = this;
+        const SenderOptions next = options;
+        dispatch_async(queue_, ^{
+          self->applyOptions(next);
+        });
+    }
+
+    SenderState state() override {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return state_;
+    }
+
     void stop() override {
         if (stopped_.exchange(true)) return;
         if (queue_ != nil) stopTimer(timer_, queue_);
         timer_ = nil;
         if (encoder_) encoder_->stop();
-        if (pool_ != nullptr) {
-            CVPixelBufferPoolRelease(pool_);
-            pool_ = nullptr;
-        }
+        releasePool();
     }
 
 private:
+    /** 按当前参数建缓冲池与编码器（start 时在调用线程上，之后在 queue_ 上）。 */
+    bool createPipeline() {
+        fitSize(kTestPatternWidth, kTestPatternHeight, options_.maxLongSide, width_, height_);
+        releasePool();
+        if (encoder_) encoder_->stop();
+        encoder_.reset();
+        NSDictionary *attributes = @{
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (__bridge NSString *)kCVPixelBufferWidthKey : @(width_),
+            (__bridge NSString *)kCVPixelBufferHeightKey : @(height_),
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
+        };
+        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attributes, &pool_) !=
+            kCVReturnSuccess) {
+            pool_ = nullptr;
+            return false;
+        }
+        encoder_ = H264Encoder::create(width_, height_, options_.fps, options_.bitrateKbps, sink_);
+        publishState();
+        return encoder_ != nullptr;
+    }
+
+    void releasePool() {
+        if (pool_ == nullptr) return;
+        CVPixelBufferPoolRelease(pool_);
+        pool_ = nullptr;
+    }
+
+    void applyOptions(const SenderOptions &next) {
+        if (stopped_.load()) return;
+        const bool fpsChanged = next.fps != options_.fps;
+        const bool bitrateChanged = next.bitrateKbps != options_.bitrateKbps;
+        options_.maxLongSide = next.maxLongSide;
+        options_.fps = next.fps;
+        options_.bitrateKbps = next.bitrateKbps;
+        int width = 0;
+        int height = 0;
+        fitSize(kTestPatternWidth, kTestPatternHeight, options_.maxLongSide, width, height);
+        if (width != width_ || height != height_) {
+            if (!createPipeline()) log::warn(kTag, "按新尺寸重建合成画面失败");
+        } else if (encoder_) {
+            if (fpsChanged) encoder_->setFrameRate(options_.fps);
+            if (bitrateChanged) encoder_->setBitrate(options_.bitrateKbps);
+        }
+        if (fpsChanged && timer_ != nil) {
+            const auto interval = static_cast<uint64_t>(NSEC_PER_SEC / options_.fps);
+            dispatch_source_set_timer(timer_, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(interval)), interval,
+                                      interval / 10);
+        }
+        publishState();
+    }
+
+    void publishState() {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.sourceWidth = kTestPatternWidth;
+        state_.sourceHeight = kTestPatternHeight;
+        state_.refreshRate = kDefaultRefreshRate;
+        state_.width = width_;
+        state_.height = height_;
+        state_.fps = options_.fps;
+        state_.bitrateKbps = options_.bitrateKbps;
+    }
+
     // 亮度是随帧移动的斜条纹，色度固定：每帧都不同，编码器不会因为静止画面而省略内容。
     void onTick() {
-        if (stopped_.load()) return;
+        if (stopped_.load() || pool_ == nullptr || !encoder_) return;
         CVPixelBufferRef buffer = nullptr;
         if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool_, &buffer) != kCVReturnSuccess) return;
         CVPixelBufferLockBaseAddress(buffer, 0);
@@ -298,7 +439,7 @@ private:
         ++frameIndex_;
     }
 
-    const SenderOptions options_;
+    SenderOptions options_;  // start 之后只在 queue_ 上读写
     EncodedFrameSink sink_;
     std::unique_ptr<H264Encoder> encoder_;
     CVPixelBufferPoolRef pool_ = nullptr;
@@ -309,6 +450,8 @@ private:
     uint64_t frameIndex_ = 0;
     std::atomic<bool> keyframeRequested_{true};
     std::atomic<bool> stopped_{false};
+    std::mutex stateMutex_;
+    SenderState state_;
 };
 
 }  // namespace gorc::video::apple

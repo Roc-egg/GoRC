@@ -96,6 +96,9 @@
     <string name="remote_safety_number">安全码 %1$s</string>
     <string name="remote_link_connecting">正在建立连接…</string>
     <string name="remote_waiting_video">等待画面…</string>
+    <string name="remote_stats">统计</string>
+    <string name="remote_stats_line">%1$s · %2$s · 解码 %3$s fps · 目标 %4$s fps · %5$s Mbps</string>
+    <string name="remote_stats_pending">%1$s · 解码 %2$s fps · 等待对方报告编码参数</string>
     <string name="approval_title">“%1$s”请求远程控制本机</string>
     <string name="approval_subtitle">%1$s · 设备码 %2$s</string>
     <string name="approval_safety_number">安全码 %1$s</string>

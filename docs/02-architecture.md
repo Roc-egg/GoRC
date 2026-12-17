@@ -144,6 +144,7 @@ GoRC/
 - 解码与渲染：D3D11 视频解码（DXVA）到纹理，flip-model 交换链 + 可等待对象呈现；HEVC 不依赖需另装的系统扩展（Spike S5）。
 - 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
 - ADR-023 P4 的实现（先走通、再优化）：
+  - 推流中调整参数（docs/04 §3.6）：采集线程在每轮循环开始时应用新参数——尺寸变化只重建缩放转换与编码器（桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时经 `CODECAPI_AVEncCommonMeanBitRate` 直接修改（编码器不支持时重建）。显卡视频处理器转换失败过一次后，之后改尺寸也直接走 CPU。
   - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（`gorc-cursor` 通道实现前与 macOS 的 `showsCursor=true` 一致）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 读回系统内存 → Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
   - 接收：解码线程上 Media Foundation 同步 H.264 解码 MFT（低延迟模式，系统内存 NV12）→ 暂存纹理上传 → D3D11 视频处理器等比缩放并转 BGRA → `Present(0, 0)`；窗口缩放时即使画面静止也在 100 ms 内按新尺寸重画。没有渲染目标时只解码。
   - 视频处理器对纹理的要求因驱动而异（首次真机测试即遇到 `E_INVALIDARG`）：接收端输出视图建不起来就经中间纹理再复制，输入视图建不起来就换纹理绑定标志（DECODER → SHADER_RESOURCE → RENDER_TARGET → 无），仍失败退回 CPU 缩放与颜色转换；采集端失败同样退回 CPU 转换。失败的步骤与 HRESULT 记日志，后续按机型针对性优化。
@@ -151,7 +152,7 @@ GoRC/
   - 后续优化（延迟闸门阶段）：硬件编码 MFT（异步、D3D11 纹理直接输入，省去读回）、DXVA 解码直出纹理、可等待交换链。
 
 **macOS**
-- 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。ADR-023 P2 先固定长边 ≤ 1920、60 fps、12 Mbps；`gorc-cursor` 通道实现前 `showsCursor=true`（光标画进画面），之后改为 false。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
+- 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。起始参数为长边 ≤ 1920、60 fps、12 Mbps，会话中按画质档位调整（docs/04 §3.6）：改码率直接设编码会话属性；改尺寸或帧率用 `updateConfiguration` 更新采集，编码器跟随实际送来的缓冲尺寸重建，配置生效前的旧尺寸帧照常编码；`gorc-cursor` 通道实现前 `showsCursor=true`（光标画进画面），之后改为 false。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
 - 编码：VideoToolbox H.264（`EnableLowLatencyRateControl`、`RealTime`、禁止帧重排即无 B 帧、GOP 无限长只按需出 IDR），输出由 AVCC 改写为 Annex-B，关键帧前带 SPS/PPS，送 libdatachannel 的 `H264RtpPacketizer`（另挂 `RtcpSrReporter`、`RtcpNackResponder`、`PliHandler`）。HEVC 以系统实际支持为准（后续）。
 - 解码与呈现：`H264RtpDepacketizer` 组帧 → 专用串行队列上的 `VTDecompressionSession`（硬件、实时）→ NV12 IOSurface 以 `DisplayImmediately` 送 `AVSampleBufferDisplayLayer`；从关键帧起播，等待关键帧期间与解码失败时丢帧并发 PLI（间隔 ≥ 300 ms）。`CAMetalLayer` 呈现（可关垂直同步）作为后续延迟优化项。
 - 输入：`CGEventPost`，需要“辅助功能”授权；屏幕采集需要“屏幕录制”授权，引导用户到系统设置开启。
@@ -200,7 +201,7 @@ native/engine/
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）、`gorc_list_displays(out[])` | 全部 |
 | 对端连接 | `gorc_peer_create(config, callbacks, user, out)`、`gorc_peer_create_offer`（主控端）、`gorc_peer_create_answer`（被控端）、`gorc_peer_set_remote_answer`、`gorc_peer_add_remote_candidate`（远端描述前到达的候选由引擎暂存）、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy`、`gorc_free` ✅（ADR-023 P1）；回调：本地候选、状态、链路类型（prflx 按已收到的远端候选还原类型）、通道打开/关闭/消息 | 原生端 |
 | 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |
-| 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2；Windows，P4）；`gorc_video_sender_set_target(w, h, fps, kbps)`、`gorc_video_sender_select_display` | 被控端 |
+| 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2；Windows，P4）；`gorc_video_sender_set_target(peer, max_long_side, fps, kbps)`（推流中调整，≤ 0 保持不变；以长边上限而非宽高表达，显示器分辨率变化时引擎按原宽高比重新适配）、`gorc_video_sender_get_state(peer, out)`（显示器原始尺寸与刷新率、当前编码参数）✅（画质档位，docs/04 §3.6）；`gorc_video_sender_select_display` | 被控端 |
 | 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2；Windows HWND，P4）；其他平台的 ANativeWindow* / OHNativeWindow*、`gorc_video_receiver_set_scale_mode` | 主控端 |
 | 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_stats(out)`、回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)` | 全部 |
 | 输入注入 | `gorc_input_permission(request)`、`gorc_input_pointer(x, y, buttons)`（按钮位图与上次比较，变化的发按下/抬起，按住时移动即拖动）、`gorc_input_wheel(dx, dy)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_reset()` ✅（macOS CGEvent，ADR-023 P3；Windows SendInput，P4；其他平台返回 `GORC_ERR_NOT_SUPPORTED`）；`gorc_keyboard_grab(enable)` | 被控端（桌面） |

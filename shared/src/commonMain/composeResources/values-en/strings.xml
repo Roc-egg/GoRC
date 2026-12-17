@@ -96,6 +96,9 @@
     <string name="remote_safety_number">Safety number %1$s</string>
     <string name="remote_link_connecting">Establishing connection…</string>
     <string name="remote_waiting_video">Waiting for video…</string>
+    <string name="remote_stats">Stats</string>
+    <string name="remote_stats_line">%1$s · %2$s · decoding %3$s fps · target %4$s fps · %5$s Mbps</string>
+    <string name="remote_stats_pending">%1$s · decoding %2$s fps · waiting for encoder info</string>
     <string name="approval_title">“%1$s” wants to control this device</string>
     <string name="approval_subtitle">%1$s · Device ID %2$s</string>
     <string name="approval_safety_number">Safety number %1$s</string>

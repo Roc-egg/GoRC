@@ -154,6 +154,45 @@ private class NativeRtcPeer(
 
     override fun requestKeyframe() = ignoreWhenClosed { peer.requestKeyframe() }
 
+    override fun setVideoSenderTarget(
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    ): Boolean {
+        if (closed.load()) return false
+        return try {
+            peer.setVideoSenderTarget(maxLongSide, fps, bitrateKbps)
+            true
+        } catch (_: IllegalStateException) {
+            false // 与 close 并发
+        } catch (error: EngineException) {
+            log.w(error) { "调整视频发送失败" }
+            false
+        }
+    }
+
+    override fun videoSenderState(): VideoSenderState? {
+        if (closed.load()) return null
+        val state =
+            try {
+                peer.videoSenderState()
+            } catch (_: IllegalStateException) {
+                null
+            } catch (error: EngineException) {
+                log.w(error) { "读取视频发送状态失败" }
+                null
+            } ?: return null
+        return VideoSenderState(
+            sourceWidth = state.sourceWidth,
+            sourceHeight = state.sourceHeight,
+            refreshRate = state.refreshRate,
+            width = state.width,
+            height = state.height,
+            fps = state.fps,
+            bitrateKbps = state.bitrateKbps,
+        )
+    }
+
     override fun startVideoReceiver(): VideoStartResult = applyRenderTarget(renderTarget.load())
 
     override fun setVideoRenderTarget(renderTarget: Long): VideoStartResult {

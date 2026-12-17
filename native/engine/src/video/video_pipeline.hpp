@@ -23,6 +23,24 @@ struct SenderOptions {
     bool showCursor = true;
 };
 
+/** 发送端状态（engine.h 的 gorc_video_sender_state）。 */
+struct SenderState {
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    int refreshRate = 0;
+    int width = 0;
+    int height = 0;
+    int fps = 0;
+    int bitrateKbps = 0;
+};
+
+/** 系统不报告刷新率时（部分内建屏、虚拟显示器）按 60 Hz 处理。 */
+constexpr int kDefaultRefreshRate = 60;
+
+/** 合成测试画面假定的“显示器”：1920×1080 @ 60 Hz，长边上限只会把它缩小。 */
+constexpr int kTestPatternWidth = 1920;
+constexpr int kTestPatternHeight = 1080;
+
 /**
  * 编码帧出口：Annex-B（00 00 00 01 起始码）的一整帧，关键帧前面带 SPS/PPS；
  * timestampSeconds 为采集时刻（单调时钟秒），决定 RTP 时间戳。在编码器回调线程上调用，不得阻塞。
@@ -35,6 +53,13 @@ public:
     virtual ~EncodedVideoSource() = default;
     /** 让下一帧编为关键帧；画面静止时也要尽快重发最后一帧，接收端才能起播。 */
     virtual void requestKeyframe() = 0;
+    /**
+     * 更改长边上限、帧率与码率（只读这三项，source 与 showCursor 不变）。不阻塞：在采集线程上的下一次处理时生效；
+     * 尺寸或帧率变化时重建编码器（新编码器的第一帧是带 SPS/PPS 的关键帧），只改码率时直接作用于编码器。
+     */
+    virtual void configure(const SenderOptions &options) = 0;
+    /** 当前状态；尺寸变化在新尺寸的第一帧编码后才体现。 */
+    virtual SenderState state() = 0;
     /** 停止采集与编码；返回后不再调用 sink。 */
     virtual void stop() = 0;
 };

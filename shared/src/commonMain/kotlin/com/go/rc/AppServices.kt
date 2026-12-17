@@ -24,6 +24,7 @@ import com.go.rc.core.session.handshake.HandshakeStage
 import com.go.rc.core.session.handshake.LocalDevice
 import com.go.rc.core.session.handshake.PeerHub
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.link.LocalCapabilities
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.KtorSignalTransport
 import com.go.rc.core.signal.LookupResult
@@ -248,7 +249,14 @@ internal class AppServices(
         val engine = rtc ?: return null
         val iceServers = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
         return try {
-            PeerLink(secure, engine, iceServers, environment.rtcBindAddress, scope)
+            PeerLink(
+                secure,
+                engine,
+                iceServers,
+                environment.rtcBindAddress,
+                scope,
+                local = LocalCapabilities(environment.platform, environment.displayRefreshRate),
+            )
         } catch (e: Exception) {
             Log.w(LOG_TAG, e) { "无法创建媒体连接" }
             scope.launch { secure.close("connection-failed") }

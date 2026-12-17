@@ -41,6 +41,11 @@ int copyOut(const std::string &value, char **out) {
     return GORC_OK;
 }
 
+// 推流参数的合理范围：上限防止误传的大数让编码器建不起来，下限防止编出不可用的画面。≤ 0 返回 0（取默认值或保持不变）。
+int limitLongSide(int value) { return value > 0 ? std::clamp(value, 160, 7680) : 0; }
+int limitFps(int value) { return value > 0 ? std::min(value, 240) : 0; }
+int limitBitrate(int value) { return value > 0 ? std::clamp(value, 100, 200000) : 0; }
+
 }  // namespace
 
 extern "C" {
@@ -133,10 +138,10 @@ GORC_API int gorc_video_sender_start(gorc_peer *peer, const gorc_video_sender_co
     }
     gorc::video::SenderOptions options;
     options.source = config->source;
-    // 上限防止误传的大数让编码器建不起来；ADR-023 阶段分辨率与码率先固定，后续由画质控制器下发。
-    if (config->max_long_side > 0) options.maxLongSide = std::min(config->max_long_side, 7680);
-    if (config->fps > 0) options.fps = std::min(config->fps, 240);
-    if (config->bitrate_kbps > 0) options.bitrateKbps = std::min(config->bitrate_kbps, 200000);
+    // 起始参数；会话中由画质控制器经 gorc_video_sender_set_target 调整（docs/04 §3）。
+    if (const int value = limitLongSide(config->max_long_side); value > 0) options.maxLongSide = value;
+    if (const int value = limitFps(config->fps); value > 0) options.fps = value;
+    if (const int value = limitBitrate(config->bitrate_kbps); value > 0) options.bitrateKbps = value;
     options.showCursor = config->show_cursor != 0;
     return guarded("开始视频发送", [&] { return peer->peer->startVideoSender(options); });
 }
@@ -172,6 +177,21 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out) {
 
 GORC_API int gorc_screen_capture_permission(int request) {
     return guarded("查询屏幕采集权限", [&] { return gorc::video::screenCapturePermission(request != 0); });
+}
+
+GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, int fps, int bitrate_kbps) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("调整视频发送", [&] {
+        return peer->peer->setVideoSenderTarget(limitLongSide(max_long_side), limitFps(fps), limitBitrate(bitrate_kbps));
+    });
+}
+
+GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_state *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取视频发送状态", [&] {
+        *out = gorc_video_sender_state{};
+        return peer->peer->videoSenderState(*out);
+    });
 }
 
 }  // extern "C"

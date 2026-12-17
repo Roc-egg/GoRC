@@ -20,6 +20,26 @@ data class NetworkEstimate(
     val lossRate: Double,
 )
 
+/**
+ * 拥塞控制（B6）接入前按链路类型假定的网络状况（docs/04 §3.6，ADR-023 先走通主路径）。
+ * 没有带宽估计就无法随网络自适应，只能取各类链路上通常能稳定承受的值：
+ * - 局域网 30 Mbps：5 GHz Wi-Fi 也留有余量，同时让“自动”在局域网保持 2880×1800 这类高分屏的原始分辨率；
+ * - P2P 6 Mbps、中继 4 Mbps：与拥塞控制的起始码率相同（docs/04 §4 第 7 条），不超过常见的家庭上行带宽。
+ * B6 用引擎的带宽估计替换本对象。
+ */
+object AssumedNetwork {
+    const val LAN_KBPS = 30_000
+    const val P2P_KBPS = 6_000
+    const val RELAY_KBPS = 4_000
+
+    fun estimate(path: ConnectionPath): NetworkEstimate =
+        when (path) {
+            ConnectionPath.LAN_DIRECT -> NetworkEstimate(LAN_KBPS, rttMs = 0, lossRate = 0.0)
+            ConnectionPath.P2P -> NetworkEstimate(P2P_KBPS, rttMs = 0, lossRate = 0.0)
+            ConnectionPath.RELAY -> NetworkEstimate(RELAY_KBPS, rttMs = 0, lossRate = 0.0)
+        }
+}
+
 /** 用户与主控端施加的上限。 */
 data class QualityLimits(
     /** 帧率上限；[FrameRateLimit.FOLLOW_DISPLAY] 表示不限制。 */

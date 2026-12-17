@@ -291,6 +291,8 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 | `video-state` | S→C | codec, width, height, fps, bitrateKbps |
 | `permissions` | S→C | granted[] |
 
+实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform 与主控端的 displayRefreshRate（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。其余类型随多显示器、延迟测量与权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
+
 时钟对齐：主控端收到 pong 的时刻记为 t3，偏差 θ = ((t1 − t0) + (t2 − t3)) / 2，往返 δ = (t3 − t0) − (t2 − t1)；每 2 秒一次，取 δ 最小的样本。用于把被控端的采集时间戳换算到本地，估计端到端延迟。
 
 ### 9.3 实时二进制帧（`RealtimeCodec`）

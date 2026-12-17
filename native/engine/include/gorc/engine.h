@@ -456,6 +456,34 @@ GORC_API int gorc_input_text(const char *utf8);
 /** 抬起仍按着的全部按钮与按键：会话结束时调用，避免对方断开后本机按键“卡住”。 */
 GORC_API int gorc_input_reset(void);
 
+/* ==================================================================================================
+ * 推流参数调整（画质档位，docs/04 §3）
+ *
+ * 被控端按主控端选的档位、链路类型与带宽估计算出编码目标（core:media 的 QualityPolicy），推流中经这里下发。
+ * 编码尺寸由长边上限按显示器宽高比算出，偶数，且不超过 H.264 level 5.2（4096×2304，36864 个宏块）。
+ * ================================================================================================== */
+
+/**
+ * 被控端：推流中更改长边上限、帧率与码率；≤ 0 的参数保持当前值。不阻塞，在采集线程的下一次处理时生效：
+ * 只改码率时直接作用于编码器；尺寸或帧率变化时调整采集并重建编码器，新编码器的第一帧是带 SPS/PPS 的关键帧。
+ * 未推流返回 GORC_ERR_INVALID_STATE。
+ */
+GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, int fps, int bitrate_kbps);
+
+/** 被控端推流状态：采集显示器的原始参数与当前编码参数。 */
+typedef struct gorc_video_sender_state {
+    int source_width; /* 采集显示器的像素尺寸（合成测试画面为 1920×1080） */
+    int source_height;
+    int refresh_rate; /* 采集显示器刷新率（Hz）；系统不报告时为 60 */
+    int width;        /* 当前编码尺寸；更改尺寸后在新尺寸的第一帧编码时更新 */
+    int height;
+    int fps;          /* 目标帧率 */
+    int bitrate_kbps; /* 目标码率 */
+} gorc_video_sender_state;
+
+/** 读取推流状态；未推流返回 GORC_ERR_INVALID_STATE。 */
+GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_state *out);
+
 #ifdef __cplusplus
 }
 #endif

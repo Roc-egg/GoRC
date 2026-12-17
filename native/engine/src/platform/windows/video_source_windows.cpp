@@ -9,6 +9,8 @@
 // - 桌面切换（UAC 安全桌面、锁屏）、分辨率变化、全屏独占程序会让复制失效（ACCESS_LOST）：重新打开，
 //   尺寸变了就重建转换与编码器（新关键帧带新的 SPS，接收端自动跟上）。
 // - 显卡不支持视频处理器时退回 CPU 缩放与颜色转换（就近采样），保证虚拟机等环境也能出画面。
+// - 推流中调整参数（画质档位）：configure 只记下新参数，采集线程在下一轮循环开始时应用——尺寸变化只重建缩放转换与编码器
+//   （桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时直接改编码器。
 // 不需要系统授权；以管理员身份运行的程序窗口照常能采到，但 UAC 安全桌面要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。
 #include "platform/windows/win_common.hpp"
 
@@ -22,6 +24,8 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +34,7 @@
 #include "platform/windows/d3d11_video.hpp"
 #include "platform/windows/h264_encoder_mf.hpp"
 #include "util/log.hpp"
+#include "video/frame_size.hpp"
 #include "video/video_pipeline.hpp"
 
 namespace gorc::video::windows {
@@ -49,13 +54,6 @@ constexpr UINT kIdleTimeoutMillis = 50;
 constexpr auto kReopenDelay = std::chrono::milliseconds(200);
 /** 启动采集线程的最长等待（枚举显示器、创建设备与编码器）。 */
 constexpr auto kStartTimeout = std::chrono::seconds(10);
-
-/** 按长边上限等比缩放，宽高取偶数（编码器要求，docs/04 §3.3）。 */
-void fitSize(int sourceWidth, int sourceHeight, int maxLongSide, int &width, int &height) {
-    const double scale = std::min(1.0, static_cast<double>(maxLongSide) / std::max(sourceWidth, sourceHeight));
-    width = std::max(2, static_cast<int>(std::lround(sourceWidth * scale)) & ~1);
-    height = std::max(2, static_cast<int>(std::lround(sourceHeight * scale)) & ~1);
-}
 
 /**
  * CPU 兜底：BGRA → NV12（BT.709 limited），就近采样缩放，色度取 2×2 块的平均。
@@ -110,7 +108,7 @@ using StartPromise = std::shared_ptr<std::promise<int>>;
 
 class ScreenSource final : public EncodedVideoSource {
 public:
-    ScreenSource(const SenderOptions &options, EncodedFrameSink sink) : options_(options), sink_(std::move(sink)) {}
+    ScreenSource(const SenderOptions &options, EncodedFrameSink sink) : sink_(std::move(sink)), options_(options) {}
     ~ScreenSource() override { stop(); }
 
     int start() {
@@ -128,6 +126,16 @@ public:
     }
 
     void requestKeyframe() override { keyframeRequested_.store(true); }
+
+    void configure(const SenderOptions &options) override {
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        pending_ = options;
+    }
+
+    SenderState state() override {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return state_;
+    }
 
     void stop() override {
         if (stopped_.exchange(true)) return;
@@ -151,7 +159,7 @@ private:
         releaseCapture();
     }
 
-    /** 找主显示器所在的显卡与输出，建设备、桌面复制、转换纹理；编码器尺寸不变时复用。 */
+    /** 找主显示器所在的显卡与输出，建设备、桌面复制、转换纹理；编码器参数不变时复用。 */
     int openCapture() {
         releaseCapture();
         ComPtr<IDXGIFactory1> factory;
@@ -207,34 +215,33 @@ private:
         if (duplicationDesc.Rotation != DXGI_MODE_ROTATION_IDENTITY && duplicationDesc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED) {
             log::warn(kTag, "主显示器是旋转（竖屏）模式，画面方向暂未校正");
         }
-        const int sourceWidth = static_cast<int>(duplicationDesc.ModeDesc.Width);
-        const int sourceHeight = static_cast<int>(duplicationDesc.ModeDesc.Height);
+        sourceWidth_ = static_cast<int>(duplicationDesc.ModeDesc.Width);
+        sourceHeight_ = static_cast<int>(duplicationDesc.ModeDesc.Height);
+        // 桌面复制有时不报告刷新率（分子或分母为 0），按默认值处理。
+        const DXGI_RATIONAL rate = duplicationDesc.ModeDesc.RefreshRate;
+        refreshRate_ = kDefaultRefreshRate;
+        if (rate.Numerator != 0 && rate.Denominator != 0) {
+            const long refresh = std::lround(static_cast<double>(rate.Numerator) / static_cast<double>(rate.Denominator));
+            if (refresh > 0) refreshRate_ = static_cast<int>(refresh);
+        }
         int width = 0;
         int height = 0;
-        fitSize(sourceWidth, sourceHeight, options_.maxLongSide, width, height);
-        if (!createTextures(sourceWidth, sourceHeight, width, height)) return GORC_ERR_INTERNAL;
-
-        if (!encoder_ || width != encodedWidth_ || height != encodedHeight_) {
-            if (encoder_) encoder_->stop();
-            encoder_ = H264EncoderMf::create(width, height, options_.fps, options_.bitrateKbps, sink_);
-            if (!encoder_) return GORC_ERR_NOT_SUPPORTED;
-            encodedWidth_ = width;
-            encodedHeight_ = height;
-            keyframeRequested_.store(true);
-        }
-        sourceWidth_ = sourceWidth;
-        sourceHeight_ = sourceHeight;
+        fitSize(sourceWidth_, sourceHeight_, options_.maxLongSide, width, height);
+        if (!createSourceTextures() || !createOutputResources(width, height)) return GORC_ERR_INTERNAL;
+        if (!ensureEncoder(width, height)) return GORC_ERR_NOT_SUPPORTED;
         hasImage_ = false;
-        log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(sourceWidth) + "×" + std::to_string(sourceHeight) +
-                            " → " + std::to_string(width) + "×" + std::to_string(height) + "，" +
-                            (gpuConvert_ ? "GPU 转换" : "CPU 转换") + "）");
+        publishState();
+        log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(sourceWidth_) + "×" + std::to_string(sourceHeight_) +
+                            " @" + std::to_string(refreshRate_) + " Hz → " + std::to_string(width) + "×" +
+                            std::to_string(height) + "，" + (gpuConvert_ ? "GPU 转换" : "CPU 转换") + "）");
         return GORC_OK;
     }
 
-    bool createTextures(int sourceWidth, int sourceHeight, int width, int height) {
+    /** 源尺寸的纹理：桌面复制画面的副本，以及画上光标后送转换的那一份。 */
+    bool createSourceTextures() {
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = static_cast<UINT>(sourceWidth);
-        desc.Height = static_cast<UINT>(sourceHeight);
+        desc.Width = static_cast<UINT>(sourceWidth_);
+        desc.Height = static_cast<UINT>(sourceHeight_);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -249,17 +256,35 @@ private:
             log::warn(kTag, "创建采集纹理失败（" + gorc::win::hresultText(hr) + "）");
             return false;
         }
-        blitter_ = std::make_unique<gorc::win::VideoBlitter>(device_.Get(), context_.Get());
-        gpuConvert_ = blitter_->configure(static_cast<UINT>(sourceWidth), static_cast<UINT>(sourceHeight),
-                                          DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<UINT>(width),
-                                          static_cast<UINT>(height), DXGI_FORMAT_NV12);
+        return true;
+    }
+
+    /**
+     * 输出尺寸的缩放与颜色转换：显卡视频处理器 + NV12 纹理与读回纹理；不支持（或之前转换失败过）时走 CPU。
+     * 推流中改尺寸时只重建这一部分，源纹理里的画面保留。
+     */
+    bool createOutputResources(int width, int height) {
+        nv12_.Reset();
+        readback_.Reset();
+        cpuFrame_.clear();
+        gpuConvert_ = false;
+        if (!gpuBlitFailed_) {
+            if (!blitter_) blitter_ = std::make_unique<gorc::win::VideoBlitter>(device_.Get(), context_.Get());
+            gpuConvert_ = blitter_->configure(static_cast<UINT>(sourceWidth_), static_cast<UINT>(sourceHeight_),
+                                              DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<UINT>(width),
+                                              static_cast<UINT>(height), DXGI_FORMAT_NV12);
+        }
         if (gpuConvert_) {
+            D3D11_TEXTURE2D_DESC desc{};
             desc.Width = static_cast<UINT>(width);
             desc.Height = static_cast<UINT>(height);
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
             desc.Format = DXGI_FORMAT_NV12;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-            desc.MiscFlags = 0;
-            hr = device_->CreateTexture2D(&desc, nullptr, &nv12_);
+            HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &nv12_);
             desc.Usage = D3D11_USAGE_STAGING;
             desc.BindFlags = 0;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -271,17 +296,17 @@ private:
                 readback_.Reset();
             }
         }
-        return gpuConvert_ || enableCpuConversion(sourceWidth, sourceHeight, width, height);
+        return gpuConvert_ || enableCpuConversion(width, height);
     }
 
     /** CPU 转换路径：整幅桌面读回系统内存，在 CPU 上缩放并转 NV12。 */
-    bool enableCpuConversion(int sourceWidth, int sourceHeight, int width, int height) {
+    bool enableCpuConversion(int width, int height) {
         gpuConvert_ = false;
         nv12_.Reset();
         readback_.Reset();
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = static_cast<UINT>(sourceWidth);
-        desc.Height = static_cast<UINT>(sourceHeight);
+        desc.Width = static_cast<UINT>(sourceWidth_);
+        desc.Height = static_cast<UINT>(sourceHeight_);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -297,6 +322,66 @@ private:
         return true;
     }
 
+    /**
+     * 让编码器符合当前参数：尺寸与帧率都没变时只在需要时改码率（编码器不支持动态改码率才重建），
+     * 否则重建并请求关键帧。返回 false 表示编码器建不起来（不会自己好，采集线程随之结束）。
+     */
+    bool ensureEncoder(int width, int height) {
+        if (encoder_ && width == encodedWidth_ && height == encodedHeight_ && options_.fps == encodedFps_) {
+            if (options_.bitrateKbps == encodedBitrate_) return true;
+            if (encoder_->setBitrate(options_.bitrateKbps)) {
+                encodedBitrate_ = options_.bitrateKbps;
+                return true;
+            }
+        }
+        if (encoder_) encoder_->stop();
+        encoder_ = H264EncoderMf::create(width, height, options_.fps, options_.bitrateKbps, sink_);
+        if (!encoder_) return false;
+        encodedWidth_ = width;
+        encodedHeight_ = height;
+        encodedFps_ = options_.fps;
+        encodedBitrate_ = options_.bitrateKbps;
+        keyframeRequested_.store(true);
+        return true;
+    }
+
+    /** 在采集线程上应用 configure 记下的参数；返回 false 表示编码器建不起来。 */
+    bool applyPending() {
+        std::optional<SenderOptions> next;
+        {
+            std::lock_guard<std::mutex> lock(pendingMutex_);
+            next.swap(pending_);
+        }
+        if (!next) return true;
+        options_.maxLongSide = next->maxLongSide;
+        options_.fps = next->fps;
+        options_.bitrateKbps = next->bitrateKbps;
+        // 复制失效、等待重开时什么也不用做：openCapture 会按新参数建全部资源。
+        if (duplication_) {
+            int width = 0;
+            int height = 0;
+            fitSize(sourceWidth_, sourceHeight_, options_.maxLongSide, width, height);
+            if ((width != encodedWidth_ || height != encodedHeight_) && !createOutputResources(width, height)) {
+                duplication_.Reset();  // 转换资源建不起来：走重开流程，整体重建
+            } else if (!ensureEncoder(width, height)) {
+                return false;
+            }
+        }
+        publishState();
+        return true;
+    }
+
+    void publishState() {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.sourceWidth = sourceWidth_;
+        state_.sourceHeight = sourceHeight_;
+        state_.refreshRate = refreshRate_;
+        state_.width = encodedWidth_;
+        state_.height = encodedHeight_;
+        state_.fps = options_.fps;
+        state_.bitrateKbps = options_.bitrateKbps;
+    }
+
     void releaseCapture() {
         duplication_.Reset();
         readback_.Reset();
@@ -309,8 +394,8 @@ private:
     }
 
     void loop() {
-        const double interval = 1.0 / std::max(1, options_.fps);
         while (!stopped_.load()) {
+            if (!applyPending()) break;
             if (!duplication_) {
                 std::this_thread::sleep_for(kReopenDelay);
                 if (stopped_.load()) break;
@@ -323,6 +408,7 @@ private:
                 }
                 log::info(kTag, "桌面复制已恢复");
             }
+            const double interval = 1.0 / std::max(1, options_.fps);
             double now = monotonicSeconds();
             UINT timeout = kIdleTimeoutMillis;
             if (dirty_) {
@@ -372,9 +458,10 @@ private:
             const RECT source{0, 0, sourceWidth_, sourceHeight_};
             const RECT dest{0, 0, encodedWidth_, encodedHeight_};
             if (blitter_->blit(composed_.Get(), 0, source, nv12_.Get(), dest) != gorc::win::BlitResult::Ok) {
-                // 驱动不接受这组纹理（失败的步骤已由 VideoBlitter 记录）：改走 CPU，保证有画面。
+                // 驱动不接受这组纹理（失败的步骤已由 VideoBlitter 记录）：改走 CPU，保证有画面；之后调整尺寸也不再试 GPU。
                 log::warn(kTag, "显卡视频处理器无法转换桌面画面，改用 CPU 转换（CPU 占用较高）");
-                if (!enableCpuConversion(sourceWidth_, sourceHeight_, encodedWidth_, encodedHeight_)) return;
+                gpuBlitFailed_ = true;
+                if (!enableCpuConversion(encodedWidth_, encodedHeight_)) return;
             }
         }
         if (gpuConvert_) {
@@ -422,13 +509,19 @@ private:
         surface->ReleaseDC(nullptr);
     }
 
-    const SenderOptions options_;
     EncodedFrameSink sink_;
     std::thread thread_;
     std::atomic<bool> keyframeRequested_{true};
     std::atomic<bool> stopped_{false};
 
-    // 以下只在采集线程上访问。
+    // configure 记下的参数，由采集线程取走。
+    std::mutex pendingMutex_;
+    std::optional<SenderOptions> pending_;
+    std::mutex stateMutex_;
+    SenderState state_;
+
+    // 以下只在采集线程上访问（start 返回之前由启动方等待，不会并发）。
+    SenderOptions options_;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGIOutputDuplication> duplication_;
@@ -444,9 +537,13 @@ private:
     HCURSOR cachedCursor_ = nullptr;
     int sourceWidth_ = 0;
     int sourceHeight_ = 0;
+    int refreshRate_ = kDefaultRefreshRate;
     int encodedWidth_ = 0;
     int encodedHeight_ = 0;
+    int encodedFps_ = 0;
+    int encodedBitrate_ = 0;
     bool gpuConvert_ = false;
+    bool gpuBlitFailed_ = false;
     bool hasImage_ = false;
     bool dirty_ = false;
     double lastEncode_ = 0;
@@ -460,9 +557,6 @@ public:
     ~TestPatternSource() override { stop(); }
 
     int start() {
-        // 16:9，长边取上限（合成画面没有“原始尺寸”）。
-        width_ = std::max(16, options_.maxLongSide) & ~1;
-        height_ = (width_ * 9 / 16) & ~1;
         auto ready = std::make_shared<std::promise<int>>();
         std::future<int> result = ready->get_future();
         thread_ = std::thread([this, ready] { run(ready); });
@@ -472,6 +566,16 @@ public:
     }
 
     void requestKeyframe() override { keyframeRequested_.store(true); }
+
+    void configure(const SenderOptions &options) override {
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        pending_ = options;
+    }
+
+    SenderState state() override {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return state_;
+    }
 
     void stop() override {
         if (stopped_.exchange(true)) return;
@@ -486,39 +590,94 @@ public:
 private:
     void run(const StartPromise &ready) {
         gorc::win::ComApartment apartment;
-        auto encoder = H264EncoderMf::create(width_, height_, options_.fps, options_.bitrateKbps, sink_);
-        ready->set_value(encoder ? GORC_OK : GORC_ERR_NOT_SUPPORTED);
-        if (!encoder) return;
+        const bool created = rebuild();
+        ready->set_value(created ? GORC_OK : GORC_ERR_NOT_SUPPORTED);
+        if (!created) return;
         log::info(kTag, "合成测试画面已开始（" + std::to_string(width_) + "×" + std::to_string(height_) + "）");
-        const size_t lumaSize = static_cast<size_t>(width_) * static_cast<size_t>(height_);
-        std::vector<uint8_t> frame(lumaSize * 3 / 2, 128);  // 色度固定为中性灰
-        const auto interval = std::chrono::duration<double>(1.0 / std::max(1, options_.fps));
         auto next = std::chrono::steady_clock::now();
         uint64_t index = 0;
         while (!stopped_.load()) {
+            if (!applyPending()) break;
             // 亮度是随帧移动的斜条纹：每帧都不同，编码器不会因为静止画面而省略内容。
+            const size_t lumaSize = static_cast<size_t>(width_) * static_cast<size_t>(height_);
             for (int y = 0; y < height_; ++y) {
-                uint8_t *row = frame.data() + static_cast<size_t>(y) * static_cast<size_t>(width_);
+                uint8_t *row = frame_.data() + static_cast<size_t>(y) * static_cast<size_t>(width_);
                 for (int x = 0; x < width_; ++x) {
                     row[x] = static_cast<uint8_t>(16 + ((x + y + static_cast<int>(index * 4)) / 8 % 2) * 200);
                 }
             }
-            encoder->encode(frame.data(), static_cast<size_t>(width_), frame.data() + lumaSize,
-                            static_cast<size_t>(width_), monotonicSeconds(), keyframeRequested_.exchange(false));
+            encoder_->encode(frame_.data(), static_cast<size_t>(width_), frame_.data() + lumaSize,
+                             static_cast<size_t>(width_), monotonicSeconds(), keyframeRequested_.exchange(false));
             ++index;
+            const auto interval = std::chrono::duration<double>(1.0 / std::max(1, options_.fps));
             next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(interval);
             std::this_thread::sleep_until(next);
         }
-        encoder->stop();
+        if (encoder_) encoder_->stop();
+        encoder_.reset();
     }
 
-    const SenderOptions options_;
+    /** 按当前参数建编码器与帧缓冲（色度固定为中性灰），并请求关键帧。 */
+    bool rebuild() {
+        fitSize(kTestPatternWidth, kTestPatternHeight, options_.maxLongSide, width_, height_);
+        if (encoder_) encoder_->stop();
+        encoder_ = H264EncoderMf::create(width_, height_, options_.fps, options_.bitrateKbps, sink_);
+        frame_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 3 / 2, 128);
+        encodedFps_ = options_.fps;
+        encodedBitrate_ = options_.bitrateKbps;
+        keyframeRequested_.store(true);
+        publishState();
+        return encoder_ != nullptr;
+    }
+
+    bool applyPending() {
+        std::optional<SenderOptions> next;
+        {
+            std::lock_guard<std::mutex> lock(pendingMutex_);
+            next.swap(pending_);
+        }
+        if (!next) return true;
+        options_.maxLongSide = next->maxLongSide;
+        options_.fps = next->fps;
+        options_.bitrateKbps = next->bitrateKbps;
+        int width = 0;
+        int height = 0;
+        fitSize(kTestPatternWidth, kTestPatternHeight, options_.maxLongSide, width, height);
+        if (width != width_ || height != height_ || options_.fps != encodedFps_) return rebuild();
+        if (options_.bitrateKbps != encodedBitrate_) {
+            if (!encoder_->setBitrate(options_.bitrateKbps)) return rebuild();
+            encodedBitrate_ = options_.bitrateKbps;
+        }
+        publishState();
+        return true;
+    }
+
+    void publishState() {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.sourceWidth = kTestPatternWidth;
+        state_.sourceHeight = kTestPatternHeight;
+        state_.refreshRate = kDefaultRefreshRate;
+        state_.width = width_;
+        state_.height = height_;
+        state_.fps = options_.fps;
+        state_.bitrateKbps = options_.bitrateKbps;
+    }
+
+    SenderOptions options_;  // 只在采集线程上访问
     EncodedFrameSink sink_;
     std::thread thread_;
+    std::unique_ptr<H264EncoderMf> encoder_;
+    std::vector<uint8_t> frame_;
     int width_ = 0;
     int height_ = 0;
+    int encodedFps_ = 0;
+    int encodedBitrate_ = 0;
     std::atomic<bool> keyframeRequested_{true};
     std::atomic<bool> stopped_{false};
+    std::mutex pendingMutex_;
+    std::optional<SenderOptions> pending_;
+    std::mutex stateMutex_;
+    SenderState state_;
 };
 
 }  // namespace gorc::video::windows

@@ -153,6 +153,19 @@ interface EnginePeer {
 
     fun requestKeyframe()
 
+    /**
+     * 被控端：推流中更改长边上限、帧率与码率（≤ 0 保持不变，画质档位，docs/04 §3）。不阻塞；只改码率时直接作用于编码器，
+     * 尺寸或帧率变化时引擎重建编码器并出关键帧。未推流时抛 [EngineException]（[GORC_ERR_INVALID_STATE]）。
+     */
+    fun setVideoSenderTarget(
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    )
+
+    /** 被控端推流状态；未推流时为 null。 */
+    fun videoSenderState(): EngineVideoSenderState?
+
     /** 主控端：开始接收并解码；[renderTarget] 为平台图层指针（macOS 为 CALayer *），0 只解码。已开始时只更换渲染目标。 */
     fun startVideoReceiver(renderTarget: Long)
 
@@ -172,6 +185,17 @@ class EngineVideoSenderConfig(
     val fps: Int = 0,
     val bitrateKbps: Int = 0,
     val showCursor: Boolean = true,
+)
+
+/** engine.h 的 `gorc_video_sender_state`：采集显示器的原始参数与当前编码参数。 */
+data class EngineVideoSenderState(
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val refreshRate: Int,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateKbps: Int,
 )
 
 /** engine.h 的 `gorc_video_stats`。 */

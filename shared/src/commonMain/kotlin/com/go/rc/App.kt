@@ -203,6 +203,10 @@ fun App(environment: AppEnvironment) {
         }
 
         val activeSession = session
+        // 会话中切换画质（docs/01 §6.3）：档位、帧率上限或编码偏好变化时发给被控端，进入会话时先发一次。
+        LaunchedEffect(activeSession?.link, settings.qualityMode, settings.maxFps, settings.codecPreference) {
+            activeSession?.link?.setQuality(settings.qualityMode, settings.maxFps, settings.codecPreference)
+        }
         // 对方结束会话或检测到篡改时回到首页并提示原因；本方断开直接回首页。
         LaunchedEffect(activeSession) {
             val remote = activeSession ?: return@LaunchedEffect

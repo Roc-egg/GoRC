@@ -22,4 +22,9 @@ data class AppEnvironment(
      * 避开 TUN 代理等虚拟网卡让主机候选互不相通。正式使用为 null。
      */
     val rtcBindAddress: String? = null,
+    /**
+     * 本机屏幕刷新率（Hz），主控端经 `caps` 告诉被控端，用来限制帧率（docs/01 §6.2：实际帧率不超过主控端刷新率）。
+     * 宿主取不到时为 null，此时不按主控端屏幕限制。
+     */
+    val displayRefreshRate: Int? = null,
 )

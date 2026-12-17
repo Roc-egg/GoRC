@@ -296,6 +296,20 @@ void H264EncoderMf::encode(const uint8_t *luma, size_t lumaPitch, const uint8_t 
     state.drain();
 }
 
+bool H264EncoderMf::setBitrate(int bitrateKbps) {
+    Impl &state = *impl_;
+    if (state.stopped || !state.codec) return false;
+    VARIANT value{};
+    value.vt = VT_UI4;
+    value.ulVal = static_cast<ULONG>(bitrateKbps) * 1000;
+    const HRESULT hr = state.codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+    if (FAILED(hr)) {
+        log::info(kTag, "编码器不支持编码中改码率（" + hresultText(hr) + "），按新码率重建");
+        return false;
+    }
+    return true;
+}
+
 void H264EncoderMf::stop() {
     Impl &state = *impl_;
     if (state.stopped) return;

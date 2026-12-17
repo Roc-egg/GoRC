@@ -1,9 +1,17 @@
 package com.go.rc.core.session.link
 
+import com.go.rc.core.media.AssumedNetwork
+import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.ConnectionPath
+import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.model.FrameRateLimit
+import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.VideoSenderState
 import com.go.rc.core.rtc.VideoSource
 import com.go.rc.core.rtc.platformRtcEngine
 import com.go.rc.core.session.CloseReason
@@ -19,12 +27,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
  * 主路径（ADR-023 P1/P2）在一个进程里走一遍：握手 → 经 Sealed 交换 SDP 与候选 → WebRTC 建链 → DTLS 指纹核对 →
- * 被控端推合成画面 → 主控端解码 → 主控端发键鼠、被控端收到（P3）。只绑 127.0.0.1（本机 TUN 代理会让主机候选互不相通），不需要屏幕录制权限。
+ * 被控端推合成画面 → 主控端解码 → 主控端切换画质、被控端按档位调整推流并回报（gorc-control）→ 主控端发键鼠、被控端收到（P3）。
+ * 只绑 127.0.0.1（本机 TUN 代理会让主机候选互不相通），不需要屏幕录制权限。
  */
 class PeerLinkTest {
     @Test
@@ -35,19 +45,39 @@ class PeerLinkTest {
             val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
 
             val injector = RecordingInjector()
-            val controlledLink = PeerLink(controlled, engine, emptyList(), LOOPBACK, env.scope, VideoSource.TEST_PATTERN, injector)
-            val controllerLink = PeerLink(session, engine, emptyList(), LOOPBACK, env.scope)
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    injector,
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                )
+            val controllerLink =
+                PeerLink(session, engine, emptyList(), LOOPBACK, env.scope, local = LocalCapabilities(DevicePlatform.WINDOWS, 60))
+            // 控制通道打开前设置的画质偏好在打开时发出（只保留最后一次）。
+            controllerLink.setQuality(QualityMode.ORIGINAL, FrameRateLimit.DEFAULT, CodecPreference.AUTO)
+            controllerLink.setQuality(QualityMode.SMOOTH, 30, CodecPreference.AUTO)
 
             val connected = withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
             withTimeout(15_000) { controlledLink.state.first { it is LinkState.Connected } }
             assertTrue(assertIs<LinkState.Connected>(connected).path in setOf(null, ConnectionPath.LAN_DIRECT))
 
             when (controlledLink.capture.value) {
-                // 有视频实现的平台（macOS）：主控端应解出画面。
+                // 有视频实现的平台：主控端应解出画面；被控端按“流畅、30 fps”调整推流并回报编码参数。
                 CaptureStatus.STREAMING -> {
                     withTimeout(10_000) {
                         while (controllerLink.peer.videoStats().framesDecoded == 0L) delay(50)
                     }
+                    val reported = withTimeout(10_000) { controllerLink.remoteVideo.first { it != null } }!!
+                    assertEquals(VideoCodec.H264, reported.codec)
+                    assertEquals(30, reported.fps)
+                    assertEquals(1920 to 1080, reported.width to reported.height)
+                    withTimeout(5_000) { while (controlledLink.peer.videoSenderState()?.fps != 30) delay(20) }
+                    assertNull(controlledLink.remoteVideo.value, "被控端不接收 video-state")
                 }
 
                 CaptureStatus.UNSUPPORTED -> {
@@ -75,6 +105,28 @@ class PeerLinkTest {
             // 会话结束时抬起仍按着的按钮（左键还按着）。
             assertTrue("releaseAll" in injector.events)
         }
+
+    @Test
+    fun controlMessagesIgnoreGarbageAndUnknownTypes() {
+        assertEquals(ControlMessage.SelectDisplay(1), decodeControlMessage("""{"type":"select-display","index":1,"future":true}"""))
+        assertNull(decodeControlMessage("""{"type":"no-such-type"}"""))
+        assertNull(decodeControlMessage("not json"))
+        assertNull(decodeControlMessage("""{"type":"quality","mode":"auto"}"""))
+    }
+
+    @Test
+    fun videoTargetFollowsModeViewerRefreshAndPath() {
+        val retina = VideoSenderState(2880, 1800, 120, 1920, 1200, 60, 12_000)
+        val auto = ControlMessage.SetQuality(QualityMode.AUTO, FrameRateLimit.FOLLOW_DISPLAY, CodecPreference.AUTO)
+        // 跟随屏幕时帧率取被控端与主控端刷新率中较小的一个。
+        val lan = assertNotNull(videoTarget(auto, retina, viewerRefreshRate = 60, ConnectionPath.LAN_DIRECT))
+        assertEquals(listOf(2880, 1800, 60, AssumedNetwork.LAN_KBPS * 9 / 10), listOf(lan.width, lan.height, lan.fps, lan.bitrateKbps))
+        // 对端发来的负数帧率上限按默认值处理；公网按假定带宽降级。
+        val hostile = auto.copy(maxFps = -5)
+        val p2p = assertNotNull(videoTarget(hostile, retina, viewerRefreshRate = null, ConnectionPath.P2P))
+        assertTrue(p2p.fps in 1..FrameRateLimit.DEFAULT && p2p.width < 2880, "公网应降级：$p2p")
+        assertNull(videoTarget(auto, retina.copy(sourceWidth = 0), 60, ConnectionPath.LAN_DIRECT))
+    }
 
     @Test
     fun fingerprintParsingIsCaseAndWhitespaceInsensitive() {

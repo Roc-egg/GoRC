@@ -9,6 +9,8 @@ import com.go.rc.AppEnvironment
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
+import java.awt.DisplayMode
+import java.awt.GraphicsEnvironment
 import java.io.File
 
 /** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
@@ -25,6 +27,7 @@ fun main() {
                         "gorc.rtc.bindAddress",
                     ) ?: System.getenv("GORC_RTC_BIND_ADDRESS")
                 )?.trim()?.ifEmpty { null },
+            displayRefreshRate = primaryRefreshRate(),
         )
     application {
         Window(
@@ -46,6 +49,20 @@ private fun desktopProfile(): String? {
     require(ProfileSecretStore.ProfileNamePattern.matches(profile)) { "gorc.profile 只能是 1～16 位小写字母或数字：$profile" }
     return profile
 }
+
+/**
+ * 主显示器刷新率（主控端经 `caps` 告诉被控端，限制帧率）。AWT 取不到（无头环境、系统报告“未知”）时返回 null。
+ * 应用窗口在副屏上时可能与副屏不同，多显示器的细化随显示器切换一起做。
+ */
+private fun primaryRefreshRate(): Int? =
+    try {
+        GraphicsEnvironment
+            .getLocalGraphicsEnvironment()
+            .defaultScreenDevice.displayMode.refreshRate
+            .takeIf { it != DisplayMode.REFRESH_RATE_UNKNOWN && it > 0 }
+    } catch (_: Exception) {
+        null
+    }
 
 /**
  * 按操作系统选平台与目录：

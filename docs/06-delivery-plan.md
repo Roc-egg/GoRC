@@ -1,7 +1,7 @@
 # 交付计划与里程碑
 
 文档状态：开发基线 v0.1（B0）
-更新日期：2026-12-16
+更新日期：2026-12-17
 依据：ADR-015（MVP 先打通 Windows/macOS 互控）
 
 ## 1. 执行原则
@@ -30,7 +30,8 @@
 
 进展：
 - P1–P3：2026-12-17 在 macOS 上走通（同一台电脑双开实例：局域网直连、端到端加密、60 fps H.264 画面、键鼠注入），尚未做跨设备验证。
-- P4：Windows 的采集、编解码、呈现与 SendInput 已实现，先用系统自带的同步 Media Foundation 编解码器（docs/02 §3.5）；CI 产出免安装目录 `GoRC-windows-x64`，并转存到预发布 `windows-dev` 供真机下载（docs/05 §9），等待 Windows 真机与 Windows ↔ macOS 互控验证。
+- P4：Windows 的采集、编解码、呈现与 SendInput 已实现，先用系统自带的同步 Media Foundation 编解码器（docs/02 §3.5）；CI 产出免安装目录 `GoRC-windows-x64`，并转存到预发布 `windows-dev` 供真机下载（docs/05 §9）。2026-12-17 真机验证 Windows 主控 → macOS 被控：画面与键鼠正常；macOS 主控 → Windows 被控待验证。
+- 会话控制（主路径之后的第一项）：`gorc-control` 上的 `caps`、`quality`、`video-state`；“自动 / 流畅 / 原画”在会话中切换即生效，带宽估计接入前按链路类型假定网络（docs/04 §3.6）；主控端工具栏“统计”显示编码格式、解码尺寸与帧率、目标帧率与码率。
 
 ## 2. 里程碑
 

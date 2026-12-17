@@ -156,6 +156,19 @@ interface RtcPeer {
     fun requestKeyframe()
 
     /**
+     * 被控端：推流中调整长边上限、帧率与码率（画质档位与画质控制器下发，docs/04 §3）；≤ 0 的参数保持不变。
+     * 不阻塞，引擎在采集线程的下一次处理时生效。未推流或连接已关闭返回 false。
+     */
+    fun setVideoSenderTarget(
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    ): Boolean
+
+    /** 被控端：推流状态（采集显示器的原始参数与当前编码参数）；未推流或连接已关闭时为 null。 */
+    fun videoSenderState(): VideoSenderState?
+
+    /**
      * 主控端：开始接收并解码，不改变渲染目标（会话层在连接建立后调用）；已设置过渲染目标时直接渲染到它。
      * 已开始时什么也不做。
      */
@@ -243,7 +256,7 @@ enum class VideoSource {
 }
 
 /**
- * 推流参数。ADR-023 阶段分辨率、帧率、码率固定，画质控制器（docs/04 §3.5）接入后改为动态下发。
+ * 推流的起始参数；会话中由画质控制按档位调整（[RtcPeer.setVideoSenderTarget]，docs/04 §3）。
  * [showCursor]：gorc-cursor 通道实现之前先把光标画进画面，主控端才看得到远端光标。
  */
 data class VideoSenderConfig(
@@ -267,6 +280,20 @@ enum class VideoStartResult {
     /** 已在推流、角色不对或引擎内部错误，详见日志。 */
     FAILED,
 }
+
+/**
+ * 被控端推流状态：[sourceWidth]×[sourceHeight] @ [refreshRate] Hz 为采集显示器的原始参数（合成测试画面为 1920×1080 @ 60），
+ * 其余为当前编码参数；改尺寸后在新尺寸的第一帧编码时才更新 [width]、[height]。
+ */
+data class VideoSenderState(
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val refreshRate: Int,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateKbps: Int,
+)
 
 /** 视频统计；发送端只有 [framesSent]、[keyframesSent]，接收端只有其余字段。 */
 data class VideoStats(

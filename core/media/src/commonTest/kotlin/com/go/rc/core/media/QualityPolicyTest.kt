@@ -130,4 +130,21 @@ class QualityPolicyTest {
             assertEquals(expected, decide(mode, source1080, kbps = kbps), "$mode @ $kbps kbps")
         }
     }
+
+    /** docs/04 §3.6 的示例：带宽估计接入前，按假定网络算出的三档目标（被控端为 2880×1800 的 Retina 屏，H.264）。 */
+    @Test
+    fun assumedNetworkTargetsMatchDocumentedExamples() {
+        val retina = VideoSourceInfo(2880, 1800, 60)
+
+        fun assumed(
+            mode: QualityMode,
+            path: ConnectionPath,
+            source: VideoSourceInfo = retina,
+        ) = QualityPolicy.decide(mode, VideoCodec.H264, source, QualityLimits(), AssumedNetwork.estimate(path), path)
+
+        assertEquals(EncoderTarget(2880, 1800, 60, 27_000), assumed(QualityMode.AUTO, ConnectionPath.LAN_DIRECT))
+        assertEquals(EncoderTarget(1920, 1200, 60, 20_000), assumed(QualityMode.SMOOTH, ConnectionPath.LAN_DIRECT))
+        assertEquals(EncoderTarget(2880, 1800, 30, 27_000), assumed(QualityMode.ORIGINAL, ConnectionPath.LAN_DIRECT))
+        assertEquals(EncoderTarget(1440, 810, 30, 5_400), assumed(QualityMode.AUTO, ConnectionPath.P2P, source1080))
+    }
 }

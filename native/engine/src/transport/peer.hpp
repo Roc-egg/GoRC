@@ -48,6 +48,9 @@ public:
     int startVideoSender(const video::SenderOptions &options);
     int stopVideoSender();
     int requestKeyframe();
+    /** ≤ 0 的参数保持当前值。 */
+    int setVideoSenderTarget(int maxLongSide, int fps, int bitrateKbps);
+    int videoSenderState(gorc_video_sender_state &out);
     int startVideoReceiver(void *renderTarget);
     int stopVideoReceiver();
     void videoStats(gorc_video_stats &out);
@@ -97,6 +100,8 @@ private:
     bool remoteTypeUnresolved_ = false;
     std::shared_ptr<rtc::Track> videoTrack_;
     std::unique_ptr<video::EncodedVideoSource> source_;
+    // 当前推流参数：调整时与新值合并后整体交给视频源。
+    video::SenderOptions senderOptions_;
     std::unique_ptr<video::VideoRenderer> renderer_;
 
     // 视频轨发送：编码回调可能来自不同线程，打包器内部的序号不是线程安全的。

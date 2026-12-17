@@ -296,6 +296,23 @@ jint videoStats(JNIEnv *env, jclass, jlong handle, jlongArray out) {
     return GORC_OK;
 }
 
+jint videoSenderSetTarget(JNIEnv *, jclass, jlong handle, jint maxLongSide, jint fps, jint bitrateKbps) {
+    return gorc_video_sender_set_target(fromHandle(handle)->peer, static_cast<int>(maxLongSide), static_cast<int>(fps),
+                                        static_cast<int>(bitrateKbps));
+}
+
+// out：sourceWidth, sourceHeight, refreshRate, width, height, fps, bitrateKbps。
+jint videoSenderState(JNIEnv *env, jclass, jlong handle, jintArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 7) return GORC_ERR_INVALID_ARGUMENT;
+    gorc_video_sender_state state{};
+    const int result = gorc_video_sender_get_state(fromHandle(handle)->peer, &state);
+    if (result != GORC_OK) return result;
+    const jint values[] = {state.source_width, state.source_height, state.refresh_rate, state.width,
+                           state.height,       state.fps,           state.bitrate_kbps};
+    env->SetIntArrayRegion(out, 0, 7, values);
+    return GORC_OK;
+}
+
 jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
     return gorc_screen_capture_permission(request ? 1 : 0);
 }
@@ -343,6 +360,8 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoReceiverStart, "(JJ)I"),
     GORC_NATIVE(videoReceiverStop, "(J)I"),
     GORC_NATIVE(videoStats, "(J[J)I"),
+    GORC_NATIVE(videoSenderSetTarget, "(JIII)I"),
+    GORC_NATIVE(videoSenderState, "(J[I)I"),
     GORC_NATIVE(screenCapturePermission, "(Z)I"),
     GORC_NATIVE(inputPermission, "(Z)I"),
     GORC_NATIVE(inputPointer, "(III)I"),

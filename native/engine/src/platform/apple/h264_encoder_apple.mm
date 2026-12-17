@@ -66,17 +66,15 @@ std::unique_ptr<H264Encoder> H264Encoder::create(int width, int height, int fps,
     if (session == nullptr) session = createSession(width, height, false, &H264Encoder::outputCallback, encoder.get());
     if (session == nullptr) return nullptr;
     encoder->session_ = session;
+    encoder->width_ = width;
+    encoder->height_ = height;
 
-    const int bitsPerSecond = bitrateKbps * 1000;
     setProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     // B 帧至少增加一帧延迟（docs/04 §5）。
     setProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     setProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
-    setProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef) @(fps));
-    setProperty(session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef) @(bitsPerSecond));
-    // 单帧上限约 1.5 倍平均码率：不让单个大帧在链路上排队太久（VBV ≈ 1 帧，docs/04 §5）。
-    setProperty(session, kVTCompressionPropertyKey_DataRateLimits,
-                (__bridge CFTypeRef) @[ @(bitsPerSecond / 8 * 3 / 2), @1 ]);
+    encoder->setFrameRate(fps);
+    encoder->setBitrate(bitrateKbps);
     // GOP 无限长：只在开始、PLI 与显式请求时出 IDR，避免周期性码率尖峰。
     setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef) @(fps * 3600));
     setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef) @3600);
@@ -95,6 +93,20 @@ void H264Encoder::encode(CVPixelBufferRef buffer, double timestampSeconds, bool 
     if (status != noErr && !loggedFailure_.exchange(true)) {
         log::warn(kTag, "提交编码失败（" + std::to_string(status) + "），后续同类错误不再记录");
     }
+}
+
+void H264Encoder::setBitrate(int bitrateKbps) {
+    if (stopped_.load() || session_ == nullptr) return;
+    const int bitsPerSecond = bitrateKbps * 1000;
+    setProperty(session_, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef) @(bitsPerSecond));
+    // 单帧上限约 1.5 倍平均码率：不让单个大帧在链路上排队太久（VBV ≈ 1 帧，docs/04 §5）。
+    setProperty(session_, kVTCompressionPropertyKey_DataRateLimits,
+                (__bridge CFTypeRef) @[ @(bitsPerSecond / 8 * 3 / 2), @1 ]);
+}
+
+void H264Encoder::setFrameRate(int fps) {
+    if (stopped_.load() || session_ == nullptr) return;
+    setProperty(session_, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef) @(fps));
 }
 
 void H264Encoder::stop() {

@@ -26,8 +26,11 @@ import com.go.rc.core.engine.cinterop.gorc_video_get_stats
 import com.go.rc.core.engine.cinterop.gorc_video_receiver_start
 import com.go.rc.core.engine.cinterop.gorc_video_receiver_stop
 import com.go.rc.core.engine.cinterop.gorc_video_sender_config
+import com.go.rc.core.engine.cinterop.gorc_video_sender_get_state
 import com.go.rc.core.engine.cinterop.gorc_video_sender_request_keyframe
+import com.go.rc.core.engine.cinterop.gorc_video_sender_set_target
 import com.go.rc.core.engine.cinterop.gorc_video_sender_start
+import com.go.rc.core.engine.cinterop.gorc_video_sender_state
 import com.go.rc.core.engine.cinterop.gorc_video_sender_stop
 import com.go.rc.core.engine.cinterop.gorc_video_stats
 import kotlinx.cinterop.ByteVar
@@ -213,6 +216,33 @@ private class CinteropEnginePeer(
     override fun requestKeyframe() {
         guard.use { checkRtcResult(gorc_video_sender_request_keyframe(peer), "请求关键帧") }
     }
+
+    override fun setVideoSenderTarget(
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    ) {
+        guard.use { checkRtcResult(gorc_video_sender_set_target(peer, maxLongSide, fps, bitrateKbps), "调整视频发送") }
+    }
+
+    override fun videoSenderState(): EngineVideoSenderState? =
+        guard.use {
+            memScoped {
+                val state = alloc<gorc_video_sender_state>()
+                val result = gorc_video_sender_get_state(peer, state.ptr)
+                if (result == GORC_ERR_INVALID_STATE) return@memScoped null
+                checkRtcResult(result, "读取视频发送状态")
+                EngineVideoSenderState(
+                    sourceWidth = state.source_width,
+                    sourceHeight = state.source_height,
+                    refreshRate = state.refresh_rate,
+                    width = state.width,
+                    height = state.height,
+                    fps = state.fps,
+                    bitrateKbps = state.bitrate_kbps,
+                )
+            }
+        }
 
     override fun startVideoReceiver(renderTarget: Long) {
         guard.use { checkRtcResult(gorc_video_receiver_start(peer, renderTarget.toCPointer<CPointed>()), "开始视频接收") }

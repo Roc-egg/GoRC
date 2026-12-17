@@ -33,6 +33,12 @@ public:
     void encode(const uint8_t *luma, size_t lumaPitch, const uint8_t *chroma, size_t chromaPitch,
                 double timestampSeconds, bool forceKeyframe);
 
+    /**
+     * 编码中更改目标码率（CODECAPI_AVEncCommonMeanBitRate），下一帧生效。编码器不支持动态修改时返回 false，
+     * 调用方改为按新码率重建编码器。
+     */
+    bool setBitrate(int bitrateKbps);
+
     /** 停止：返回后不再调用 sink。 */
     void stop();
 

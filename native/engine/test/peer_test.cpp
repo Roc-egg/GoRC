@@ -2,9 +2,10 @@
 // 1. offer/answer 与 Trickle ICE 候选直接在进程内交换，主控端的候选先于 answer 到达被控端，验证引擎的暂存；
 // 2. 5 条预协商数据通道两端都打开，并在每条上双向收发；
 // 3. 对端 DTLS 指纹与对方 SDP 中的 a=fingerprint 一致（docs/03 §6.6）；
-// 4. 支持视频的平台（macOS）上，被控端用合成画面走 VideoToolbox H.264 编码 → RTP，主控端组帧并解码成功若干帧；
+// 4. 支持视频的平台（macOS、装有“媒体基础”的 Windows）上，被控端用合成画面走平台 H.264 编码 → RTP，主控端组帧并解码成功若干帧；
+//    推流中调整参数（画质档位）后状态随之更新，缩小尺寸后主控端解出新尺寸的画面；
 // 5. 日志里没有未打码的地址。
-// 不做真实屏幕采集：那会弹出系统“屏幕录制”授权窗口。只用标准 C++ 线程原语，Windows 上同样运行（视频部分跳过）。
+// 不做真实屏幕采集：那会弹出系统“屏幕录制”授权窗口。只用标准 C++ 线程原语，Windows 上同样运行（没有视频实现时跳过视频部分）。
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -187,6 +188,47 @@ bool sendAll(Side &side) {
 
 enum class VideoResult { Passed, Failed, Skipped };
 
+// 推流中调整参数（画质档位，docs/04 §3）：状态先反映新的目标，缩小尺寸后主控端解出新尺寸的画面（新编码器带新 SPS）。
+VideoResult testRetarget(Side &controller, Side &controlled) {
+    gorc_video_sender_state state{};
+    if (gorc_video_sender_get_state(controller.peer, &state) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "主控端没有推流，读取推流状态应返回 GORC_ERR_INVALID_STATE\n");
+        return VideoResult::Failed;
+    }
+    if (gorc_video_sender_get_state(controlled.peer, &state) != GORC_OK || state.source_width != 1920 ||
+        state.source_height != 1080 || state.refresh_rate <= 0 || state.width != 640 || state.height != 360 ||
+        state.fps != 30 || state.bitrate_kbps != 2000) {
+        std::fprintf(stderr, "推流状态不对：源 %d×%d @%d，编码 %d×%d，%d fps，%d kbps\n", state.source_width,
+                     state.source_height, state.refresh_rate, state.width, state.height, state.fps, state.bitrate_kbps);
+        return VideoResult::Failed;
+    }
+    // 只改码率：尺寸不变；再改长边，帧率保持（参数 0 表示不变）。
+    if (gorc_video_sender_set_target(controlled.peer, 0, 0, 1500) != GORC_OK ||
+        gorc_video_sender_set_target(controlled.peer, 320, 0, 0) != GORC_OK) {
+        std::fprintf(stderr, "调整推流参数失败\n");
+        return VideoResult::Failed;
+    }
+    gorc_video_stats received{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        gorc_video_get_stats(controller.peer, &received);
+        if (received.width == 320 && received.height == 180) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    gorc_video_sender_get_state(controlled.peer, &state);
+    std::printf("调整后：解码 %d×%d；推流状态 %d×%d，%d fps，%d kbps\n", received.width, received.height, state.width,
+                state.height, state.fps, state.bitrate_kbps);
+    if (received.width != 320 || received.height != 180) {
+        std::fprintf(stderr, "10 秒内没有解出新尺寸的画面\n");
+        return VideoResult::Failed;
+    }
+    if (state.width != 320 || state.height != 180 || state.fps != 30 || state.bitrate_kbps != 1500) {
+        std::fprintf(stderr, "调整后的推流状态不对\n");
+        return VideoResult::Failed;
+    }
+    return VideoResult::Passed;
+}
+
 VideoResult testVideo(Side &controller, Side &controlled) {
     gorc_video_sender_config config{};
     config.source = GORC_VIDEO_SOURCE_TEST_PATTERN;
@@ -217,8 +259,6 @@ VideoResult testVideo(Side &controller, Side &controlled) {
     }
     gorc_video_stats sent{};
     gorc_video_get_stats(controlled.peer, &sent);
-    gorc_video_sender_stop(controlled.peer);
-    gorc_video_receiver_stop(controller.peer);
     std::printf("视频：发送 %llu 帧（关键帧 %llu），接收 %llu 帧，解码 %llu 帧，丢弃 %llu 帧，%d×%d\n",
                 static_cast<unsigned long long>(sent.frames_sent), static_cast<unsigned long long>(sent.keyframes_sent),
                 static_cast<unsigned long long>(received.frames_received),
@@ -232,7 +272,14 @@ VideoResult testVideo(Side &controller, Side &controlled) {
         std::fprintf(stderr, "视频参数不对\n");
         return VideoResult::Failed;
     }
-    return VideoResult::Passed;
+    const VideoResult retarget = testRetarget(controller, controlled);
+    gorc_video_sender_stop(controlled.peer);
+    gorc_video_receiver_stop(controller.peer);
+    if (gorc_video_sender_set_target(controlled.peer, 320, 0, 0) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "停止推流后调整参数应返回 GORC_ERR_INVALID_STATE\n");
+        return VideoResult::Failed;
+    }
+    return retarget;
 }
 
 int run() {

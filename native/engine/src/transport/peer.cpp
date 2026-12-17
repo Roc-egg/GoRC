@@ -570,6 +570,7 @@ int Peer::startVideoSender(const video::SenderOptions &options) {
             raced = std::move(source);  // 并发的两次 start：保留先到的，后来的停掉
         } else {
             source_ = std::move(source);
+            senderOptions_ = options;
         }
     }
     if (raced) {
@@ -596,6 +597,40 @@ int Peer::stopVideoSender() {
 
 int Peer::requestKeyframe() {
     requestSourceKeyframe();
+    return GORC_OK;
+}
+
+int Peer::setVideoSenderTarget(int maxLongSide, int fps, int bitrateKbps) {
+    video::SenderOptions options;
+    {
+        // 视频源的 configure 只记下参数、不阻塞，可以在锁内调用；这样与 stopVideoSender 不会交错。
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!source_) return GORC_ERR_INVALID_STATE;
+        if (maxLongSide > 0) senderOptions_.maxLongSide = maxLongSide;
+        if (fps > 0) senderOptions_.fps = fps;
+        if (bitrateKbps > 0) senderOptions_.bitrateKbps = bitrateKbps;
+        options = senderOptions_;
+        source_->configure(options);
+    }
+    log::info(kTag, "视频发送目标：长边 ≤ " + std::to_string(options.maxLongSide) + "，" + std::to_string(options.fps) +
+                        " fps，" + std::to_string(options.bitrateKbps) + " kbps");
+    return GORC_OK;
+}
+
+int Peer::videoSenderState(gorc_video_sender_state &out) {
+    video::SenderState state;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!source_) return GORC_ERR_INVALID_STATE;
+        state = source_->state();
+    }
+    out.source_width = state.sourceWidth;
+    out.source_height = state.sourceHeight;
+    out.refresh_rate = state.refreshRate;
+    out.width = state.width;
+    out.height = state.height;
+    out.fps = state.fps;
+    out.bitrate_kbps = state.bitrateKbps;
     return GORC_OK;
 }
 

@@ -90,6 +90,19 @@ internal object EngineRtcJni {
         out: LongArray,
     ): Int
 
+    @JvmStatic external fun videoSenderSetTarget(
+        handle: Long,
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    ): Int
+
+    /** out：sourceWidth、sourceHeight、refreshRate、width、height、fps、bitrateKbps。 */
+    @JvmStatic external fun videoSenderState(
+        handle: Long,
+        out: IntArray,
+    ): Int
+
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
 
@@ -290,6 +303,23 @@ private class JniEnginePeer(
     override fun requestKeyframe() {
         guard.use { checkRtcResult(EngineRtcJni.videoSenderRequestKeyframe(handle), "请求关键帧") }
     }
+
+    override fun setVideoSenderTarget(
+        maxLongSide: Int,
+        fps: Int,
+        bitrateKbps: Int,
+    ) {
+        guard.use { checkRtcResult(EngineRtcJni.videoSenderSetTarget(handle, maxLongSide, fps, bitrateKbps), "调整视频发送") }
+    }
+
+    override fun videoSenderState(): EngineVideoSenderState? =
+        guard.use {
+            val out = IntArray(7)
+            val result = EngineRtcJni.videoSenderState(handle, out)
+            if (result == GORC_ERR_INVALID_STATE) return@use null
+            checkRtcResult(result, "读取视频发送状态")
+            EngineVideoSenderState(out[0], out[1], out[2], out[3], out[4], out[5], out[6])
+        }
 
     override fun startVideoReceiver(renderTarget: Long) {
         guard.use { checkRtcResult(EngineRtcJni.videoReceiverStart(handle, renderTarget), "开始视频接收") }

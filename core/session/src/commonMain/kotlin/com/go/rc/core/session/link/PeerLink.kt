@@ -2,8 +2,13 @@ package com.go.rc.core.session.link
 
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
+import com.go.rc.core.media.EncoderTarget
+import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.ConnectionPath
+import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.SealedBody
 import com.go.rc.core.rtc.InputInjector
@@ -68,6 +73,8 @@ enum class CaptureStatus {
  *    画面组件出现时再把平台图层交给引擎；
  * 4. 会话授予 control 权限时，主控端经 [input] 发送键鼠，被控端注入本机（ADR-023 P3）。授权只在被控端检查：
  *    没有授予时被控端根本不接收输入通道上的数据（docs/03 §8）。
+ * 5. `gorc-control` 打开后双方各发一次 `caps`；主控端发 `quality`（档位、帧率上限、编码偏好，切换时再发），
+ *    被控端按档位、链路类型与推流状态算出编码目标（docs/04 §3）下发给引擎，并回 `video-state`（[remoteVideo]）。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -82,6 +89,8 @@ class PeerLink(
     private val videoSource: VideoSource = VideoSource.SCREEN,
     /** 被控端注入输入的实现；默认用引擎的系统注入，测试换成记录事件的假实现（不弹系统授权、不动真实键鼠）。 */
     private val inputInjector: InputInjector? = engine.inputInjector,
+    /** 本机平台与（主控端的）屏幕刷新率，经 `caps` 告诉对方。 */
+    private val local: LocalCapabilities,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -100,6 +109,11 @@ class PeerLink(
 
     private val controlGranted = SessionPermission.CONTROL_INPUT in secure.granted
     private var receiver: InputReceiver? = null
+
+    private val mutableRemoteVideo = MutableStateFlow<ControlMessage.VideoState?>(null)
+
+    /** 主控端：被控端最近一次报告的编码参数（统计浮层）；被控端始终为 null。 */
+    val remoteVideo: StateFlow<ControlMessage.VideoState?> = mutableRemoteVideo.asStateFlow()
 
     val peer: RtcPeer =
         engine.createPeer(
@@ -133,8 +147,40 @@ class PeerLink(
     private var remoteSdp: String? = null
     private var path: ConnectionPath? = null
 
+    // 以下控制通道状态只在 run 的事件循环里读写。
+    private val control =
+        ControlChannel(peer) { event ->
+            events.trySend(
+                when (event) {
+                    ControlEvent.Opened -> Event.ControlOpened
+                    is ControlEvent.Received -> Event.ControlReceived(event.message)
+                },
+            )
+        }
+    private var controlOpen = false
+
+    /** 主控端：要发给对方的画质偏好；被控端：对方最近一次发来的。 */
+    private var quality: ControlMessage.SetQuality? = null
+    private var viewerRefreshRate: Int? = null
+    private var appliedTarget: EncoderTarget? = null
+
     init {
+        // 监听器在交换 SDP 之前设置，通道打开时不会错过 onOpen。
+        control.attach()
         scope.launch { run() }
+    }
+
+    /**
+     * 主控端：切换画质档位、帧率上限或编码偏好（docs/01 §6.3）。控制通道打开前调用的只保留最后一次，打开时发出；
+     * 被控端调用时忽略。可以从任意线程调用。
+     */
+    fun setQuality(
+        mode: QualityMode,
+        maxFps: Int,
+        codec: CodecPreference,
+    ) {
+        if (secure.role != SessionRole.CONTROLLER) return
+        events.trySend(Event.LocalQuality(ControlMessage.SetQuality(mode, maxFps, codec)))
     }
 
     private suspend fun run() {
@@ -153,6 +199,13 @@ class PeerLink(
                     SessionRole.CONTROLLED -> {
                         startCapture()
                         startInput()
+                        // 定期复核编码目标：被控端分辨率改变（换显示模式、桌面复制重开）后按新的原始尺寸重算。
+                        launch {
+                            while (true) {
+                                delay(QUALITY_RECHECK_MILLIS)
+                                events.send(Event.QualityRecheck)
+                            }
+                        }
                     }
                 }
                 for (event in events) {
@@ -167,6 +220,7 @@ class PeerLink(
             secure.abort(CloseReason.NETWORK_FAILED, "connection-failed")
         } finally {
             withContext(NonCancellable) {
+                control.detach()
                 receiver?.detach()
                 peer.close()
                 mutableState.value = LinkState.Closed
@@ -189,6 +243,24 @@ class PeerLink(
                 path = event.path
                 val current = mutableState.value
                 if (current is LinkState.Connected) mutableState.value = current.copy(path = event.path)
+                applyQuality()
+            }
+
+            Event.ControlOpened -> {
+                onControlOpened()
+            }
+
+            is Event.ControlReceived -> {
+                onControl(event.message)
+            }
+
+            is Event.LocalQuality -> {
+                quality = event.quality
+                if (controlOpen) control.send(event.quality)
+            }
+
+            Event.QualityRecheck -> {
+                applyQuality()
             }
 
             is Event.State -> {
@@ -260,6 +332,58 @@ class PeerLink(
             PeerState.NEW, PeerState.CONNECTING, PeerState.DISCONNECTED -> {}
         }
         return true
+    }
+
+    private fun onControlOpened() {
+        controlOpen = true
+        val caps =
+            when (secure.role) {
+                // 编码能力列表在接入 H.265 时填写；目前两端都只有 H.264，由 SDP 协商（docs/04 §9）。
+                SessionRole.CONTROLLER -> ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate)
+
+                SessionRole.CONTROLLED -> ControlMessage.Capabilities(local.platform)
+            }
+        control.send(caps)
+        if (secure.role == SessionRole.CONTROLLER) quality?.let(control::send)
+    }
+
+    private fun onControl(message: ControlMessage) {
+        when {
+            secure.role == SessionRole.CONTROLLED && message is ControlMessage.Capabilities -> {
+                viewerRefreshRate = message.displayRefreshRate
+                applyQuality()
+            }
+
+            secure.role == SessionRole.CONTROLLED && message is ControlMessage.SetQuality -> {
+                quality = message
+                applyQuality()
+            }
+
+            secure.role == SessionRole.CONTROLLER && message is ControlMessage.VideoState -> {
+                mutableRemoteVideo.value = message
+            }
+
+            else -> {
+                log.d { "忽略控制消息 ${message::class.simpleName}" }
+            }
+        }
+    }
+
+    /**
+     * 被控端：按档位、链路与推流状态算编码目标，变化时下发引擎并告诉主控端（docs/04 §3）。
+     * 需要三者齐备：主控端的画质偏好、链路类型（建链时即报告）、正在推流。用户切换档位时立即按新档位计算。
+     */
+    private fun applyQuality() {
+        if (secure.role != SessionRole.CONTROLLED || mutableCapture.value != CaptureStatus.STREAMING) return
+        val preference = quality ?: return
+        val currentPath = path ?: return
+        val state = peer.videoSenderState() ?: return
+        val target = videoTarget(preference, state, viewerRefreshRate, currentPath) ?: return
+        if (target == appliedTarget) return
+        if (!peer.setVideoSenderTarget(maxOf(target.width, target.height), target.fps, target.bitrateKbps)) return
+        appliedTarget = target
+        log.i { "画质 ${preference.mode}（$currentPath）：${target.width}×${target.height}，${target.fps} fps，${target.bitrateKbps} kbps" }
+        control.send(ControlMessage.VideoState(VideoCodec.H264, target.width, target.height, target.fps, target.bitrateKbps))
     }
 
     /** docs/03 §6.6 第 3 条：实际出示的证书指纹必须与已认证 SDP 中声明的一致。 */
@@ -340,6 +464,18 @@ class PeerLink(
             val path: ConnectionPath,
         ) : Event
 
+        data object ControlOpened : Event
+
+        class ControlReceived(
+            val message: ControlMessage,
+        ) : Event
+
+        class LocalQuality(
+            val quality: ControlMessage.SetQuality,
+        ) : Event
+
+        data object QualityRecheck : Event
+
         data object SessionEnded : Event
     }
 }
@@ -365,3 +501,6 @@ private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"
 
 /** 等待用户在系统设置里授权时的复查间隔。 */
 private const val PERMISSION_POLL_MILLIS = 2_000L
+
+/** 被控端复核编码目标的间隔；目标没变时不做任何事。 */
+private const val QUALITY_RECHECK_MILLIS = 2_000L

@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.go.rc.ConnectRequest
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.ui.components.QualityModeSelector
@@ -37,6 +39,9 @@ import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_link_connecting
 import gorc.shared.generated.resources.remote_safety_number
 import gorc.shared.generated.resources.remote_secure_established
+import gorc.shared.generated.resources.remote_stats
+import gorc.shared.generated.resources.remote_stats_line
+import gorc.shared.generated.resources.remote_stats_pending
 import gorc.shared.generated.resources.remote_view_only_badge
 import gorc.shared.generated.resources.remote_waiting_video
 import kotlinx.coroutines.delay
@@ -49,7 +54,8 @@ import org.jetbrains.compose.resources.stringResource
  *
  * 进入本页时端到端加密握手已经完成（[safetyNumber] 为双方身份的安全码）；[link] 在加密会话上建立 WebRTC 连接，
  * 核对 DTLS 指纹后画面由原生引擎直接渲染到平台图层（[RemoteVideoSurface]），视频帧不经过 Kotlin。
- * 桌面上画面是重量级图层，会盖住叠放在同一区域的 Compose 内容，所以工具栏放在画面上方而不是悬浮在画面上（Spike S3）。
+ * 桌面上画面是重量级图层，会盖住叠放在同一区域的 Compose 内容，所以工具栏放在画面上方而不是悬浮在画面上（Spike S3），
+ * 统计也是工具栏下的一行而不是浮层：解码尺寸与帧率取本机统计，目标帧率与码率取被控端经 gorc-control 报告的编码参数。
  * [viewOnly] 以被控端实际授予的权限为准（没有操控权限即为仅查看）。[link] 为 null 表示本机没有传输实现。
  */
 @Composable
@@ -64,7 +70,21 @@ fun RemoteScreen(
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
     val connected = state as? LinkState.Connected
+    val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
     var firstFrame by remember(link) { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var decoded by remember(link) { mutableStateOf(DecodeSample()) }
+    // 统计打开时每秒采样一次解码帧数，得到实际解码帧率（与被控端的目标帧率对照）。
+    LaunchedEffect(link, connected != null, showStats) {
+        if (link == null || connected == null || !showStats) return@LaunchedEffect
+        var last = link.peer.videoStats().framesDecoded
+        while (true) {
+            delay(STATS_INTERVAL_MILLIS)
+            val stats = link.peer.videoStats()
+            decoded = DecodeSample(fps = (stats.framesDecoded - last).toInt(), width = stats.width, height = stats.height)
+            last = stats.framesDecoded
+        }
+    }
     // 解出第一帧之前在工具栏提示“等待画面”；统计只是读计数，轮询代价很小。
     LaunchedEffect(link, connected != null) {
         if (link == null || connected == null) return@LaunchedEffect
@@ -100,7 +120,19 @@ fun RemoteScreen(
                 }
                 Box(modifier = Modifier.weight(1f))
                 QualityModeSelector(selected = qualityMode, onSelect = onQualityModeChange)
+                TextButton(onClick = { showStats = !showStats }) { Text(stringResource(Res.string.remote_stats)) }
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.remote_disconnect)) }
+            }
+        }
+        if (showStats) {
+            Surface(modifier = Modifier.fillMaxWidth(), tonalElevation = 3.dp) {
+                Text(
+                    statsLine(remoteVideo, decoded),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
             }
         }
 
@@ -130,7 +162,35 @@ fun RemoteScreen(
     }
 }
 
+/** 一秒内的解码帧数与最近一次解码输出的尺寸。 */
+private data class DecodeSample(
+    val fps: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+/** 例：`H.264 · 1920×1080 · 解码 59 fps · 目标 60 fps · 27.0 Mbps`；被控端还没报告编码参数时只显示本机解码情况。 */
+@Composable
+private fun statsLine(
+    video: ControlMessage.VideoState?,
+    decoded: DecodeSample,
+): String {
+    val size = if (decoded.width > 0) "${decoded.width}×${decoded.height}" else "—"
+    if (video == null) return stringResource(Res.string.remote_stats_pending, size, decoded.fps.toString())
+    val codec =
+        when (video.codec) {
+            VideoCodec.H264 -> "H.264"
+            VideoCodec.H265 -> "H.265"
+        }
+    val mbps = "${video.bitrateKbps / 1000}.${video.bitrateKbps % 1000 / 100}"
+    return stringResource(Res.string.remote_stats_line, codec, size, decoded.fps.toString(), video.fps.toString(), mbps)
+}
+
 /** 没有传输实现时的固定状态。 */
 private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)
 
+private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
+
 private const val FIRST_FRAME_POLL_MILLIS = 250L
+
+private const val STATS_INTERVAL_MILLIS = 1_000L
