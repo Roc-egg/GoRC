@@ -2,6 +2,10 @@ import { ArkUIViewController, Compose } from '@cpf-kmp-cmp/compose';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeApi from 'libentry.so';
+import { registerRemoteVideo } from '../interop/RemoteVideo';
+
+// 共享界面里用到的 ArkTS 组件（远程画面的 XComponent）要在 Compose 组件构建前注册。
+registerRemoteVideo();
 
 const DOMAIN = 0x0000;
 const TAG = 'GoRC';

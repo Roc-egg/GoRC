@@ -36,7 +36,7 @@ import kotlin.test.Test
  * 手动联调用的被控端（不是自动化测试）：给移动端主控（模拟器、手机）一个不用点桌面界面就能连的对象。
  * 只在设置了环境变量 `GORC_MANUAL_CONTROLLED_SECONDS` 时运行，CI 与平时的 jvmTest 里直接跳过。
  *
- * - 在 21901 端口监听局域网直连（不与正在运行的桌面应用的 21900 冲突），临时密码固定为 [PASSWORD]，自动接受
+ * - 在 21901 端口（环境变量 `GORC_MANUAL_CONTROLLED_PORT` 可改）监听局域网直连（不与正在运行的桌面应用的 21900 冲突），临时密码固定为 [PASSWORD]，自动接受
  *   （确认窗口的自动化替身只存在于测试代码里，应用本身没有这样的开关）；
  * - 推合成测试画面；收到的键鼠只记录不注入（不会动这台电脑的鼠标）；光标绕圈移动，验证主控端的光标绘制；
  * - 事件写到 /tmp/gorc-manual-peer.log。
@@ -78,7 +78,7 @@ class ManualControlledPeer {
                     },
                 )
             endpoint.start()
-            val port = network.startServer(PORT) { lan.accept(it) }
+            val port = network.startServer(System.getenv("GORC_MANUAL_CONTROLLED_PORT")?.toIntOrNull() ?: PORT) { lan.accept(it) }
             log("监听端口 $port，密码 $PASSWORD")
             scope.launch {
                 endpoint.activeSession.collect { session ->

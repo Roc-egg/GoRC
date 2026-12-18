@@ -120,6 +120,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # -fmodules：对象文件里带上自动链接的框架（LC_LINKER_OPTION），静态库进了 Shared.framework 后，Xcode 链接应用时
     # 自动链接 VideoToolbox 等框架，工程里不用再加设置。
     set_source_files_properties(engine/src/platform/apple/video_renderer_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fmodules;-fcxx-modules")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    # 鸿蒙 V1.0 只做主控端（ADR-021）：OH_VideoDecoder 解码直接输出到画面组件 XComponent 的 OHNativeWindow。
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/ohos/video_renderer_ohos.cpp)
+    target_link_libraries(gorc_engine PRIVATE native_media_codecbase native_media_core native_media_vdec native_window)
 elseif(ANDROID)
     # Android 只做主控端（B8）：AMediaCodec 解码直接输出到画面组件的 Surface。
     target_sources(gorc_engine PRIVATE
