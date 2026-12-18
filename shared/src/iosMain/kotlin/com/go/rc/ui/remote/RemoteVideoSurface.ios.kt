@@ -23,3 +23,5 @@ actual fun RemoteVideoSurface(
 }
 
 actual val remoteCursorDrawing: CursorDrawing = CursorDrawing.NONE
+
+actual val touchRemote: Boolean = true

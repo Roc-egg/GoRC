@@ -98,6 +98,10 @@
     <string name="remote_waiting_video">等待画面…</string>
     <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
     <string name="remote_stats">统计</string>
+    <string name="remote_keyboard">键盘</string>
+    <string name="remote_mode_trackpad">触控板</string>
+    <string name="remote_mode_direct">直接触控</string>
+    <string name="remote_special_keys">特殊按键</string>
     <string name="remote_stats_line">%1$s · %2$s · 解码 %3$s fps · 目标 %4$s fps · %5$s Mbps</string>
     <string name="remote_stats_pending">%1$s · 解码 %2$s fps · 等待对方报告编码参数</string>
     <string name="remote_stats_latency">延迟 %1$s ms（P95 %2$s）· 往返 %3$s ms</string>

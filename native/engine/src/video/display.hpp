@@ -1,5 +1,5 @@
 // 显示器枚举（engine.h 的 gorc_display_list，docs/04 §7）。各平台实现放在 platform/<平台>/display_*，
-// 没有实现的平台由 platform/video_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
+// 没有实现的平台由 platform/video_source_unsupported.cpp 与 video_renderer_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
 #pragma once
 
 #include <cstdint>

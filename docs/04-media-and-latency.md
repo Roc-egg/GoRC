@@ -126,7 +126,7 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 
 | 平台 | 编码器 | 解码器 |
 |---|---|---|
-| Android（AMediaCodec） | `priority=0`（实时）、`latency=1`、`max-bframes=0`、`intra-refresh-period`、`prepend-sps-pps-to-idr-frames=1`、`bitrate-mode=CBR`；按厂商附加低延迟键 | `low-latency=1`（API 30+）、厂商低延迟扩展键、输出直达 Surface |
+| Android（AMediaCodec） | `priority=0`（实时）、`latency=1`、`max-bframes=0`、`intra-refresh-period`、`prepend-sps-pps-to-idr-frames=1`、`bitrate-mode=CBR`；按厂商附加低延迟键 | `low-latency=1`（API 30+）、`priority=0`、高通 `vendor.qti-ext-dec-low-latency.enable`、输出直达 Surface（主控端已实现） |
 | Apple（VideoToolbox） | `RealTime=true`、`AllowFrameReordering=false`、`MaxKeyFrameInterval` 极大、`ExpectedFrameRate`、`AverageBitRate` + `DataRateLimits`；H.264 使用 `EnableLowLatencyRateControl` | `AVSampleBufferDisplayLayer` + `DisplayImmediately` 附件；或 `VTDecompressionSession` 实时模式 |
 | Windows（Media Foundation） | `CODECAPI_AVLowLatencyMode=TRUE`、`AVEncCommonRateControlMode=CBR`、`AVEncMPVDefaultBPictureCount=0`、按需 `AVEncVideoForceKeyFrame`；D3D11 纹理输入（ADR-023 P4 先用系统同步 MFT、系统内存 NV12 输入，硬件 MFT 后续接入） | D3D11 视频解码（DXVA），`AVLowLatencyMode=TRUE`（P4 先用系统同步解码 MFT 输出系统内存 NV12） |
 | HarmonyOS（OH_AVCodec） | （被控端 V1.0 后，ADR-021）码控模式 CBR、关键帧间隔 −1（仅按需）、低延迟开关、Surface 输入 | Surface 输出到 XComponent、低延迟开关 |

@@ -2,6 +2,7 @@ package com.go.rc
 
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.session.link.ClipboardAccess
+import com.go.rc.core.signal.LanNetwork
 import com.go.rc.core.storage.AppDirectories
 
 /**
@@ -34,4 +35,9 @@ data class AppEnvironment(
     val deviceName: String? = null,
     /** 系统剪贴板（文本），会话授予 clipboard 权限时双向同步（docs/03 §9.4）。宿主还没有实现时为 null，此时不同步。 */
     val clipboard: ClipboardAccess? = null,
+    /**
+     * 局域网发现（ADR-024）：需要平台上下文才能创建的实现由宿主提供（Android 的 NsdManager）；为 null 时用
+     * core:signal 的 platformLanNetwork()（桌面为 JmDNS）。
+     */
+    val lanNetwork: LanNetwork? = null,
 )

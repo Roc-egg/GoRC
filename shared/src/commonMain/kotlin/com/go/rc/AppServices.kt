@@ -215,19 +215,23 @@ internal class AppServices(
             null
         }
 
-    /** 局域网发现与直连信令（ADR-024）；桌面以外的平台暂不支持，为 null。 */
+    /** 局域网发现与直连信令（ADR-024）：宿主提供的优先（Android），否则用平台默认实现；不支持的平台为 null。 */
     private val lanNetwork: LanNetwork? =
         identity?.let {
             try {
-                platformLanNetwork()
+                environment.lanNetwork ?: platformLanNetwork()
             } catch (e: Exception) {
                 Log.w(LOG_TAG, e) { "局域网直连不可用" }
                 null
             }
         }
 
-    /** 局域网直连上的对端消息：被控端接受入站连接，主控端经 [transport] 建连。 */
-    private val lan: LanPeerTransport? = lanNetwork?.let { LanPeerTransport(transport, ::lanHello, scope) }
+    /**
+     * 局域网直连上的对端消息：被控端接受入站连接，主控端经 [transport] 建连。主控端出站直连只需要 WebSocket 客户端，
+     * 没有局域网发现与监听实现的平台（移动端主控，B8）也能按地址直连；入站只在本机监听时才有（[lanHello] 否则为 null）。
+     */
+    private val lan: LanPeerTransport? =
+        if (lanNetwork != null || (transport != null && identity != null)) LanPeerTransport(transport, ::lanHello, scope) else null
 
     /** 经信令 relay 与局域网直连收发握手与会话消息；两条路径的被控端共用同一个 [ControlledEndpoint]（忙碌状态、锁定）。 */
     private val hub: PeerHub? =

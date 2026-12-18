@@ -1,6 +1,7 @@
 package com.go.rc.ui.remote
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -20,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,7 +44,10 @@ import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
+import gorc.shared.generated.resources.remote_keyboard
 import gorc.shared.generated.resources.remote_link_connecting
+import gorc.shared.generated.resources.remote_mode_direct
+import gorc.shared.generated.resources.remote_mode_trackpad
 import gorc.shared.generated.resources.remote_reconnecting
 import gorc.shared.generated.resources.remote_safety_number
 import gorc.shared.generated.resources.remote_secure_established
@@ -86,6 +92,10 @@ fun RemoteScreen(
     val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
     var firstFrame by remember(current) { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
+    // 触屏主控（B8）：输入方式与软键盘。
+    var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
+    var keyboardRequests by remember { mutableIntStateOf(0) }
+    val input = current?.input
     var decoded by remember(link) { mutableStateOf(DecodeSample()) }
     var latency by remember(link) { mutableStateOf<LinkLatency?>(null) }
     // 统计打开时每秒采样一次解码帧数（与被控端的目标帧率对照）与延迟（docs/04 §11）。
@@ -116,30 +126,58 @@ fun RemoteScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(request.target.label, style = MaterialTheme.typography.titleSmall)
-                if (viewOnly) {
-                    Text(
-                        stringResource(Res.string.remote_view_only_badge),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-                val status =
-                    when {
-                        reconnecting != null -> stringResource(Res.string.remote_reconnecting, reconnecting.attempt.toString())
-                        connected == null -> stringResource(Res.string.remote_link_connecting)
-                        !firstFrame -> stringResource(Res.string.remote_waiting_video)
-                        else -> connected.path?.let { stringResource(it.label) }
+                // 手机屏幕放不下整条工具栏：除“断开”外的部分可以横向滑动。
+                Row(
+                    modifier = if (touchRemote) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(request.target.label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    if (viewOnly) {
+                        Text(
+                            stringResource(Res.string.remote_view_only_badge),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
                     }
-                if (status != null) {
-                    Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val status =
+                        when {
+                            reconnecting != null -> stringResource(Res.string.remote_reconnecting, reconnecting.attempt.toString())
+                            connected == null -> stringResource(Res.string.remote_link_connecting)
+                            !firstFrame -> stringResource(Res.string.remote_waiting_video)
+                            else -> connected.path?.let { stringResource(it.label) }
+                        }
+                    if (status != null) {
+                        Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!touchRemote) Box(modifier = Modifier.weight(1f))
+                    if (touchRemote && input != null) {
+                        TextButton(
+                            onClick = {
+                                touchMode = if (touchMode == TouchInputMode.TRACKPAD) TouchInputMode.DIRECT else TouchInputMode.TRACKPAD
+                            },
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (touchMode ==
+                                        TouchInputMode.TRACKPAD
+                                    ) {
+                                        Res.string.remote_mode_trackpad
+                                    } else {
+                                        Res.string.remote_mode_direct
+                                    },
+                                ),
+                            )
+                        }
+                        TextButton(onClick = { keyboardRequests += 1 }) { Text(stringResource(Res.string.remote_keyboard)) }
+                        SpecialKeysButton(input)
+                    }
+                    remoteDisplays?.takeIf { it.displays.size > 1 }?.let { list ->
+                        DisplaySelector(list, onSelect = { index -> link?.selectDisplay(index) })
+                    }
+                    QualityModeSelector(selected = qualityMode, onSelect = onQualityModeChange)
+                    TextButton(onClick = { showStats = !showStats }) { Text(stringResource(Res.string.remote_stats)) }
                 }
-                Box(modifier = Modifier.weight(1f))
-                remoteDisplays?.takeIf { it.displays.size > 1 }?.let { list ->
-                    DisplaySelector(list, onSelect = { index -> link?.selectDisplay(index) })
-                }
-                QualityModeSelector(selected = qualityMode, onSelect = onQualityModeChange)
-                TextButton(onClick = { showStats = !showStats }) { Text(stringResource(Res.string.remote_stats)) }
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.remote_disconnect)) }
             }
         }
@@ -156,7 +194,17 @@ fun RemoteScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (link != null && current != null && connected != null) {
+            if (link != null && current != null && connected != null && touchRemote) {
+                TouchRemoteView(
+                    peer = current.peer,
+                    input = current.input,
+                    cursor = link.remoteCursor,
+                    mode = touchMode,
+                    remoteDisplayWidth = remoteDisplays?.let { it.displays.getOrNull(it.active)?.width },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                current.input?.let { RemoteKeyboard(it, keyboardRequests) }
+            } else if (link != null && current != null && connected != null) {
                 RemoteVideoSurface(
                     peer = current.peer,
                     input = current.input,

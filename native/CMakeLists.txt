@@ -111,8 +111,16 @@ elseif(WIN32)
     # Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失：mfplat.dll 延迟加载，运行时先探测（win_common.cpp），
     # 缺失时视频接口返回 GORC_ERR_NOT_SUPPORTED，引擎 DLL 照常加载，其余功能不受影响。
     target_link_options(gorc_engine PRIVATE "/DELAYLOAD:mfplat.dll")
+elseif(ANDROID)
+    # Android 只做主控端（B8）：AMediaCodec 解码直接输出到画面组件的 Surface。
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/android/video_renderer_android.cpp)
+    target_link_libraries(gorc_engine PRIVATE mediandk android)
 else()
-    target_sources(gorc_engine PRIVATE engine/src/platform/video_unsupported.cpp)
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/video_renderer_unsupported.cpp)
 endif()
 # 输入注入（engine.h：gorc_input_*）。macOS 用 CGEvent（需要“辅助功能”授权，ADR-023 P3）；
 # Windows 用 SendInput（P4），其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
@@ -156,6 +164,9 @@ endif()
 
 if(GORC_WITH_JNI)
     target_sources(gorc_engine PRIVATE engine/src/jni/engine_jni.cpp engine/src/jni/crypto_jni.cpp engine/src/jni/rtc_jni.cpp)
+    if(ANDROID)
+        target_sources(gorc_engine PRIVATE engine/src/platform/android/native_window_jni.cpp)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         # 桌面 macOS 的远程画面经 JAWT 挂到 AWT 窗口；libjawt 在运行时 dlsym，不在链接期依赖。
         target_sources(gorc_engine PRIVATE engine/src/platform/apple/jawt_layer_macos.mm)
@@ -208,6 +219,11 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_redact_test engine/test/redact_test.cpp engine/src/util/log.cpp)
     target_include_directories(gorc_redact_test PRIVATE engine/include engine/src)
     add_test(NAME redact COMMAND gorc_redact_test)
+
+    # SPS 尺寸解析是只有头文件的内部工具，直接编进测试程序。
+    add_executable(gorc_sps_test engine/test/sps_test.cpp)
+    target_include_directories(gorc_sps_test PRIVATE engine/include engine/src)
+    add_test(NAME sps COMMAND gorc_sps_test)
 
     add_executable(gorc_loopback_test engine/test/loopback_test.c)
     target_link_libraries(gorc_loopback_test PRIVATE gorc_engine)

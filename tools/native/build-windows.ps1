@@ -91,7 +91,7 @@ $cmakeArgs = @('-S', $Native, '-B', $EngineWork, '-G', 'Ninja', "-DCMAKE_BUILD_T
     '-DGORC_WITH_JNI=ON', "-DJAVA_HOME=$env:JAVA_HOME", '-DGORC_BUILD_TESTS=ON')
 & cmake @cmakeArgs
 if ($LASTEXITCODE -ne 0) { Fail '引擎 CMake 配置失败' }
-& cmake --build $EngineWork --target gorc_engine gorc_redact_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
+& cmake --build $EngineWork --target gorc_engine gorc_redact_test gorc_sps_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
 if ($LASTEXITCODE -ne 0) { Fail '引擎编译失败' }
 
 Step '运行引擎单元测试'

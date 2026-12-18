@@ -2,7 +2,7 @@
 //
 // 传输层（transport/peer.cpp）只认识“编码好的 Annex-B 帧”：发送端由平台实现采集与硬件编码后交上来，
 // 接收端把组好的帧交给平台实现解码与渲染。各平台实现放在 platform/<平台>/，没有实现的平台由
-// platform/video_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
+// platform/video_source_unsupported.cpp 与 video_renderer_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
 #pragma once
 
 #include <algorithm>

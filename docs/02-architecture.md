@@ -106,8 +106,10 @@ GoRC/
 
 - 被控：`MediaProjection` 必须在前台服务（`foregroundServiceType="mediaProjection"`）中运行；Android 14 起每次采集都要用户确认，因此不支持无人值守。引擎用 `AMediaCodec_createInputSurface` 创建编码器输入面，经 `ANativeWindow_toSurface` 交给 Java 层的 `VirtualDisplay`，采集到编码零拷贝。
 - 输入：`AccessibilityService.dispatchGesture` 注入点击、滑动、长按；返回/主页/最近任务用 `performGlobalAction`；文本输入用无障碍输入法接口（API 33+）或 `ACTION_SET_TEXT`。Google Play 上架需要无障碍用途声明。
-- 主控：`AndroidView(SurfaceView)` 嵌入 Compose，Surface 直接作为解码器输出。
-- 计划新增权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS`、`BIND_ACCESSIBILITY_SERVICE`（服务声明）、`CHANGE_WIFI_MULTICAST_STATE`（mDNS）。
+- 主控（B8，已实现）：`AndroidView(SurfaceView)` 嵌入 Compose，`SurfaceHolder` 回调里经 JNI（`AndroidVideoSurface`，`ANativeWindow_fromSurface`）把 Surface 交给引擎；引擎用 `AMediaCodec` 解码直接输出到它（`video_renderer_android.cpp`）：解码器按关键帧前的 SPS 建立（宽高取自 SPS，csd-0/csd-1 为参数集），设 `low-latency=1` 与厂商低延迟键，不攒帧；Surface 销毁时同步摘下目标。画面的等比放置、缩放与平移由共享的 `TouchRemoteView` 改 SurfaceView 的布局位置完成（SurfaceView 对图层变换支持不可靠）。
+- 主控的局域网发现：系统 `NsdManager` 浏览 `_gorc._tcp`（`AndroidLanNetwork`，由宿主创建后经 `AppEnvironment` 交给共享代码），不需要组播锁；出站直连与桌面相同。
+- 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。
+- 计划新增权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS`、`BIND_ACCESSIBILITY_SERVICE`（服务声明）。
 - ABI：`arm64-v8a`（真机）、`x86_64`（模拟器）。
 
 ### 3.2 iOS

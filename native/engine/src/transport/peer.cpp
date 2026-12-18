@@ -816,12 +816,16 @@ int Peer::startVideoReceiver(void *renderTarget) {
     if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
     // 串行后按调用顺序生效：最后一次调用给的渲染目标就是最终结果。
     std::lock_guard<std::mutex> serial(receiverMutex_);
+    video::VideoRenderer *existing = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (renderer_) {
-            renderer_->setRenderTarget(renderTarget);
-            return GORC_OK;
-        }
+        existing = renderer_.get();
+    }
+    if (existing != nullptr) {
+        // 不持 mutex_ 调用：Android 的更换是同步的，而解码线程请求关键帧时要进 mutex_。
+        // renderer_ 只在 receiverMutex_ 下替换或停止，这里持着它，指针一直有效。
+        existing->setRenderTarget(renderTarget);
+        return GORC_OK;
     }
     std::weak_ptr<Peer> weak = weak_from_this();
     std::unique_ptr<video::VideoRenderer> renderer;

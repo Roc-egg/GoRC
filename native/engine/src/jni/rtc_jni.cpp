@@ -13,6 +13,9 @@
 #if defined(GORC_WITH_JAWT)
 #include "platform/jawt_bridge.hpp"
 #endif
+#if defined(__ANDROID__)
+#include "platform/android/native_window_jni.hpp"
+#endif
 
 namespace gorc::jni {
 namespace {
@@ -488,6 +491,9 @@ bool registerRtcNatives(JNIEnv *env) {
     if (!registered) return false;
 #if defined(GORC_WITH_JAWT)
     if (!gorc::platform::registerJawtNatives(env)) return false;
+#endif
+#if defined(__ANDROID__)
+    if (!gorc::platform::registerAndroidSurfaceNatives(env)) return false;
 #endif
     return true;
 }

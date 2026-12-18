@@ -33,3 +33,9 @@ expect fun RemoteVideoSurface(
 
 /** 本平台主控端怎样绘制远端光标，经 `caps.drawsCursor` 告诉被控端（docs/04 §7）。 */
 expect val remoteCursorDrawing: CursorDrawing
+
+/**
+ * 本平台的主控端用触屏操作（Android、iOS、鸿蒙，B8）：会话页改用 [TouchRemoteView]（触控板 / 直接触控、捏合缩放、
+ * 软键盘与特殊按键），画面组件只负责显示。桌面为 false，键鼠由画面组件自己接收。
+ */
+expect val touchRemote: Boolean

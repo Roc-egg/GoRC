@@ -158,3 +158,5 @@ private class RemoteVideoCanvas : Canvas() {
         layer?.updateBounds()
     }
 }
+
+actual val touchRemote: Boolean = false

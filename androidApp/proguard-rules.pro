@@ -8,3 +8,6 @@
 # JniPeerCallbacks 的方法由原生代码按名字与签名回调，二者都不能被混淆或移除。
 -keep class com.go.rc.core.engine.EngineRtcJni { *; }
 -keep class com.go.rc.core.engine.JniPeerCallbacks { *; }
+
+# 远程画面的 Surface → ANativeWindow（native/engine/src/platform/android/native_window_jni.cpp）：JNI_OnLoad 按类名注册。
+-keep class com.go.rc.core.engine.AndroidVideoSurface { *; }
