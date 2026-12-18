@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeApi from 'libentry.so';
 import { registerRemoteVideo } from '../interop/RemoteVideo';
+import { PlatformBridge } from '../interop/PlatformBridge';
 
 // 共享界面里用到的 ArkTS 组件（远程画面的 XComponent）要在 Compose 组件构建前注册。
 registerRemoteVideo();
@@ -19,9 +20,9 @@ struct Index {
 
   aboutToAppear() {
     try {
-      // 目录从应用上下文读取后交给 Kotlin，设置与信任设备都留在应用沙箱内。
+      // 目录从应用上下文读取后交给 Kotlin，设置与信任设备都留在应用沙箱内；只有 ArkTS 接口的系统能力经 bridge 提供。
       const context = getContext(this) as common.UIAbilityContext;
-      this.controller = nativeApi.MainArkUIViewController(context.filesDir, context.cacheDir);
+      this.controller = nativeApi.MainArkUIViewController(context.filesDir, context.cacheDir, new PlatformBridge(context));
       if (!this.controller) {
         this.errorMessage = '界面初始化失败';
       }

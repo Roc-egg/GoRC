@@ -343,7 +343,8 @@ class PeerLink(
                     secure.incoming.collect { events.send(Event.Remote(it)) }
                     events.send(Event.SessionEnded)
                 }
-                if (clipboard != null && clipboardSync != null) launch { pollClipboard(clipboard) }
+                // 只能写的剪贴板（鸿蒙）不轮询：对方的文本照常写进本机。
+                if (clipboard != null && clipboardSync != null && clipboard.canRead) launch { pollClipboard(clipboard) }
                 when (role) {
                     SessionRole.CONTROLLER -> {
                         sendOffer(connection)

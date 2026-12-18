@@ -162,9 +162,10 @@ internal data class RemoteDraft(
  * 首页（docs/01-product-design.md §8.1）：左侧“允许控制本机”展示设备码、局域网地址、临时密码与服务器连接状态，
  * 可一键复制连接信息；右侧输入（或粘贴）对方设备码、局域网地址发起连接，并列出局域网里发现的设备（docs/01 §7.5）。
  *
- * 本机不能被控（[canBeControlled] 为 false：Web，以及 V1.0 的鸿蒙，ADR-021）时只显示右侧栏。
+ * 本机不能被控（[canBeControlled] 为 false：Web、V1.0 的鸿蒙（ADR-021），以及 B9 之前的 Android 与 iOS）时只显示右侧栏。
  * [onConnect] 由调用方查找对方、输入密码并握手（[connectStatus] 反映进度与失败原因，进行中可 [onCancelConnect]）。
- * 临时密码默认遮挡，[onRefreshPassword] 立即作废旧密码。[clipboard] 为 null 的平台不显示复制、粘贴按钮。
+ * 临时密码默认遮挡，[onRefreshPassword] 立即作废旧密码。[clipboard] 为 null 的平台不显示复制、粘贴按钮，只能写的
+ * （鸿蒙）不显示粘贴按钮。
  */
 @Composable
 internal fun HomeScreen(
@@ -361,7 +362,7 @@ private fun RemoteControlCard(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.weight(1f),
             )
-            if (clipboard != null) {
+            if (clipboard != null && clipboard.canRead) {
                 TextButton(onClick = {
                     val pasted = clipboard.readText()?.let(RemoteDraft::fromText)
                     pasteEmpty = pasted == null

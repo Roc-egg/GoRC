@@ -2,6 +2,7 @@
 
 package com.go.rc
 
+import androidx.compose.ui.napi.JsEnv
 import androidx.compose.ui.window.ComposeArkUIViewController
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
@@ -19,6 +20,7 @@ import kotlin.experimental.ExperimentalNativeApi
  * @param env 当前 ArkTS 线程的 NAPI 环境。
  * @param filesDirectory 应用私有文件目录，用于保存设置、最近连接与信任设备。
  * @param cacheDirectory 应用缓存目录，用于滚动日志。
+ * @param bridge harmonyApp 的 PlatformBridge.ets 实例：局域网发现、写剪贴板、设备名与刷新率（[OhosPlatformBridge]）。
  * @return 交给 `@cpf-kmp-cmp/compose` 的 `Compose` 组件渲染的控制器。
  */
 @CName("MainArkUIViewController")
@@ -27,12 +29,20 @@ fun MainArkUIViewController(
     env: napi_env,
     filesDirectory: String,
     cacheDirectory: String,
+    bridge: napi_value,
 ): napi_value {
     initMainHandler(env)
+    // 桥对象的 napi 调用要用到组件库的 JsEnv；它平时由 ComposeArkUIViewController 初始化，这里要先用，先初始化（重复调用无害）。
+    JsEnv.init(env)
+    val platform = OhosPlatformBridge(bridge)
     val environment =
         AppEnvironment(
             platform = DevicePlatform.HARMONY_OS,
             directories = AppDirectories(dataDir = filesDirectory, cacheDir = cacheDirectory),
+            displayRefreshRate = platform.displayRefreshRate(),
+            deviceName = platform.deviceName(),
+            clipboard = OhosClipboard(platform),
+            lanNetwork = OhosLanNetwork(platform),
         )
     return ComposeArkUIViewController(env) { App(environment) }
 }

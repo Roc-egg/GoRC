@@ -6,6 +6,12 @@ import com.go.rc.core.protocol.chunked.AuxKind
  * 本机剪贴板（只处理文本），由宿主提供（桌面为 AWT）。可从任意线程调用；读写失败不抛异常。
  */
 interface ClipboardAccess {
+    /**
+     * 能否读取：鸿蒙读剪贴板要受限权限或用户点系统的“粘贴”控件，只能写（docs/03 §9.4）。为 false 时会话只把对方的
+     * 文本写进本机、不轮询，首页也不显示“粘贴”按钮（输入框里用系统的粘贴即可）。
+     */
+    val canRead: Boolean get() = true
+
     /** 当前剪贴板里的文本；没有文本或暂时读不到（如被别的程序占用）时为 null。 */
     fun readText(): String?
 

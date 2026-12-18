@@ -89,7 +89,7 @@ private const val SIGNAL_APPLY_DEBOUNCE_MILLIS = 800L
 fun App(environment: AppEnvironment) {
     val services = remember(environment) { AppServices(environment) }
     DisposableEffect(services) { onDispose { services.close() } }
-    val canBeControlled = environment.platform.capabilities.canShareScreen
+    val canBeControlled = services.canBeControlled
 
     GoRcTheme {
         var destination by remember { mutableStateOf(Destination.HOME) }

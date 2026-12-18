@@ -126,11 +126,13 @@ GoRC/
 
 - 构建：`./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp` 产出 `libkn.so`、`libkn_api.h` 与 Compose 资源并复制进 `harmonyApp/entry`，再由 DevEco/hvigor 打包 HAP（详见 §9）。
 - 引擎：用 DevEco 自带的 OpenHarmony NDK（CMake + clang）交叉编译为 `libgorc_engine.so`，随 HAP 放入 `entry/libs/arm64-v8a`；Kotlin 通过 cinterop 调用，`libentry.so`（NAPI 胶水）负责把 ArkTS 侧对象（XComponent 的 NativeWindow、屏幕采集授权结果）交给 Kotlin/引擎。
+- 只有 ArkTS 接口的系统能力经平台桥提供：`Index.ets` 创建 `PlatformBridge`（`entry/src/main/ets/interop/PlatformBridge.ets`）作为 `MainArkUIViewController` 的第三个参数，Kotlin 侧 `OhosPlatformBridge`（shared 的 ohosMain）在 ArkTS 主线程上调用它：mDNS 浏览、写剪贴板、设备型号名、屏幕刷新率。napi 只能在主线程调用，别的线程（会话事件循环写剪贴板）经 `Dispatchers.Main` 转过去。
 - 主控渲染（B8，已实现，Spike S3 的鸿蒙部分已验证）：`harmonyApp` 注册一个 ArkTS 构建器 `gorc_remote_video`（`entry/src/main/ets/interop/RemoteVideo.ets`，SURFACE 类型的 `XComponent`，不响应触摸），共享界面经 Compose 的 `ArkUIView` 放置它（与组件库自带的相机预览同一做法）。XComponent 加载后经 `parameter` 里的 JS 回调把 surfaceId 交给 Kotlin，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 换成 `OHNativeWindow` 交给引擎；引擎用 `OH_VideoDecoder` 异步回调模式解码，`OH_VideoDecoder_SetSurface` 直接输出（`video_renderer_ohos.cpp`，开 `OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY`）。融合渲染下原生组件按 Compose 的绘制顺序叠放，光标与手势层画在它上面。
   - 不能用 C 接口建的原生节点（`ArkUINodeHandle`）：融合渲染没有提供它需要的 BACK 容器，组合时直接抛异常。
-  - 局域网发现（`@ohos.net.mdns` 只有 ArkTS 接口）与剪贴板暂未接入：输入局域网地址或粘贴连接信息仍可直连。
+- 局域网发现（B8）：`@ohos.net.mdns` 浏览 `_gorc._tcp`，ArkTS 解析出地址、端口与 TXT 后以 JSON 交回，Kotlin 的 `OhosLanNetwork` 按 docs/03 §10 校验。只浏览、不发布不监听。
+- 剪贴板（B8）：只写不读（docs/03 §9.4）——读系统剪贴板要受限权限 `ohos.permission.READ_PASTEBOARD`（system_basic，需单独申请并经上架审核）或用户点系统的“粘贴”安全控件 `PasteButton`。对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方（经输入通道打字），首页的连接信息也用输入框的系统粘贴。`PasteButton` 放进会话工具栏（经 ArkUIView）待后续评估。
 - 被控（V1.0 之后，ADR-021）：`OH_AVScreenCapture` 采集到 Surface 直接送编码器；接受远程触控与按键（ADR-013 已确认系统支持），注入 API、受限权限申请与上架要求由 Spike S4 落实。
-- 计划新增权限：`ohos.permission.GET_WIFI_INFO`（局域网发现）；屏幕采集与输入注入权限随被控端一起申请。
+- 权限：局域网发现只需已有的 `ohos.permission.INTERNET`（2026-12-18 真机验证，不需要 `GET_WIFI_INFO`）；屏幕采集与输入注入权限随被控端一起申请。
 
 ### 3.4 桌面 JVM 宿主（Windows / macOS 共用）
 

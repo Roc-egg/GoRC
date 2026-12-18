@@ -246,9 +246,17 @@ internal class AppServices(
     private val controller: ControllerHandshake? =
         if (hub != null && crypto != null && localDevice != null) ControllerHandshake(hub, crypto, localDevice, scope) else null
 
-    /** 首页的临时密码；本机不能被控（Web、V1.0 的鸿蒙）或原语不可用时为 null。 */
+    /**
+     * 本机现在能否被控：平台允许（docs/01 §4 的能力矩阵），而且本机引擎已经实现了屏幕采集——不支持的平台查询采集权限
+     * 得到 null。Android、iOS 的被控在 B9，在那之前首页不显示“允许远程控制本机”栏（docs/06 §1：不留半成品入口），
+     * 否则别人按设备码连过来、本机也点了允许，却永远等不到画面。
+     */
+    val canBeControlled: Boolean =
+        environment.platform.capabilities.canShareScreen && rtc?.screenCapturePermission(request = false) != null
+
+    /** 首页的临时密码；本机不能被控（Web、鸿蒙、B9 之前的 Android 与 iOS）或原语不可用时为 null。 */
     private val password: TemporaryPassword? =
-        if (crypto != null && environment.platform.capabilities.canShareScreen) TemporaryPassword(crypto, scope) else null
+        if (crypto != null && canBeControlled) TemporaryPassword(crypto, scope) else null
 
     private val approvals = ApprovalBridge()
 

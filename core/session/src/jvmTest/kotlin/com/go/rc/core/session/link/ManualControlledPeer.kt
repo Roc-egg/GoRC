@@ -18,6 +18,8 @@ import com.go.rc.core.session.handshake.LocalDevice
 import com.go.rc.core.session.handshake.MemorySecretStore
 import com.go.rc.core.session.handshake.MultiPeerTransport
 import com.go.rc.core.session.handshake.PeerHub
+import com.go.rc.core.signal.LanAdvertisement
+import com.go.rc.core.signal.lanFingerprint
 import com.go.rc.core.signal.platformLanNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +41,8 @@ import kotlin.test.Test
  * - 在 21901 端口（环境变量 `GORC_MANUAL_CONTROLLED_PORT` 可改）监听局域网直连（不与正在运行的桌面应用的 21900 冲突），临时密码固定为 [PASSWORD]，自动接受
  *   （确认窗口的自动化替身只存在于测试代码里，应用本身没有这样的开关）；
  * - 推合成测试画面；收到的键鼠只记录不注入（不会动这台电脑的鼠标）；光标绕圈移动，验证主控端的光标绘制；
+ * - 经 mDNS 发布（名称“手动联调被控端”），验证主控端的局域网发现；
+ * - 剪贴板是假的：每 20 秒“复制”一段新文本发给主控端，主控端发来的只记长度，不碰这台电脑的剪贴板；
  * - 事件写到 /tmp/gorc-manual-peer.log。
  *
  * 用法：`GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'`，
@@ -61,7 +65,7 @@ class ManualControlledPeer {
             val lan =
                 LanPeerTransport(
                     client = null,
-                    hello = { LanMessage.Hello(ProtocolVersion.CURRENT, Base64Url.encode(publicKey), "手动联调被控端", DevicePlatform.MACOS) },
+                    hello = { LanMessage.Hello(ProtocolVersion.CURRENT, Base64Url.encode(publicKey), NAME, DevicePlatform.MACOS) },
                     scope = scope,
                 )
             val record = Spake2Plus.register(crypto, PASSWORD.encodeToByteArray())
@@ -69,7 +73,7 @@ class ManualControlledPeer {
                 ControlledEndpoint(
                     hub = PeerHub(MultiPeerTransport(relay = null, lan = lan), scope),
                     crypto = crypto,
-                    local = LocalDevice(identity, "手动联调被控端", DevicePlatform.MACOS) { null },
+                    local = LocalDevice(identity, NAME, DevicePlatform.MACOS) { null },
                     scope = scope,
                     passwordVerifier = { record },
                     approval = { request ->
@@ -80,6 +84,11 @@ class ManualControlledPeer {
             endpoint.start()
             val port = network.startServer(System.getenv("GORC_MANUAL_CONTROLLED_PORT")?.toIntOrNull() ?: PORT) { lan.accept(it) }
             log("监听端口 $port，密码 $PASSWORD")
+            if (port != null) {
+                network.advertise(
+                    LanAdvertisement(port, NAME, DevicePlatform.MACOS, lanFingerprint(crypto.sha256(publicKey)), deviceId = null),
+                )
+            }
             scope.launch {
                 endpoint.activeSession.collect { session ->
                     session ?: return@collect
@@ -94,6 +103,7 @@ class ManualControlledPeer {
                             VideoSource.TEST_PATTERN,
                             LoggingInjector(::log),
                             local = LocalCapabilities(DevicePlatform.MACOS),
+                            clipboard = ScriptedClipboard(::log),
                             cursorReader = CirclingCursor(),
                         )
                     scope.launch { link.state.collect { log("连接状态 $it") } }
@@ -148,6 +158,20 @@ class ManualControlledPeer {
         override fun setDisplay(displayId: Long) = true
     }
 
+    /** 假剪贴板：每 20 秒换一段文本（像是本机刚复制了它）；写入只记长度。 */
+    private class ScriptedClipboard(
+        private val log: (String) -> Unit,
+    ) : ClipboardAccess {
+        private val start = System.nanoTime()
+
+        override fun readText(): String {
+            val round = (System.nanoTime() - start) / 20_000_000_000L
+            return "GoRC 剪贴板测试 $round"
+        }
+
+        override fun writeText(text: String) = log("主控端剪贴板 ${text.length} 个字符")
+    }
+
     /** 绕圈移动的光标，固定一个 12×20 的白底黑边箭头形状。 */
     private class CirclingCursor : CursorReader {
         private val start = System.nanoTime()
@@ -184,6 +208,7 @@ class ManualControlledPeer {
     private companion object {
         const val PORT = 21901
         const val PASSWORD = "manual42"
+        const val NAME = "手动联调被控端"
         const val SHAPE_ID = 0x1234_5678L
     }
 }
