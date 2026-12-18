@@ -10,6 +10,7 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | Compose Multiplatform（runtime、foundation、ui、material3、components-resources）、Skiko（JetBrains） | Apache-2.0 |
 | AndroidX（activity、core、lifecycle） | Apache-2.0 |
 | CPF-KMP-CMP 社区版 Kotlin / Compose 与 `@cpf-kmp-cmp/compose`（仅鸿蒙版） | Apache-2.0 |
+| `@noble/curves`、`@noble/hashes`、`@noble/ciphers`（仅 Web，密码学原语） | MIT |
 
 ## 服务端
 

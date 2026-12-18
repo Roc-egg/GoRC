@@ -41,12 +41,14 @@
 | 设备身份签名 | Ed25519 | OpenSSL 3.5（B2 ✅） | `@noble/curves` ed25519（最低支持的浏览器没有 WebCrypto Ed25519；B2 ✅） |
 | 口令认证 | SPAKE2+（RFC 9383）P-256 / SHA-256 / HKDF-SHA256 / HMAC-SHA256 | OpenSSL EC 点运算 | `@noble/curves` p256 |
 | 口令派生 | Argon2id（m = 19456 KiB，t = 2，p = 1，输出 80 字节） | OpenSSL 3.5 `ARGON2ID` | `@noble/hashes` argon2id |
-| 密钥派生 | HKDF-SHA256（RFC 5869） | OpenSSL | WebCrypto |
-| 握手后消息加密 | AES-256-GCM | OpenSSL | WebCrypto |
+| 密钥派生 | HKDF-SHA256（RFC 5869） | OpenSSL | `@noble/hashes` hkdf（B8 ✅） |
+| 握手后消息加密 | AES-256-GCM | OpenSSL | `@noble/ciphers` gcm（B8 ✅） |
 | 媒体与数据通道 | DTLS 1.2（ECDHE-ECDSA-AES128-GCM-SHA256 等）+ SRTP AEAD_AES_128_GCM | libdatachannel + OpenSSL | 浏览器 |
 | 随机数 | 操作系统 CSPRNG | `RAND_bytes`（B2 ✅） | `crypto.getRandomValues`（B2 ✅） |
 
 Kotlin 只通过 `CryptoProvider` 调用上述原语；任何人不得在 Kotlin 中自行实现密码算法（ADR-017）。
+
+Web 端不用 WebCrypto：`CryptoProvider` 是同步接口，WebCrypto 只有 Promise，Kotlin/Wasm 在浏览器主线程上不能等待。`@noble/ciphers` 经 Cure53 审计（v1.0.0，2024-09）；它的 AES 用查表实现，理论上有缓存计时侧信道，能利用的只有同一页面里的脚本，而那样的脚本本来就能直接读到会话密钥。Web 实现与原生引擎用同一组已知答案向量测试（`NobleCryptoProviderTest`，在 Node.js 中运行）。
 
 编码约定：二进制字段在 JSON 中一律用 **base64url 无填充**；EC 点用 SEC1 非压缩格式（65 字节）；整数长度前缀为 8 字节小端（与 RFC 9383 一致）。
 
@@ -238,7 +240,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 
 1. SDP 只在 Sealed 消息中传输，因此其中的 `a=fingerprint:sha-256 …` 已被会话密钥认证。
 2. DTLS 握手时引擎（libdatachannel / 浏览器）按 SDP 指纹校验对方证书，指纹不符直接失败。
-3. 原生端在连接后再调用 `RtcPeer.remoteFingerprint()` 与已认证 SDP 中的指纹比对，不一致按 `SECURITY_VIOLATION` 中止，且不自动重试。
+3. 原生端在连接后再调用 `RtcPeer.remoteFingerprint()` 与已认证 SDP 中的指纹比对，不一致按 `SECURITY_VIOLATION` 中止，且不自动重试。浏览器拿不到对方证书（`getRemoteCertificates` 并非各浏览器都有），但 JSEP 要求浏览器按远端描述里的指纹校验 DTLS 证书、不符就建不起连接，所以 Web 端连上后返回远端描述里的指纹，安全性由第 1、2 条保证。
 4. 每次会话生成一次性 DTLS 证书（ECDSA P-256），不复用；断线重连时新的一代连接重新生成（§6.7）。
 
 结论：DTLS-SRTP（媒体）与 DTLS-SCTP（数据通道）的密钥只在两端之间协商，信令服务器与中继都无法解密，即端到端加密。
@@ -359,6 +361,7 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 - 收到的文本写入本机剪贴板并记为已知，本机轮询读到它时不再发回，两端不会来回弹。
 - 单个文本上限 1 MiB（发送端不发、接收端丢弃更大的）；内容不写日志（docs/05 §6）。
 - 桌面端用 AWT 系统剪贴板，每 500 ms 轮询一次（系统没有跨平台的变化通知）；Android 用系统的变化通知，iOS 先比较 `changeCount` 再读（避免反复弹出“已粘贴”提示）。
+- Web 主控端只写不读：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认。
 - 鸿蒙主控端只写不读：读剪贴板要受限权限或用户点系统“粘贴”控件（docs/02 §3.3），所以只把对方的文本写进本机，不轮询、不发送；本机的文本用软键盘的粘贴经输入通道打给对方。
 
 光标形状对象（kind 1，被控端 → 主控端）：

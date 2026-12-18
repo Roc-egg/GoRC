@@ -69,28 +69,3 @@ internal fun nobleEd25519Verify(
 
 /** 浏览器 CSPRNG（`crypto.getRandomValues`）。 */
 internal fun browserRandomBytes(size: Int): ByteArray = jsRandomBytes(size).toByteArray()
-
-private fun ByteArray.toUint8Array(): JsAny {
-    val array = jsNewUint8Array(size)
-    for (index in indices) jsSetByte(array, index, this[index].toInt() and 0xff)
-    return array
-}
-
-private fun JsAny.toByteArray(): ByteArray = ByteArray(jsLength(this)) { jsGetByte(this, it).toByte() }
-
-private fun jsNewUint8Array(size: Int): JsAny = js("new Uint8Array(size)")
-
-private fun jsSetByte(
-    array: JsAny,
-    index: Int,
-    value: Int,
-): Unit = js("array[index] = value")
-
-private fun jsGetByte(
-    array: JsAny,
-    index: Int,
-): Int = js("array[index]")
-
-private fun jsLength(array: JsAny): Int = js("array.length")
-
-private fun jsRandomBytes(size: Int): JsAny = js("globalThis.crypto.getRandomValues(new Uint8Array(size))")

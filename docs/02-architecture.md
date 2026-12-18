@@ -169,11 +169,14 @@ GoRC/
 
 ### 3.6 Web
 
-- 只做主控端（ADR 平台矩阵）。Kotlin/Wasm 通过 JS 互操作调用 `RTCPeerConnection`：主控端创建 recvonly 视频收发器，用 `setCodecPreferences` 按协商结果排序 H.265/H.264。
-- 低延迟设置：`RTCRtpReceiver.jitterBufferTarget = 0`，发送端附带 `playout-delay` 扩展（min = max = 0）；`<video>` 静音自动播放，用 `requestVideoFrameCallback` 统计帧率。
-- `<video>` 元素通过 Compose for Web 的 HTML 互操作嵌入画面区域。
-- 密码学：WebCrypto（AES-GCM、HKDF、HMAC、SHA-256、Ed25519）+ `@noble/curves`（P-256 点运算，SPAKE2+）+ `@noble/hashes`（Argon2id），以 npm 依赖引入。
+- 只做主控端（ADR 平台矩阵）。B8 已实现，Spike S6 通过（2026-12-18，无头 Chrome 经局域网直连控制 `ManualControlledPeer`：SPAKE2+、1080p60 出画面、键鼠、剪贴板）。
+- 传输：core:rtc 的 `BrowserRtcPeer`（`RtcEngine.wasmJs.kt`）用 Kotlin/Wasm 的 `js()` 片段调用 `RTCPeerConnection`，约定与原生引擎相同：5 条预协商数据通道（`negotiated: true` 与固定 id）、`addTransceiver('video', recvonly)`，`setCodecPreferences` 把 packetization-mode=1 的 H.264 排在最前（被控端挑 offer 里第一个可用的）。浏览器的 mid 是 `"0"`、`"1"`，被控端按媒体类型认视频轨，不要求 mid 为 `video`。远端描述设置前到达的候选先暂存；统计与链路类型每秒取一次 `getStats()`（异步）缓存给同步接口。
+- 画面：远端视频轨的 MediaStream 交给 `<video>` 元素（静音自动播放、`object-fit: contain`），经 Compose 的 `HtmlElementView` 放进画面区域，帧不经过 Kotlin；`jitterBufferTarget = 0`。HTML 元素盖在 Compose 画布之上，键鼠监听直接挂在元素上（`KeyboardEvent.code` → HID，换算与桌面相同）；远端光标形状换成元素的 CSS `cursor`（PNG data URL，上限 128 像素）。延迟统计（`requestVideoFrameCallback` 的 captureTime）未接入，统计里不显示延迟。
+- 剪贴板只写（`BrowserClipboard`）：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认，不能用于轮询。
+- 信令：经服务器 relay（`wss://`）。“局域网地址”只在页面经 `http://`（如本机开发时的 localhost）打开时可用——https 页面不能连 `ws://` 的局域网地址（混合内容），浏览器也不能做 mDNS 发现。
+- 密码学：全部用 `@noble`（`@noble/curves` P-256 与 Ed25519、`@noble/hashes` SHA-256 / HMAC / HKDF / Argon2id、`@noble/ciphers` AES-GCM），以 npm 依赖引入。`CryptoProvider` 是同步接口，WebCrypto 只有 Promise，Kotlin/Wasm 在主线程上不能等待，所以不用 WebCrypto（ADR-017）。Argon2id 在主线程同步计算，连接时界面约停顿一秒。
 - 浏览器要求：支持 WasmGC（ADR-012）；H.265 是否可用取决于浏览器与硬件，协商不到时用 H.264。
+- 已知问题：Compose for Web 遇到中文时会从 `fonts.gstatic.com` 按需下载 Noto Sans SC 分片（国内可能连不上，也是对外请求），个别字（如“允”“畅”）缺字形。改为随应用打包字体待定。
 
 ## 4. 原生引擎 libgorc_engine
 
@@ -250,6 +253,8 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 | 双方均为 host 候选（含 IPv6 本机地址、mDNS `.local` 地址） | LAN_DIRECT |
 | 任一方为 srflx / prflx，且都不是 relay | P2P |
 | 任一方为 relay | RELAY |
+
+选中的候选是 prflx（对端反射）时先还原真实类型（原生引擎与浏览器规则相同）：同一方已知候选里地址与端口都对上的为准；对不上但来自私有地址、端口与这一方某个主机候选相同的，按主机候选算。后一条针对浏览器：没有摄像头、麦克风授权时只公布默认路由网卡上的主机候选（或用 mDNS 主机名隐藏地址），实际却用同一个套接字从局域网的另一个地址发出。被控端按链路类型假定网络、选画质目标（docs/04 §3.6），判错会让局域网只跑 P2P 的画质。
 
 ### 5.2 ICE 策略
 
@@ -393,9 +398,9 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 |---|---|---|---|---|
 | S1 | libdatachannel + OpenSSL 在 OpenHarmony NDK 与 iOS 上的交叉编译 | 五个原生平台各跑通一次数据通道回环（Web 无原生引擎） | B1 ✅：macOS、Windows（CI）、iOS 模拟器、Android 模拟器自动化测试通过，鸿蒙真机“连接自检”通过（docs/reports/B1-工程基础设施.md） | 鸿蒙改用 mbedTLS 后端 |
 | S2 | H.265 RTP 与浏览器互通（Chrome、Safari） | 原生被控 → 浏览器主控出画面 | B5 | Web 端固定 H.264 |
-| S3 | 原生视频视图嵌入 Compose 且能叠加工具栏（桌面空域、鸿蒙 XComponent） | 各平台做最小 Demo，测叠放与输入事件 | B5/B8 | 独立置顶工具栏窗口；画面外工具条 |
+| S3 | 原生视频视图嵌入 Compose 且能叠加工具栏（桌面空域、鸿蒙 XComponent） | 各平台做最小 Demo，测叠放与输入事件 | B5/B8（鸿蒙 XComponent 与 Web `<video>` 已嵌入，见 §3.3、§3.6） | 独立置顶工具栏窗口；画面外工具条 |
 | S4 | 鸿蒙屏幕采集与输入注入的 API、受限权限申请与上架审核 | 真机验证点击/滑动/按键注入，提交权限申请 | B10+（鸿蒙被控，ADR-021） | 权限审批未完成前先发布仅查看版本 |
 | S5 | Windows HEVC 硬件解码不依赖“HEVC 视频扩展” | 直接用 D3D11 Video API 解码 | B5 | 解码端回退 H.264 |
-| S6 | Kotlin/Wasm 调用 RTCPeerConnection、`@noble` 的互操作与性能 | Web 端完成一次 SPAKE2+ 与出画面 | B8 | 关键代码改为 JS 模块 |
+| S6 | Kotlin/Wasm 调用 RTCPeerConnection、`@noble` 的互操作与性能 | Web 端完成一次 SPAKE2+ 与出画面 | B8 ✅（2026-12-18）：`js()` 片段直接调用浏览器与 @noble，无头 Chrome 握手并出 1080p60 画面，不需要另写 JS 模块 | 关键代码改为 JS 模块 |
 | S7 | 打洞成功率 | 收集 ≥ 50 组真实网络样本 | B4 | 增加端口预测、部署更多 TURN |
 | S8 | 未签名 IPA 重签后，ReplayKit 广播扩展与 App Group 能否正常工作（ADR-022） | 用免费 Apple ID 与付费开发者账号各重签一次，真机启动屏幕广播并出画面 | B9 | 扩展内独立完成会话、不依赖 App Group；或在安装指引中注明被控需要付费账号 |

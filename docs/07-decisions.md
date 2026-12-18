@@ -135,6 +135,7 @@
 - 决策：原生端统一使用 OpenSSL 3.5 LTS（Ed25519、P-256 点运算、HKDF、AES-GCM、Argon2id、DTLS）；Web 端使用 WebCrypto，缺少的 P-256 点运算与 Argon2id 使用审计过的 `@noble/curves`、`@noble/hashes`。Kotlin 只通过 `CryptoProvider` 调用原语，不自行实现任何密码算法。
 - 原因：libdatachannel 的 DTLS 本身就依赖 OpenSSL；3.5 是 LTS 版本（支持到 2030 年）。
 - 影响：密钥派生与协议状态机写在 Kotlin common 中，用 RFC 测试向量在六端验证。
+- 修订（2026-12-18，B8）：Web 端的 HKDF、HMAC、SHA-256、AES-GCM 也改用 `@noble/hashes`、`@noble/ciphers`，不用 WebCrypto。`CryptoProvider` 是同步接口（协议状态机在 common 里按顺序调用），WebCrypto 只有 Promise，Kotlin/Wasm 在浏览器主线程上不能等待；把接口改成挂起函数要改动全部握手代码，不值得。`@noble/ciphers` 同样经过审计，Web 与原生用同一组已知答案向量测试。
 
 ## ADR-018：桌面端 JVM + JNI；需要系统权限的功能用原生系统服务
 

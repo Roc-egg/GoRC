@@ -16,6 +16,7 @@
 #include <chrono>
 #include <random>
 #include <set>
+#include <sstream>
 #include <utility>
 
 #include "transport/rtc_logging.hpp"
@@ -95,6 +96,76 @@ bool equalsIgnoreCase(const std::string &a, const std::string &b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
                return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
            });
+}
+
+// 私有、链路本地、回环地址（IPv4 的 10/8、172.16/12、192.168/16、169.254/16、127/8；IPv6 的 fc00::/7、fe80::/10、::1）。
+bool isPrivateAddress(const std::string &address) {
+    if (address.find(':') == std::string::npos) {
+        // 只取前两段：判断私有网段用不到后两段。
+        unsigned octets[2] = {0, 0};
+        size_t index = 0;
+        size_t digits = 0;
+        for (char ch : address) {
+            if (ch == '.') {
+                if (digits == 0) return false;
+                if (++index == 2) break;
+                digits = 0;
+            } else if (ch >= '0' && ch <= '9' && digits < 3) {
+                octets[index] = octets[index] * 10 + static_cast<unsigned>(ch - '0');
+                ++digits;
+            } else {
+                return false;
+            }
+        }
+        if (index < 2) return false;
+        const unsigned a = octets[0];
+        const unsigned b = octets[1];
+        return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a == 127;
+    }
+    std::string lower(address);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return lower == "::1" || lower.rfind("fc", 0) == 0 || lower.rfind("fd", 0) == 0 || lower.rfind("fe8", 0) == 0 ||
+           lower.rfind("fe9", 0) == 0 || lower.rfind("fea", 0) == 0 || lower.rfind("feb", 0) == 0;
+}
+
+// 主机候选的端口。浏览器用 mDNS 主机名（xxx.local）隐藏真实地址，libdatachannel 存下的是未解析的候选，取不到地址与端口，
+// 只能从候选行里读。
+std::optional<uint16_t> hostCandidatePort(const rtc::Candidate &candidate) {
+    if (candidate.type() != rtc::Candidate::Type::Host) return std::nullopt;
+    if (candidate.isResolved()) return candidate.port();
+    std::istringstream line(candidate.candidate());
+    std::string foundation, component, transport, priority, node, service;
+    line >> foundation >> component >> transport >> priority >> node >> service;
+    const bool numeric = std::all_of(service.begin(), service.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; });
+    if (service.empty() || service.size() > 5 || !numeric) return std::nullopt;
+    const unsigned long value = std::stoul(service);
+    if (value == 0 || value > 65535) return std::nullopt;
+    return static_cast<uint16_t>(value);
+}
+
+// 选中候选对里的 prflx（对端反射）还原成真实类型（docs/02 §5.1），[candidates] 是同一方已知的候选：
+// - Trickle ICE 下对方的连通性检查常常先于它的候选到达：按地址与端口对上的候选为准；
+// - 浏览器只公布默认路由网卡上的主机候选（没有摄像头、麦克风授权时），或用 mDNS 主机名隐藏地址，实际却从局域网的
+//   另一个地址、用同一个套接字发出：来自私有地址、端口与这一方某个主机候选相同的 prflx 按主机候选算。
+rtc::Candidate::Type resolveCandidateType(const rtc::Candidate &selected, const std::vector<rtc::Candidate> &candidates) {
+    using Type = rtc::Candidate::Type;
+    if (selected.type() != Type::PeerReflexive) return selected.type();
+    const auto address = selected.address();
+    const auto port = selected.port();
+    if (!port) return selected.type();
+    for (const auto &candidate : candidates) {
+        if (candidate.type() != Type::PeerReflexive && candidate.isResolved() && candidate.address() == address &&
+            candidate.port() == port) {
+            return candidate.type();
+        }
+    }
+    if (address && isPrivateAddress(*address)) {
+        for (const auto &candidate : candidates) {
+            if (hostCandidatePort(candidate) == port) return Type::Host;
+        }
+    }
+    return selected.type();
 }
 
 // 对端 SDP 是不可信输入：解析失败按参数错误返回，异常消息可能带着 SDP 片段，不写进日志。
@@ -401,11 +472,13 @@ void Peer::initialize(const rtc::Configuration &configuration, const std::vector
         addReceiveTrack();
     } else {
         // 被控端的视频轨来自 offer：setRemoteDescription 期间同步回调，这里只记下，答复前再配置。
+        // 按媒体类型认而不按 mid：原生主控端的 mid 是 "video"，浏览器（Web 主控端，B8）按顺序编号为 "0"、"1"。
+        // 只取第一条视频轨，offer 里多出来的视频轨不配置发送链（answer 里随之不收不发）。
         pc_->onTrack([weak](std::shared_ptr<rtc::Track> track) {
             auto self = weak.lock();
-            if (!self || track->mid() != kVideoMid) return;
+            if (!self || track->description().type() != "video") return;
             std::lock_guard<std::mutex> lock(self->mutex_);
-            self->videoTrack_ = std::move(track);
+            if (!self->videoTrack_) self->videoTrack_ = std::move(track);
         });
     }
 }
@@ -614,25 +687,18 @@ void Peer::onStateChange(rtc::PeerConnection::State state) {
     if (state == rtc::PeerConnection::State::Connected) reportPath();
 }
 
-// Trickle ICE 下对端的连通性检查常常先于它的候选到达，于是选中的远端候选是 prflx（对端反射），
-// 实际上可能就是对方的主机地址。用已收到的远端候选按地址与端口还原真实类型；候选晚到时再报一次（docs/02 §5.1）。
+// 选中候选对的链路类型（docs/02 §5.1）；prflx 按 resolveCandidateType 还原。对方的候选晚到时再报一次。
 void Peer::reportPath() {
     rtc::Candidate local;
     rtc::Candidate remote;
     if (!pc_->getSelectedCandidatePair(&local, &remote)) return;
-    rtc::Candidate::Type remoteType = remote.type();
-    if (remoteType == rtc::Candidate::Type::PeerReflexive) {
-        if (auto description = pc_->remoteDescription()) {
-            for (const auto &candidate : description->candidates()) {
-                if (candidate.type() != rtc::Candidate::Type::PeerReflexive && candidate.address() == remote.address() &&
-                    candidate.port() == remote.port()) {
-                    remoteType = candidate.type();
-                    break;
-                }
-            }
-        }
-    }
-    const int path = pathOf(local.type(), remoteType);
+    const auto localDescription = pc_->localDescription();
+    const auto remoteDescription = pc_->remoteDescription();
+    const rtc::Candidate::Type localType =
+        localDescription ? resolveCandidateType(local, localDescription->candidates()) : local.type();
+    const rtc::Candidate::Type remoteType =
+        remoteDescription ? resolveCandidateType(remote, remoteDescription->candidates()) : remote.type();
+    const int path = pathOf(localType, remoteType);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_) return;
@@ -640,7 +706,7 @@ void Peer::reportPath() {
         if (reportedPath_ == path) return;
         reportedPath_ = path;
     }
-    log::info(kTag, std::string("选中候选对：") + candidateTypeName(local.type()) + " / " + candidateTypeName(remoteType));
+    log::info(kTag, std::string("选中候选对：") + candidateTypeName(localType) + " / " + candidateTypeName(remoteType));
     if (callbacks_.on_path_changed != nullptr) callbacks_.on_path_changed(user_, path);
 }
 

@@ -28,13 +28,27 @@ kotlin {
         matching { it.name == "engineBackedMain" }.configureEach {
             dependencies { implementation(project(":core:engine")) }
         }
-        // Web 的 Ed25519（docs/03 §3）：最低支持的浏览器没有 WebCrypto Ed25519。
+        // Web 的全部原语（docs/03 §3）：CryptoProvider 是同步接口，WebCrypto 只有 Promise，所以都用 @noble。
         matching { it.name == "wasmJsMain" }.configureEach {
             dependencies {
                 implementation(
                     npm(
                         "@noble/curves",
                         libs.versions.noble.curves
+                            .get(),
+                    ),
+                )
+                implementation(
+                    npm(
+                        "@noble/hashes",
+                        libs.versions.noble.hashes
+                            .get(),
+                    ),
+                )
+                implementation(
+                    npm(
+                        "@noble/ciphers",
+                        libs.versions.noble.ciphers
                             .get(),
                     ),
                 )
