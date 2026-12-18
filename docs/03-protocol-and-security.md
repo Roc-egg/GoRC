@@ -287,13 +287,17 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
-| `clock-ping` / `clock-pong` | C→S / S→C | t0 / t0, t1, t2 |
+| `clock-ping` / `clock-pong` | C→S / S→C | t0 / t0, t1, t2（各自引擎单调时钟的微秒数） |
 | `video-state` | S→C | codec, width, height, fps, bitrateKbps |
 | `permissions` | S→C | granted[] |
 
-实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`、`permissions` 随延迟测量与权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
+实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`/`clock-pong` 已实现（见下）；`permissions` 随权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
 
-时钟对齐：主控端收到 pong 的时刻记为 t3，偏差 θ = ((t1 − t0) + (t2 − t3)) / 2，往返 δ = (t3 − t0) − (t2 − t1)；每 2 秒一次，取 δ 最小的样本。用于把被控端的采集时间戳换算到本地，估计端到端延迟。
+时钟对齐：主控端收到 pong 的时刻记为 t3，偏差 θ = ((t1 − t0) + (t2 − t3)) / 2（被控端时钟 − 主控端时钟），往返 δ = (t3 − t0) − (t2 − t1)；控制通道打开时一次、之后每 2 秒一次，取最近 8 个样本里 δ 最小的。用于把被控端的采集时间戳换算到本地，估计端到端延迟（docs/04 §11）。
+
+- 时间戳都是各自引擎的单调时钟（`gorc_clock_now_us`，微秒），与视频采集时间戳、`abs-capture-time` 同源。
+- 被控端收到 ping 当场回 pong（t1 为收到时刻、t2 为发出时刻），主控端收到 pong 当场记 t3，都不经会话层的事件队列，排队时间不算进往返。
+- 时间倒退（t3 < t0、t2 < t1）或往返为负的样本丢弃；被控端不发 ping，主控端不回 ping。
 
 ### 9.3 实时二进制帧（`RealtimeCodec`）
 

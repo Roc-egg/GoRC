@@ -8,6 +8,7 @@
 
 #include "gorc/engine.h"
 #include "transport/peer.hpp"
+#include "util/clock.hpp"
 #include "util/log.hpp"
 #include "video/display.hpp"
 #include "video/video_pipeline.hpp"
@@ -193,6 +194,18 @@ GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, in
     if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
     return guarded("调整视频发送", [&] {
         return peer->peer->setVideoSenderTarget(limitLongSide(max_long_side), limitFps(fps), limitBitrate(bitrate_kbps));
+    });
+}
+
+GORC_API int64_t gorc_clock_now_us(void) { return gorc::clock::nowMicros(); }
+
+GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取延迟统计", [&] {
+        gorc_video_latency latency{};
+        peer->peer->videoLatency(latency);
+        *out = latency;
+        return GORC_OK;
     });
 }
 

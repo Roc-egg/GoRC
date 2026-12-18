@@ -101,6 +101,22 @@ class PeerLinkTest {
                     assertEquals(1920 to 1080, reported.width to reported.height)
                     withTimeout(5_000) { while (controlledLink.peer.videoSenderState()?.fps != 30) delay(20) }
                     assertNull(controlledLink.remoteVideo.value, "被控端不接收 video-state")
+                    // 延迟统计（docs/04 §11）：时钟对齐完成后有往返与端到端延迟；同一进程里两端时钟相同，偏差约为 0。
+                    val latency =
+                        withTimeout(10_000) {
+                            while (controllerLink.latency()?.endToEndP50Millis ==
+                                null
+                            ) {
+                                delay(100)
+                            }
+                            controllerLink.latency()!!
+                        }
+                    assertTrue(latency.roundTripMillis in 0.0..1_000.0, "往返 $latency")
+                    assertTrue(
+                        latency.endToEndP50Millis!! in 0.0..2_000.0 && latency.endToEndP95Millis!! >= latency.endToEndP50Millis!!,
+                        "延迟 $latency",
+                    )
+                    assertNull(controlledLink.latency(), "被控端没有延迟统计")
                 }
 
                 CaptureStatus.UNSUPPORTED -> {
@@ -248,6 +264,20 @@ class PeerLinkTest {
         val p2p = assertNotNull(videoTarget(hostile, retina, viewerRefreshRate = null, ConnectionPath.P2P))
         assertTrue(p2p.fps in 1..FrameRateLimit.DEFAULT && p2p.width < 2880, "公网应降级：$p2p")
         assertNull(videoTarget(auto, retina.copy(sourceWidth = 0), 60, ConnectionPath.LAN_DIRECT))
+    }
+
+    @Test
+    fun clockSyncKeepsTheFastestRoundTrip() {
+        val sync = ClockSync()
+        // 被控端时钟比本机快 1000 µs：t0 = 0，单程 100 µs，处理 10 µs。
+        assertTrue(sync.add(ControlMessage.ClockPong(t0 = 0, t1 = 1_100, t2 = 1_110), t3 = 210))
+        assertEquals(ClockSample(offsetMicros = 1_000, roundTripMicros = 200), sync.best)
+        // 往返更慢的样本（排队、重传）不取代更快的。
+        assertTrue(sync.add(ControlMessage.ClockPong(t0 = 1_000, t1 = 3_000, t2 = 3_010), t3 = 2_010))
+        assertEquals(200, sync.best?.roundTripMicros)
+        // 时间倒退的样本忽略。
+        assertTrue(!sync.add(ControlMessage.ClockPong(t0 = 500, t1 = 10, t2 = 5), t3 = 600))
+        assertTrue(!sync.add(ControlMessage.ClockPong(t0 = 500, t1 = 10, t2 = 20), t3 = 400))
     }
 
     @Test

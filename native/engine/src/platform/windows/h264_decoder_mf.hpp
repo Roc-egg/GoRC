@@ -22,6 +22,7 @@ public:
         int visibleTop;
         int visibleWidth;
         int visibleHeight;
+        int64_t tag;  // decode 时给的标记（采集时刻），解码器没有带回时为 INT64_MIN
     };
     using FrameCallback = std::function<void(const Frame &)>;
 
@@ -32,8 +33,11 @@ public:
     H264DecoderMf(const H264DecoderMf &) = delete;
     H264DecoderMf &operator=(const H264DecoderMf &) = delete;
 
-    /** 送入一帧 Annex-B，解码出的帧同步交给 onFrame。返回 false 表示解码出错，调用方应等关键帧并 reset。 */
-    bool decode(const uint8_t *data, size_t size, const FrameCallback &onFrame);
+    /**
+     * 送入一帧 Annex-B，解码出的帧同步交给 onFrame。tag 随这一帧经样本时间带到输出（Frame::tag）：低延迟模式下通常
+     * 当场输出，解码器延后输出时也能对上是哪一帧。返回 false 表示解码出错，调用方应等关键帧并 reset。
+     */
+    bool decode(const uint8_t *data, size_t size, int64_t tag, const FrameCallback &onFrame);
 
     /** 丢弃解码器内部状态（出错后从下一个关键帧重新开始）。 */
     void reset();

@@ -56,6 +56,7 @@ public:
     int startVideoReceiver(void *renderTarget);
     int stopVideoReceiver();
     void videoStats(gorc_video_stats &out);
+    void videoLatency(gorc_video_latency &out);
 
     /** 关闭连接、停止视频并等待在途回调结束（回调线程上调用时不等自己）；之后不再有回调。 */
     void destroy();
@@ -68,7 +69,7 @@ private:
     void applyRemoteDescription(rtc::Description description);
     void onStateChange(rtc::PeerConnection::State state);
     void reportPath();
-    void onVideoFrame(rtc::binary &&frame);
+    void onVideoFrame(rtc::binary &&frame, int64_t captureMicros);
     void sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe);
     void requestSourceKeyframe();
 

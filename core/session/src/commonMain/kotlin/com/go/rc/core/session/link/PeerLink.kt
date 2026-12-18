@@ -86,6 +86,8 @@ enum class CaptureStatus {
  *    输入坐标映射到同一块，再按新显示器的尺寸重算编码目标。
  * 8. 光标分离（docs/04 §7）：主控端在 `caps.drawsCursor` 里声明自己绘制光标后，被控端不再把光标画进画面，改为约 60 次/秒
  *    经 `gorc-cursor` 发位置、形状变化时经 `gorc-aux` 发形状；主控端得到 [remoteCursor]。
+ * 9. 延迟统计（docs/04 §11）：主控端每 2 秒经 `gorc-control` 做一次时钟对齐（clock-ping/pong），与引擎记下的
+ *    “呈现 − 采集”合成端到端延迟（[latency]）。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -174,14 +176,16 @@ class PeerLink(
 
     // 以下控制通道状态只在 run 的事件循环里读写。
     private val control =
-        ControlChannel(peer) { event ->
+        ControlChannel(peer, engine::clockMicros, answersClockPing = secure.role == SessionRole.CONTROLLED) { event ->
             events.trySend(
                 when (event) {
                     ControlEvent.Opened -> Event.ControlOpened
                     is ControlEvent.Received -> Event.ControlReceived(event.message)
+                    is ControlEvent.Pong -> Event.ClockPong(event.pong, event.receivedAt)
                 },
             )
         }
+    private val clockSync = ClockSync()
     private var controlOpen = false
 
     /** 主控端：要发给对方的画质偏好；被控端：对方最近一次发来的。 */
@@ -227,6 +231,24 @@ class PeerLink(
         scope.launch { run() }
     }
 
+    /**
+     * 主控端：控制通道往返与最近 2 秒的端到端延迟（docs/04 §11）。还没有完成一次时钟对齐、或本机是被控端时为 null。
+     * 每次调用都读一次引擎统计，统计行每秒调用一次即可；可以从任意线程调用。
+     */
+    fun latency(): LinkLatency? {
+        if (secure.role != SessionRole.CONTROLLER) return null
+        val clock = clockSync.best ?: return null
+        val video = peer.videoLatency()
+
+        // “呈现 − 采集”加上时钟偏差（被控端 − 本机）才是延迟；时钟对齐有误差，负数按 0 显示。
+        fun endToEnd(raw: Long) = ((raw + clock.offsetMicros).coerceAtLeast(0) / 1000.0)
+        return LinkLatency(
+            roundTripMillis = clock.roundTripMicros / 1000.0,
+            endToEndP50Millis = video?.let { endToEnd(it.p50Micros) },
+            endToEndP95Millis = video?.let { endToEnd(it.p95Micros) },
+        )
+    }
+
     /** 主控端：改看被控端的第 [index] 块显示器（[remoteDisplays] 里的序号）；被控端调用时忽略。可以从任意线程调用。 */
     fun selectDisplay(index: Int) {
         if (secure.role != SessionRole.CONTROLLER) return
@@ -258,6 +280,13 @@ class PeerLink(
                 when (secure.role) {
                     SessionRole.CONTROLLER -> {
                         secure.send(SealedBody.Offer(peer.createOffer()))
+                        // 时钟对齐（docs/03 §9.2）：控制通道打开时发第一次，之后每 2 秒一次。
+                        launch {
+                            while (true) {
+                                delay(CLOCK_PING_INTERVAL_MILLIS)
+                                events.send(Event.ClockPingTick)
+                            }
+                        }
                     }
 
                     SessionRole.CONTROLLED -> {
@@ -366,6 +395,14 @@ class PeerLink(
                 cursorSender?.tick(activeDisplayId)
             }
 
+            Event.ClockPingTick -> {
+                if (controlOpen) control.send(ControlMessage.ClockPing(engine.clockMicros()))
+            }
+
+            is Event.ClockPong -> {
+                clockSync.add(event.pong, event.receivedAt)
+            }
+
             is Event.State -> {
                 return onState(event.state)
             }
@@ -445,6 +482,7 @@ class PeerLink(
                 control.send(
                     ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate, drawsCursor = drawsCursor),
                 )
+                control.send(ControlMessage.ClockPing(engine.clockMicros()))
                 quality?.let(control::send)
             }
 
@@ -720,6 +758,13 @@ class PeerLink(
 
         data object CursorTick : Event
 
+        data object ClockPingTick : Event
+
+        class ClockPong(
+            val pong: ControlMessage.ClockPong,
+            val receivedAt: Long,
+        ) : Event
+
         data object SessionEnded : Event
     }
 }
@@ -754,6 +799,9 @@ private const val MAX_REMOTE_DISPLAYS = 16
 
 /** 被控端复核编码目标的间隔；目标没变时不做任何事。 */
 private const val QUALITY_RECHECK_MILLIS = 2_000L
+
+/** 时钟对齐的间隔（docs/03 §9.2）。 */
+private const val CLOCK_PING_INTERVAL_MILLIS = 2_000L
 
 /** 光标形状对象的上限（docs/03 §9.4）：8 字节头 + 256 × 256 × 4。 */
 private const val CURSOR_SHAPE_MAX_BYTES = 8 + CursorShape.MAX_SIDE * CursorShape.MAX_SIDE * 4

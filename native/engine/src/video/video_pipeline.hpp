@@ -5,12 +5,18 @@
 // platform/video_unsupported.cpp 返回 GORC_ERR_NOT_SUPPORTED。
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <vector>
+
+#include "util/clock.hpp"
 
 namespace gorc::video {
 
@@ -76,6 +82,56 @@ int startVideoSource(const SenderOptions &options, EncodedFrameSink sink, std::u
 /** 屏幕采集权限（engine.h 的 gorc_screen_capture_permission）。 */
 int screenCapturePermission(bool request);
 
+/** 帧没有采集时间戳（对端没有协商 abs-capture-time）。 */
+constexpr int64_t kNoCaptureTime = std::numeric_limits<int64_t>::min();
+
+/**
+ * 最近一段时间每帧的“呈现时刻（本机引擎时钟）− 采集时刻（被控端引擎时钟）”（docs/04 §11）。
+ * 两端时钟不同源，这个差值加上时钟偏差（clock-ping 求出，由调用方处理）才是端到端延迟；分位数随之平移，所以只存差值。
+ */
+class LatencyWindow {
+public:
+    /** 渲染器在帧解码并交给显示之后调用。 */
+    void record(int64_t captureMicros) {
+        if (captureMicros == kNoCaptureTime) return;
+        const int64_t now = clock::nowMicros();
+        std::lock_guard<std::mutex> lock(mutex_);
+        samples_.push_back({now, now - captureMicros});
+        while (!samples_.empty() && (samples_.size() > kMaxSamples || now - samples_.front().at > kWindowMicros)) {
+            samples_.pop_front();
+        }
+    }
+
+    /** 最近 2 秒的样本数与中位数、P95（微秒）；没有样本时 count 为 0。 */
+    void percentiles(int &count, int64_t &p50, int64_t &p95) {
+        std::vector<int64_t> values;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const int64_t now = clock::nowMicros();
+            for (const Sample &sample : samples_) {
+                if (now - sample.at <= kWindowMicros) values.push_back(sample.raw);
+            }
+        }
+        count = static_cast<int>(values.size());
+        p50 = 0;
+        p95 = 0;
+        if (values.empty()) return;
+        std::sort(values.begin(), values.end());
+        p50 = values[(values.size() - 1) / 2];
+        p95 = values[(values.size() - 1) * 95 / 100];
+    }
+
+private:
+    struct Sample {
+        int64_t at;
+        int64_t raw;
+    };
+    static constexpr int64_t kWindowMicros = 2000000;
+    static constexpr size_t kMaxSamples = 512;
+    std::mutex mutex_;
+    std::deque<Sample> samples_;
+};
+
 /** 接收端统计；解码器在自己的线程上更新，gorc_video_get_stats 随时读取。 */
 struct ReceiverCounters {
     std::atomic<uint64_t> framesReceived{0};
@@ -83,14 +139,18 @@ struct ReceiverCounters {
     std::atomic<uint64_t> framesDropped{0};
     std::atomic<int> width{0};
     std::atomic<int> height{0};
+    LatencyWindow latency;
 };
 
 /** 一个正在运行的“解码 + 渲染”器。 */
 class VideoRenderer {
 public:
     virtual ~VideoRenderer() = default;
-    /** 送入组好的一帧（Annex-B）；在网络线程上调用，实现方只入队、不解码。 */
-    virtual void submit(std::vector<std::byte> &&frame) = 0;
+    /**
+     * 送入组好的一帧（Annex-B）；在网络线程上调用，实现方只入队、不解码。captureMicros 为被控端引擎时钟的采集时刻
+     * （没有时为 kNoCaptureTime）：这一帧解码并交给显示后，实现方以它调用 counters 的 latency.record。
+     */
+    virtual void submit(std::vector<std::byte> &&frame, int64_t captureMicros) = 0;
     /** 更换渲染目标（平台图层），nullptr 表示只解码不显示。 */
     virtual void setRenderTarget(void *target) = 0;
     /** 停止解码并移除图层；返回后不再调用 requestKeyframe。 */

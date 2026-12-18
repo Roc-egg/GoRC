@@ -30,6 +30,9 @@ interface EngineRtc {
 
     /** 被控端的光标读取（engine.h 的 `gorc_cursor_*`，docs/04 §7 光标分离）；本平台引擎没有实现时为 null。 */
     val cursor: EngineCursor?
+
+    /** 引擎单调时钟（微秒，engine.h 的 `gorc_clock_now_us`）：与采集时间戳同源，clock-ping/pong 用它。 */
+    fun clockMicros(): Long
 }
 
 /**
@@ -222,6 +225,9 @@ interface EnginePeer {
 
     fun videoStats(): EngineVideoStats
 
+    /** 主控端：最近 2 秒的“呈现 − 采集”分位数（engine.h 的 `gorc_video_get_latency`，未加时钟偏差）。 */
+    fun videoLatency(): EngineVideoLatency
+
     /** 关闭并释放；返回后（在途调用结束后）不再有回调。可以重复调用。 */
     fun destroy()
 }
@@ -245,6 +251,13 @@ data class EngineVideoSenderState(
     val height: Int,
     val fps: Int,
     val bitrateKbps: Int,
+)
+
+/** engine.h 的 `gorc_video_latency`（微秒）。 */
+data class EngineVideoLatency(
+    val samples: Int,
+    val p50Micros: Long,
+    val p95Micros: Long,
 )
 
 /** engine.h 的 `gorc_video_stats`。 */

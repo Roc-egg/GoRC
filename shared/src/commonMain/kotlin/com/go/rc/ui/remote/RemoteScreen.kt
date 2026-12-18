@@ -32,6 +32,7 @@ import com.go.rc.ConnectRequest
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
+import com.go.rc.core.session.link.LinkLatency
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.ui.components.QualityModeSelector
@@ -44,8 +45,10 @@ import gorc.shared.generated.resources.remote_link_connecting
 import gorc.shared.generated.resources.remote_safety_number
 import gorc.shared.generated.resources.remote_secure_established
 import gorc.shared.generated.resources.remote_stats
+import gorc.shared.generated.resources.remote_stats_latency
 import gorc.shared.generated.resources.remote_stats_line
 import gorc.shared.generated.resources.remote_stats_pending
+import gorc.shared.generated.resources.remote_stats_round_trip
 import gorc.shared.generated.resources.remote_view_only_badge
 import gorc.shared.generated.resources.remote_waiting_video
 import kotlinx.coroutines.delay
@@ -80,7 +83,8 @@ fun RemoteScreen(
     var firstFrame by remember(link) { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var decoded by remember(link) { mutableStateOf(DecodeSample()) }
-    // 统计打开时每秒采样一次解码帧数，得到实际解码帧率（与被控端的目标帧率对照）。
+    var latency by remember(link) { mutableStateOf<LinkLatency?>(null) }
+    // 统计打开时每秒采样一次解码帧数（与被控端的目标帧率对照）与延迟（docs/04 §11）。
     LaunchedEffect(link, connected != null, showStats) {
         if (link == null || connected == null || !showStats) return@LaunchedEffect
         var last = link.peer.videoStats().framesDecoded
@@ -89,6 +93,7 @@ fun RemoteScreen(
             val stats = link.peer.videoStats()
             decoded = DecodeSample(fps = (stats.framesDecoded - last).toInt(), width = stats.width, height = stats.height)
             last = stats.framesDecoded
+            latency = link.latency()
         }
     }
     // 解出第一帧之前在工具栏提示“等待画面”；统计只是读计数，轮询代价很小。
@@ -136,7 +141,7 @@ fun RemoteScreen(
         if (showStats) {
             Surface(modifier = Modifier.fillMaxWidth(), tonalElevation = 3.dp) {
                 Text(
-                    statsLine(remoteVideo, decoded),
+                    listOfNotNull(statsLine(remoteVideo, decoded), latencyLine(latency)).joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -219,6 +224,24 @@ private fun statsLine(
         }
     val mbps = "${video.bitrateKbps / 1000}.${video.bitrateKbps % 1000 / 100}"
     return stringResource(Res.string.remote_stats_line, codec, size, decoded.fps.toString(), video.fps.toString(), mbps)
+}
+
+/** 例：`延迟 18 ms（P95 24）· 往返 2 ms`；对端不报告采集时刻（旧版本）时只有往返，还没有完成时钟对齐时为 null。 */
+@Composable
+private fun latencyLine(latency: LinkLatency?): String? {
+    latency ?: return null
+    val roundTrip = formatMillis(latency.roundTripMillis)
+    val p50 = latency.endToEndP50Millis
+    val p95 = latency.endToEndP95Millis
+    if (p50 == null || p95 == null) return stringResource(Res.string.remote_stats_round_trip, roundTrip)
+    return stringResource(Res.string.remote_stats_latency, formatMillis(p50), formatMillis(p95), roundTrip)
+}
+
+/** 10 ms 以下保留一位小数（局域网往返常在 1 ms 上下），以上取整。 */
+private fun formatMillis(value: Double): String {
+    if (value >= 10) return value.toLong().toString()
+    val tenths = (value * 10).toLong()
+    return "${tenths / 10}.${tenths % 10}"
 }
 
 /** 没有传输实现时的固定状态。 */

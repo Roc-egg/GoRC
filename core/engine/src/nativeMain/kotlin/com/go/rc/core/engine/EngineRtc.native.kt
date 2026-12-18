@@ -4,6 +4,7 @@ import cnames.structs.gorc_peer
 import com.go.rc.core.engine.cinterop.gorc_channel_buffered_amount
 import com.go.rc.core.engine.cinterop.gorc_channel_send
 import com.go.rc.core.engine.cinterop.gorc_channel_spec
+import com.go.rc.core.engine.cinterop.gorc_clock_now_us
 import com.go.rc.core.engine.cinterop.gorc_cursor_copy_shape
 import com.go.rc.core.engine.cinterop.gorc_cursor_get_state
 import com.go.rc.core.engine.cinterop.gorc_cursor_state
@@ -28,7 +29,9 @@ import com.go.rc.core.engine.cinterop.gorc_peer_destroy
 import com.go.rc.core.engine.cinterop.gorc_peer_remote_fingerprint
 import com.go.rc.core.engine.cinterop.gorc_peer_set_remote_answer
 import com.go.rc.core.engine.cinterop.gorc_screen_capture_permission
+import com.go.rc.core.engine.cinterop.gorc_video_get_latency
 import com.go.rc.core.engine.cinterop.gorc_video_get_stats
+import com.go.rc.core.engine.cinterop.gorc_video_latency
 import com.go.rc.core.engine.cinterop.gorc_video_receiver_start
 import com.go.rc.core.engine.cinterop.gorc_video_receiver_stop
 import com.go.rc.core.engine.cinterop.gorc_video_sender_config
@@ -120,6 +123,8 @@ private object CinteropEngineRtc : EngineRtc {
     override val input: EngineInput? by lazy {
         if (gorc_input_permission(0) == GORC_ERR_NOT_SUPPORTED) null else CinteropEngineInput
     }
+
+    override fun clockMicros(): Long = gorc_clock_now_us()
 
     override val cursor: EngineCursor? by lazy {
         val supported =
@@ -314,6 +319,15 @@ private class CinteropEnginePeer(
                     width = stats.width,
                     height = stats.height,
                 )
+            }
+        }
+
+    override fun videoLatency(): EngineVideoLatency =
+        guard.use {
+            memScoped {
+                val latency = alloc<gorc_video_latency>()
+                checkRtcResult(gorc_video_get_latency(peer, latency.ptr), "读取延迟统计")
+                EngineVideoLatency(latency.samples, latency.p50_us, latency.p95_us)
             }
         }
 

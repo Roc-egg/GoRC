@@ -56,6 +56,8 @@ internal class NativeRtcEngine(
 
     override val cursorReader: CursorReader? by lazy { engine.cursor?.let(::NativeCursorReader) }
 
+    override fun clockMicros(): Long = engine.clockMicros()
+
     override fun displays(): List<DisplayDescriptor> =
         try {
             engine.displays().orEmpty().map {
@@ -294,6 +296,21 @@ private class NativeRtcPeer(
             width = stats.width,
             height = stats.height,
         )
+    }
+
+    override fun videoLatency(): VideoLatency? {
+        if (closed.load()) return null
+        val latency =
+            try {
+                peer.videoLatency()
+            } catch (_: IllegalStateException) {
+                return null
+            } catch (error: EngineException) {
+                log.w(error) { "读取延迟统计失败" }
+                return null
+            }
+        if (latency.samples <= 0) return null
+        return VideoLatency(latency.samples, latency.p50Micros, latency.p95Micros)
     }
 
     override fun close() {

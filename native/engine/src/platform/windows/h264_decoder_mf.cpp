@@ -9,8 +9,11 @@
 #include <strmif.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <utility>
 
 #include "util/log.hpp"
 
@@ -22,6 +25,8 @@ constexpr const char *kTag = "video";
 constexpr int kMaxOutputsPerInput = 16;
 /** 送给解码器的样本时间只需单调递增，按 60 fps 的帧长累加（100 ns 单位）。 */
 constexpr LONGLONG kFrameTicks = 166'667;
+/** 等待输出的帧标记上限：低延迟模式下解码器最多延后一两帧，再多说明它不带回样本时间。 */
+constexpr size_t kMaxPendingTags = 16;
 /** 还不知道画面尺寸时的输出缓冲大小：此时解码器只会回报格式变化，不会真正写入。 */
 constexpr DWORD kProbeBufferSize = 4096;
 
@@ -39,6 +44,7 @@ struct H264DecoderMf::Impl {
     LONG stride = 0;
     RECT visible{};
     LONGLONG nextTime = 0;
+    std::deque<std::pair<LONGLONG, int64_t>> tags;  // 送入的样本时间 → 帧标记，按时间递增
     bool loggedFailure = false;
 
     void logFailureOnce(const char *what, HRESULT hr) {
@@ -147,6 +153,17 @@ struct H264DecoderMf::Impl {
         return true;
     }
 
+    /** 输出样本的时间对应哪一帧的标记；对不上（解码器没带回样本时间）时为 INT64_MIN。 */
+    int64_t takeTag(IMFSample *sample) {
+        LONGLONG time = 0;
+        if (FAILED(sample->GetSampleTime(&time))) return INT64_MIN;
+        while (!tags.empty() && tags.front().first < time) tags.pop_front();  // 被跳过的帧
+        if (tags.empty() || tags.front().first != time) return INT64_MIN;
+        const int64_t tag = tags.front().second;
+        tags.pop_front();
+        return tag;
+    }
+
     void deliver(IMFSample *sample, const FrameCallback &onFrame) {
         ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->GetBufferByIndex(0, &buffer))) return;
@@ -174,6 +191,7 @@ struct H264DecoderMf::Impl {
             frame.visibleTop = visible.top;
             frame.visibleWidth = visible.right - visible.left;
             frame.visibleHeight = visible.bottom - visible.top;
+            frame.tag = takeTag(sample);
             onFrame(frame);
         }
         if (locked2d) {
@@ -222,9 +240,11 @@ std::unique_ptr<H264DecoderMf> H264DecoderMf::create() {
     return std::unique_ptr<H264DecoderMf>(new H264DecoderMf(std::move(impl)));
 }
 
-bool H264DecoderMf::decode(const uint8_t *data, size_t size, const FrameCallback &onFrame) {
+bool H264DecoderMf::decode(const uint8_t *data, size_t size, int64_t tag, const FrameCallback &onFrame) {
     Impl &state = *impl_;
     if (size == 0) return true;
+    state.tags.emplace_back(state.nextTime, tag);
+    while (state.tags.size() > kMaxPendingTags) state.tags.pop_front();
     ComPtr<IMFMediaBuffer> buffer;
     HRESULT hr = MFCreateMemoryBuffer(static_cast<DWORD>(size), &buffer);
     BYTE *target = nullptr;
@@ -256,6 +276,9 @@ bool H264DecoderMf::decode(const uint8_t *data, size_t size, const FrameCallback
     return state.drain(onFrame);
 }
 
-void H264DecoderMf::reset() { impl_->transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0); }
+void H264DecoderMf::reset() {
+    impl_->transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    impl_->tags.clear();
+}
 
 }  // namespace gorc::win

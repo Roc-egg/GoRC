@@ -18,6 +18,8 @@ import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.RtcDataChannel
 import com.go.rc.core.rtc.RtcPeer
 import com.go.rc.core.rtc.VideoSenderState
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /** 本机经 `caps` 告诉对方的信息（docs/03 §9.2）。 */
 data class LocalCapabilities(
@@ -33,9 +35,14 @@ data class LocalCapabilities(
  *
  * 回调在引擎线程上，这里只解码并交给 [onEvent]（[PeerLink] 投进自己的事件队列，按顺序处理）。
  * 对方是已认证的会话对端，但消息内容仍按不可信输入处理：解析失败、未知类型整条忽略（同一主版本内只追加类型，docs/03 §2）。
+ *
+ * 时钟对齐例外：被控端（[answersClockPing]）收到 clock-ping 当场在引擎线程上回 pong，主控端收到 pong 当场记下 t3，
+ * 都不经事件队列——排队时间会算进往返、拉偏时钟偏差的估计。时间戳取引擎单调时钟（[clock]，与采集时间戳同源）。
  */
 internal class ControlChannel(
     peer: RtcPeer,
+    private val clock: () -> Long,
+    private val answersClockPing: Boolean,
     private val onEvent: (ControlEvent) -> Unit,
 ) {
     private val channel: RtcDataChannel = peer.openChannel(DataChannelSpec.CONTROL)
@@ -46,7 +53,22 @@ internal class ControlChannel(
                 override fun onOpen() = onEvent(ControlEvent.Opened)
 
                 override fun onText(text: String) {
-                    decodeControlMessage(text)?.let { onEvent(ControlEvent.Received(it)) }
+                    val receivedAt = clock()
+                    when (val message = decodeControlMessage(text)) {
+                        null -> {}
+
+                        is ControlMessage.ClockPing -> {
+                            if (answersClockPing) send(ControlMessage.ClockPong(message.t0, receivedAt, clock()))
+                        }
+
+                        is ControlMessage.ClockPong -> {
+                            if (!answersClockPing) onEvent(ControlEvent.Pong(message, receivedAt))
+                        }
+
+                        else -> {
+                            onEvent(ControlEvent.Received(message))
+                        }
+                    }
                 }
 
                 override fun onBinary(bytes: ByteArray) = Unit
@@ -68,7 +90,60 @@ internal sealed interface ControlEvent {
     class Received(
         val message: ControlMessage,
     ) : ControlEvent
+
+    /** 主控端收到 clock-pong，[receivedAt] 为收到时的本机引擎时钟（t3）。 */
+    class Pong(
+        val pong: ControlMessage.ClockPong,
+        val receivedAt: Long,
+    ) : ControlEvent
 }
+
+/**
+ * 时钟对齐（docs/03 §9.2）：主控端每 2 秒发一次 clock-ping。偏差 θ = ((t1 − t0) + (t2 − t3)) / 2（被控端时钟 − 本机时钟），
+ * 往返 δ = (t3 − t0) − (t2 − t1)；取最近 8 个样本里往返最小的那个（排队、重传让往返变大的样本偏差也不准）。
+ * 样本在事件循环里加入；[best] 可以从任意线程读。
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal class ClockSync {
+    private val samples = ArrayDeque<ClockSample>()
+    private val bestSample = AtomicReference<ClockSample?>(null)
+
+    val best: ClockSample? get() = bestSample.load()
+
+    /** 加入一个样本；时间戳不合理（对端时钟倒退、t3 早于 t0）时忽略并返回 false。 */
+    fun add(
+        pong: ControlMessage.ClockPong,
+        t3: Long,
+    ): Boolean {
+        val roundTrip = (t3 - pong.t0) - (pong.t2 - pong.t1)
+        if (t3 < pong.t0 || pong.t2 < pong.t1 || roundTrip < 0) return false
+        val offset = ((pong.t1 - pong.t0) + (pong.t2 - t3)) / 2
+        samples.addLast(ClockSample(offset, roundTrip))
+        while (samples.size > MAX_SAMPLES) samples.removeFirst()
+        bestSample.store(samples.minBy { it.roundTripMicros })
+        return true
+    }
+
+    private companion object {
+        const val MAX_SAMPLES = 8
+    }
+}
+
+/** 一次时钟对齐：[offsetMicros] 为被控端时钟 − 本机时钟，[roundTripMicros] 为控制通道往返。 */
+data class ClockSample(
+    val offsetMicros: Long,
+    val roundTripMicros: Long,
+)
+
+/**
+ * 主控端的链路延迟（统计行）：[roundTripMillis] 为控制通道往返；[endToEndP50Millis]、[endToEndP95Millis] 为最近 2 秒
+ * 从被控端采集到本机解码交给显示的延迟（不含显示器扫描输出），对端不报告采集时刻时为 null。
+ */
+data class LinkLatency(
+    val roundTripMillis: Double,
+    val endToEndP50Millis: Double?,
+    val endToEndP95Millis: Double?,
+)
 
 /** 解析一条控制消息；格式不对或类型未知返回 null。 */
 internal fun decodeControlMessage(text: String): ControlMessage? =

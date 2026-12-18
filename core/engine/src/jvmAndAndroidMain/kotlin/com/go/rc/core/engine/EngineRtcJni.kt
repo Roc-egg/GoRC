@@ -90,6 +90,13 @@ internal object EngineRtcJni {
         out: LongArray,
     ): Int
 
+    @JvmStatic external fun videoLatency(
+        handle: Long,
+        out: LongArray,
+    ): Int
+
+    @JvmStatic external fun clockNowMicros(): Long
+
     @JvmStatic external fun videoSenderSetTarget(
         handle: Long,
         maxLongSide: Int,
@@ -259,6 +266,8 @@ private object JniEngineRtc : EngineRtc {
         }
     }
 
+    override fun clockMicros(): Long = EngineRtcJni.clockNowMicros()
+
     override val cursor: EngineCursor? by lazy {
         if (EngineRtcJni.cursorState(0L, IntArray(CURSOR_INTS)) == GORC_ERR_NOT_SUPPORTED) null else JniEngineCursor
     }
@@ -427,6 +436,13 @@ private class JniEnginePeer(
             val out = LongArray(7)
             checkRtcResult(EngineRtcJni.videoStats(handle, out), "读取视频统计")
             EngineVideoStats(out[0], out[1], out[2], out[3], out[4], out[5].toInt(), out[6].toInt())
+        }
+
+    override fun videoLatency(): EngineVideoLatency =
+        guard.use {
+            val out = LongArray(3)
+            checkRtcResult(EngineRtcJni.videoLatency(handle, out), "读取延迟统计")
+            EngineVideoLatency(out[0].toInt(), out[1], out[2])
         }
 
     override fun destroy() = guard.close()

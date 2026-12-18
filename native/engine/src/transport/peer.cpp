@@ -6,6 +6,8 @@
 // - 数据通道全部预协商（negotiated + 固定 id），两端在创建连接时就建好，SDP 里只有一条 application 媒体行。
 // - 视频：主控端 offer 中放 recvonly 的 H.264；被控端从 offer 的轨道里挑一个 packetization-mode=1 的 H.264
 //   负载类型，答复 sendonly，并挂上 RTP 打包、发送报告、NACK 重传与 PLI 处理。
+// - 延迟统计（docs/04 §11）：offer 带 abs-capture-time 扩展，被控端每帧写入引擎时钟的采集时刻；主控端在接收链上
+//   读出扩展、按 RTP 时间戳对上组好的帧，解码交给显示时记下“呈现 − 采集”（时钟偏差由会话层的 clock-ping 求出）。
 // - 日志不记 SDP 全文、候选与指纹（docs/05 §6），只记角色、状态、链路类型与计数。
 #include "transport/peer.hpp"
 
@@ -17,6 +19,7 @@
 #include <utility>
 
 #include "transport/rtc_logging.hpp"
+#include "util/clock.hpp"
 #include "util/log.hpp"
 
 namespace gorc::transport {
@@ -33,6 +36,10 @@ constexpr int kH264HighPayloadType = 96;
 constexpr int kH264BaselinePayloadType = 97;
 constexpr const char *kH264HighFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034";
 constexpr const char *kH264BaselineFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034";
+
+// abs-capture-time（docs/04 §9）：一字节头的扩展 id 只能是 1–14。
+constexpr int kAbsCaptureTimeId = 4;
+constexpr const char *kAbsCaptureTimeUri = "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time";
 
 thread_local const Peer *dispatchingPeer = nullptr;
 
@@ -100,6 +107,109 @@ bool parseDescription(const std::string &sdp, rtc::Description::Type type, std::
         return false;
     }
 }
+
+/**
+ * 主控端接收链上读 abs-capture-time：在组帧之前看每个 RTP 包，记下（RTP 时间戳 → 采集时刻），onFrame 时按帧的
+ * RTP 时间戳取。包内容不改，照常交给后面的组帧。RTP 头与扩展都是对端数据，越界的一律跳过。
+ */
+class AbsCaptureTimeReader final : public rtc::MediaHandler {
+public:
+    explicit AbsCaptureTimeReader(int extensionId) : extensionId_(extensionId) {}
+
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &) override {
+        for (const auto &message : messages) {
+            if (message && message->type == rtc::Message::Binary) inspect(*message);
+        }
+    }
+
+    /** 取出该 RTP 时间戳的帧的采集时刻（微秒，被控端引擎时钟）；没有时返回 kNoCaptureTime。 */
+    int64_t take(uint32_t rtpTimestamp) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->first == rtpTimestamp) {
+                const int64_t micros = it->second;
+                entries_.erase(entries_.begin(), it + 1);  // 更早的帧已组完或丢弃
+                return micros;
+            }
+        }
+        return video::kNoCaptureTime;
+    }
+
+private:
+    void inspect(const rtc::Message &message) {
+        const size_t size = message.size();
+        if (size < sizeof(rtc::RtpHeader)) return;
+        const auto *data = reinterpret_cast<const uint8_t *>(message.data());
+        // 第二字节 192–223 是 RTCP（rtcp-mux），不是视频包。
+        if ((data[0] >> 6) != 2 || (data[1] >= 192 && data[1] <= 223)) return;
+        const auto *header = reinterpret_cast<const rtc::RtpHeader *>(data);
+        if (!header->extension()) return;
+        const size_t csrcBytes = static_cast<size_t>(header->csrcCount()) * 4;
+        size_t offset = 12 + csrcBytes;  // 固定头 12 字节 + CSRC
+        if (offset + 4 > size) return;
+        const uint16_t profile = static_cast<uint16_t>((data[offset] << 8) | data[offset + 1]);
+        const size_t length = static_cast<size_t>((data[offset + 2] << 8) | data[offset + 3]) * 4;
+        offset += 4;
+        if (offset + length > size) return;
+        const uint8_t *body = data + offset;
+        std::optional<uint64_t> ntp;
+        if (profile == 0xBEDE) {
+            ntp = findOneByte(body, length);
+        } else if ((profile & 0xFFF0) == 0x1000) {
+            ntp = findTwoByte(body, length);
+        }
+        if (!ntp) return;
+        const uint32_t timestamp = header->timestamp();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!entries_.empty() && entries_.back().first == timestamp) return;  // 同一帧的后续包
+        entries_.emplace_back(timestamp, clock::ntpToMicros(*ntp));
+        if (entries_.size() > kMaxEntries) entries_.erase(entries_.begin());
+    }
+
+    static uint64_t readNtp(const uint8_t *value) {
+        uint64_t ntp = 0;
+        for (int i = 0; i < 8; ++i) ntp = (ntp << 8) | value[i];
+        return ntp;
+    }
+
+    std::optional<uint64_t> findOneByte(const uint8_t *body, size_t length) const {
+        size_t i = 0;
+        while (i < length) {
+            const uint8_t byte = body[i];
+            if (byte == 0) {  // 填充
+                ++i;
+                continue;
+            }
+            const int id = byte >> 4;
+            const size_t len = static_cast<size_t>(byte & 0x0F) + 1;
+            if (id == 15 || i + 1 + len > length) return std::nullopt;
+            if (id == extensionId_ && len >= 8) return readNtp(body + i + 1);
+            i += 1 + len;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<uint64_t> findTwoByte(const uint8_t *body, size_t length) const {
+        size_t i = 0;
+        while (i + 1 < length) {
+            const uint8_t id = body[i];
+            if (id == 0) {
+                ++i;
+                continue;
+            }
+            const size_t len = body[i + 1];
+            if (i + 2 + len > length) return std::nullopt;
+            if (id == extensionId_ && len >= 8) return readNtp(body + i + 2);
+            i += 2 + len;
+        }
+        return std::nullopt;
+    }
+
+    static constexpr size_t kMaxEntries = 64;
+    const int extensionId_;
+    std::mutex mutex_;
+    std::vector<std::pair<uint32_t, int64_t>> entries_;
+};
 
 uint32_t randomSsrc() {
     std::random_device device;
@@ -305,12 +415,16 @@ void Peer::addReceiveTrack() {
     rtc::Description::Video video(kVideoMid, rtc::Description::Direction::RecvOnly);
     video.addH264Codec(kH264HighPayloadType, std::string(kH264HighFmtp));
     video.addH264Codec(kH264BaselinePayloadType, std::string(kH264BaselineFmtp));
+    video.addExtMap(rtc::Description::Entry::ExtMap(kAbsCaptureTimeId, kAbsCaptureTimeUri));
     auto track = pc_->addTrack(video);
     track->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>(rtc::NalUnit::Separator::LongStartSequence));
     track->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
+    // 接收方向上链尾的处理器最先看到包：在组帧之前读出采集时刻。
+    auto captureTimes = std::make_shared<AbsCaptureTimeReader>(kAbsCaptureTimeId);
+    track->chainMediaHandler(captureTimes);
     std::weak_ptr<Peer> weak = weak_from_this();
-    track->onFrame([weak](rtc::binary data, rtc::FrameInfo) {
-        if (auto self = weak.lock()) self->onVideoFrame(std::move(data));
+    track->onFrame([weak, captureTimes](rtc::binary data, rtc::FrameInfo info) {
+        if (auto self = weak.lock()) self->onVideoFrame(std::move(data), captureTimes->take(info.timestamp));
     });
     track->onOpen([] { log::info(kTag, "视频轨已打开（接收）"); });
     std::lock_guard<std::mutex> lock(mutex_);
@@ -350,6 +464,11 @@ void Peer::configureSendTrack() {
     for (int payloadType : media.payloadTypes()) {
         if (payloadType != *chosen) media.removeRtpMap(payloadType);
     }
+    // 主控端 offer 里有 abs-capture-time 才写（旧版本没有）；answer 沿用 offer 的扩展 id。
+    std::optional<uint8_t> absCaptureTimeId;
+    for (int id : media.extIds()) {
+        if (id >= 1 && id <= 255 && media.extMap(id)->uri == kAbsCaptureTimeUri) absCaptureTimeId = static_cast<uint8_t>(id);
+    }
     const uint32_t ssrc = randomSsrc();
     const std::string cname = "gorc";
     media.addSSRC(ssrc, cname, std::string("gorc-stream"), std::string("gorc-video"));
@@ -358,6 +477,7 @@ void Peer::configureSendTrack() {
     auto rtpConfig =
         std::make_shared<rtc::RtpPacketizationConfig>(ssrc, cname, static_cast<uint8_t>(*chosen),
                                                       rtc::H264RtpPacketizer::ClockRate);
+    if (absCaptureTimeId) rtpConfig->absCaptureTimeId = *absCaptureTimeId;
     track->setMediaHandler(std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, rtpConfig));
     track->chainMediaHandler(std::make_shared<rtc::RtcpSrReporter>(rtpConfig));
     track->chainMediaHandler(std::make_shared<rtc::RtcpNackResponder>());
@@ -373,7 +493,8 @@ void Peer::configureSendTrack() {
         log::info(kTag, "视频轨已打开（发送）");
         if (auto self = weak.lock()) self->requestSourceKeyframe();
     });
-    log::info(kTag, "视频发送：H.264，负载类型 " + std::to_string(*chosen));
+    log::info(kTag, "视频发送：H.264，负载类型 " + std::to_string(*chosen) +
+                        (rtpConfig->absCaptureTimeId > 0 ? "，带采集时刻" : "，对端不收采集时刻"));
 }
 
 // ---- 信令 ----------------------------------------------------------------------------------------
@@ -677,6 +798,8 @@ void Peer::sendVideoFrame(std::vector<std::byte> &&frame, double timestampSecond
     if (!firstFrameTimestamp_) firstFrameTimestamp_ = timestampSeconds;
     rtc::FrameInfo info(std::chrono::duration<double>(std::max(0.0, timestampSeconds - *firstFrameTimestamp_)));
     info.isKeyFrame = keyframe;
+    // 采集时刻（引擎单调时钟）：主控端据此统计端到端延迟；对端没有协商该扩展时打包器不写。
+    info.absCaptureTimeNtp = clock::microsToNtp(clock::secondsToMicros(timestampSeconds));
     try {
         track->sendFrame(std::move(frame), info);
         framesSent_.fetch_add(1, std::memory_order_relaxed);
@@ -742,10 +865,20 @@ int Peer::stopVideoReceiver() {
     return GORC_OK;
 }
 
-void Peer::onVideoFrame(rtc::binary &&frame) {
+void Peer::onVideoFrame(rtc::binary &&frame, int64_t captureMicros) {
     receiverCounters_->framesReceived.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (renderer_) renderer_->submit(std::move(frame));
+    if (renderer_) renderer_->submit(std::move(frame), captureMicros);
+}
+
+void Peer::videoLatency(gorc_video_latency &out) {
+    int count = 0;
+    int64_t p50 = 0;
+    int64_t p95 = 0;
+    receiverCounters_->latency.percentiles(count, p50, p95);
+    out.samples = count;
+    out.p50_us = p50;
+    out.p95_us = p95;
 }
 
 void Peer::videoStats(gorc_video_stats &out) {

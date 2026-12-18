@@ -297,6 +297,19 @@ jint videoStats(JNIEnv *env, jclass, jlong handle, jlongArray out) {
     return GORC_OK;
 }
 
+// 延迟统计（docs/04 §11）：out = samples, p50_us, p95_us。
+jint videoLatency(JNIEnv *env, jclass, jlong handle, jlongArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 3) return GORC_ERR_INVALID_ARGUMENT;
+    gorc_video_latency latency{};
+    const int result = gorc_video_get_latency(fromHandle(handle)->peer, &latency);
+    if (result != GORC_OK) return result;
+    const jlong values[] = {latency.samples, static_cast<jlong>(latency.p50_us), static_cast<jlong>(latency.p95_us)};
+    env->SetLongArrayRegion(out, 0, 3, values);
+    return GORC_OK;
+}
+
+jlong clockNowMicros(JNIEnv *, jclass) { return static_cast<jlong>(gorc_clock_now_us()); }
+
 jint videoSenderSetTarget(JNIEnv *, jclass, jlong handle, jint maxLongSide, jint fps, jint bitrateKbps) {
     return gorc_video_sender_set_target(fromHandle(handle)->peer, static_cast<int>(maxLongSide), static_cast<int>(fps),
                                         static_cast<int>(bitrateKbps));
@@ -425,6 +438,8 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoReceiverStart, "(JJ)I"),
     GORC_NATIVE(videoReceiverStop, "(J)I"),
     GORC_NATIVE(videoStats, "(J[J)I"),
+    GORC_NATIVE(videoLatency, "(J[J)I"),
+    GORC_NATIVE(clockNowMicros, "()J"),
     GORC_NATIVE(videoSenderSetTarget, "(JIII)I"),
     GORC_NATIVE(videoSenderState, "(J[I)I"),
     GORC_NATIVE(displayList, "([J[I[[B)I"),

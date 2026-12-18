@@ -167,7 +167,7 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 - H.265：`a=rtpmap:<pt> H265/90000`，`a=fmtp:<pt> profile-id=1;tier-flag=0;level-id=<按分辨率>;tx-mode=SRST`
 - H.264：`a=fmtp:<pt> level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034`（回退 `42e034`）
 - `a=rtcp-fb`：`nack`、`nack pli`、`ccm fir`、`transport-cc`
-- `a=extmap`：`transport-wide-cc-02`、`abs-capture-time`、`playout-delay`
+- `a=extmap`：`transport-wide-cc-02`、`abs-capture-time`、`playout-delay`。已实现 `abs-capture-time`（主控端 offer 用 id 4，被控端 answer 沿用）：值填被控端引擎单调时钟的采集时刻（NTP 64 位格式的秒与小数，不是墙上时钟），只在 GoRC 两端之间使用，偏差由 clock-ping 求出（docs/03 §9.2）。libdatachannel 只负责写，主控端在接收链上组帧之前自己读出扩展、按 RTP 时间戳对上帧。
 - 重传：RTX（`apt=`），`BUNDLE` + `rtcp-mux`
 
 ## 10. 音频（V1.x）
@@ -185,7 +185,7 @@ Opus 48 kHz 立体声，10 ms 帧，带内 FEC，目标 96 kbps。采集：Windo
 | codec、hardware、width、height | 当前编码与是否硬件 |
 | captureFps、encodeFps、receiveFps、decodeFps、renderFps | 各环节帧率，定位瓶颈 |
 | encodeMs、decodeMs（P50/P95） | 编解码耗时 |
-| e2eLatencyMs（P50/P95） | 由 `abs-capture-time` 与时钟对齐（docs/03 §9.2）估算 |
+| e2eLatencyMs（P50/P95） | 由 `abs-capture-time` 与时钟对齐（docs/03 §9.2）估算：已实现，见下 |
 | bitrateKbps、framesDropped、nackCount、pliCount、keyframes | 码率与恢复事件 |
 
 ## 12. 测试方法
@@ -194,6 +194,9 @@ Opus 48 kHz 立体声，10 ms 帧，带内 FEC，目标 96 kbps。采集：Windo
 
 - **精确法**（验收用）：两台设备屏幕并排，被控端运行毫秒计时器，240 fps 高速摄像机同时拍摄两块屏幕，逐帧读出差值；每个场景采样 ≥ 200 次。
 - **自动法**（CI / 回归用）：引擎内部用 `abs-capture-time` + 时钟对齐计算采集到呈现的延迟，输出 P50/P95；与精确法定期校准。
+  - 已实现：主控端在每帧解码并交给显示时（macOS 同步解码后送进显示图层，Windows 交换链 Present 之后）记下“本机时刻 − 采集时刻”，引擎给出最近 2 秒的 P50/P95（`gorc_video_get_latency`），会话层加上时钟偏差得出延迟（`PeerLink.latency()`），工具栏“统计”显示“延迟 P50（P95）· 往返”。
+  - 采集时刻：macOS 为 ScreenCaptureKit 交来缓冲的时刻（`CACurrentMediaTime`），Windows 为桌面复制取到新画面后编码的时刻；不含显示器扫描输出与合成器的一帧左右，所以比精确法略小。
+  - 引擎测试（peer_test）在同一进程里两端时钟相同，直接检查合成画面的“采集到呈现”在 0–2 秒之间。
 
 ### 12.2 网络损伤场景
 

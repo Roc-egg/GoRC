@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -79,6 +80,8 @@ bool hasThreeOctets(const char *message) {
 }
 
 void onLog(int, const char *tag, const char *message, void *) {
+    // GORC_TEST_VERBOSE=1 时打印引擎日志，排查用。
+    if (std::getenv("GORC_TEST_VERBOSE") != nullptr) std::printf("[%s] %s\n", tag, message);
     if (hasThreeOctets(message)) {
         std::fprintf(stderr, "日志里有未打码的地址：[%s] %s\n", tag, message);
         ++unredacted;
@@ -360,6 +363,17 @@ VideoResult testVideo(Side &controller, Side &controlled) {
         std::fprintf(stderr, "视频参数不对\n");
         return VideoResult::Failed;
     }
+    // 延迟统计（docs/04 §11）：同一进程里两端时钟相同（偏差为 0），“呈现 − 采集”就是端到端延迟，应在 0–2 秒之间。
+    gorc_video_latency latency{};
+    const int64_t before = gorc_clock_now_us();
+    if (gorc_video_get_latency(controller.peer, &latency) != GORC_OK || latency.samples <= 0 || latency.p50_us < 0 ||
+        latency.p95_us < latency.p50_us || latency.p95_us > 2000000 || gorc_clock_now_us() < before) {
+        std::fprintf(stderr, "延迟统计不对：%d 个样本，P50 %lld µs，P95 %lld µs\n", latency.samples,
+                     static_cast<long long>(latency.p50_us), static_cast<long long>(latency.p95_us));
+        return VideoResult::Failed;
+    }
+    std::printf("采集到呈现：%d 帧，P50 %.1f ms，P95 %.1f ms\n", latency.samples, latency.p50_us / 1000.0,
+                latency.p95_us / 1000.0);
     // 合成画面只有一块“显示器”：选主显示器可以，选不存在的返回 NOT_FOUND；主控端没有推流。
     if (gorc_video_sender_select_display(controlled.peer, 0) != GORC_OK ||
         gorc_video_sender_select_display(controlled.peer, kMissingDisplay) != GORC_ERR_NOT_FOUND ||
@@ -420,6 +434,12 @@ int run() {
     gorc_free(answerText);
     if (answer.find("a=sendonly") == std::string::npos || answer.find("a=ssrc:") == std::string::npos) {
         std::fprintf(stderr, "answer 不对\n");
+        return 1;
+    }
+    // 延迟统计的 abs-capture-time 扩展（docs/04 §9）：offer 提出，answer 沿用同一个 id。
+    if (offer.find("abs-capture-time") == std::string::npos || answer.find("abs-capture-time") == std::string::npos) {
+        std::fprintf(stderr, "offer/answer 缺少 abs-capture-time 扩展（offer %d，answer %d）\n",
+                     offer.find("abs-capture-time") != std::string::npos, answer.find("abs-capture-time") != std::string::npos);
         return 1;
     }
     if (gorc_peer_set_remote_answer(controller.peer, answer.c_str()) != GORC_OK) {

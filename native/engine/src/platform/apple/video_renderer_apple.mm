@@ -47,12 +47,12 @@ public:
 
     ~AppleVideoRenderer() override { stop(); }
 
-    void submit(std::vector<std::byte> &&frame) override {
+    void submit(std::vector<std::byte> &&frame, int64_t captureMicros) override {
         if (stopped_.load()) return;
         auto shared = std::make_shared<std::vector<std::byte>>(std::move(frame));
         AppleVideoRenderer *self = this;
         dispatch_async(queue_, ^{
-          if (!self->stopped_.load()) self->decode(*shared);
+          if (!self->stopped_.load()) self->decode(*shared, captureMicros);
         });
     }
 
@@ -126,7 +126,8 @@ private:
     }
 
     // 以下在解码队列上执行。
-    void decode(const std::vector<std::byte> &frame) {
+    // 同步解码（DecodeFrame 的 flags 为 0）：返回时解出的帧已在回调里送进显示图层，此刻即“呈现”时刻（docs/04 §11）。
+    void decode(const std::vector<std::byte> &frame, int64_t captureMicros) {
         const auto nals = splitAnnexB(reinterpret_cast<const uint8_t *>(frame.data()), frame.size());
         const Nal *sps = nullptr;
         const Nal *pps = nullptr;
@@ -191,6 +192,7 @@ private:
             return drop();
         }
         if (hasIdr) waitingForKeyframe_ = false;
+        counters_->latency.record(captureMicros);
     }
 
     bool updateParameterSets(const Nal &sps, const Nal &pps) {

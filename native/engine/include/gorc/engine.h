@@ -565,6 +565,26 @@ GORC_API int gorc_cursor_copy_shape(uint32_t shape_id, uint8_t *out, size_t capa
  */
 GORC_API int gorc_video_sender_show_cursor(gorc_peer *peer, int show);
 
+/* ==================================================================================================
+ * 延迟统计（docs/04 §11、§12.1 自动法；时钟对齐 docs/03 §9.2）
+ *
+ * 被控端每帧在 abs-capture-time 扩展里写入引擎单调时钟的采集时刻；主控端在帧解码并交给显示时记下
+ * “呈现时刻 − 采集时刻”。两端时钟不同源：这个差值加上时钟偏差 θ（被控端时钟 − 主控端时钟，由会话层用 clock-ping
+ * 以 gorc_clock_now_us 求出）才是端到端延迟。
+ * ================================================================================================== */
+
+/** 引擎单调时钟（微秒）：与采集时间戳同源，clock-ping/pong 的时间戳都用它。 */
+GORC_API int64_t gorc_clock_now_us(void);
+
+typedef struct gorc_video_latency {
+    int samples;    /* 最近 2 秒内带采集时刻、已呈现的帧数；0 表示没有数据（对端是不写扩展的旧版本或还没有画面） */
+    int64_t p50_us; /* “呈现 − 采集”的中位数（未加时钟偏差） */
+    int64_t p95_us;
+} gorc_video_latency;
+
+/** 主控端：最近 2 秒的“呈现 − 采集”分位数。 */
+GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out);
+
 #ifdef __cplusplus
 }
 #endif

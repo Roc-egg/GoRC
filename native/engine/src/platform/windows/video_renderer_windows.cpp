@@ -126,7 +126,7 @@ public:
         return code;
     }
 
-    void submit(std::vector<std::byte> &&frame) override {
+    void submit(std::vector<std::byte> &&frame, int64_t captureMicros) override {
         if (stopped_.load()) return;
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
@@ -134,7 +134,7 @@ public:
                 queue_.clear();
                 overflowed_ = true;
             }
-            queue_.push_back(std::move(frame));
+            queue_.push_back(QueuedFrame{std::move(frame), captureMicros});
         }
         queueSignal_.notify_one();
     }
@@ -173,7 +173,7 @@ private:
         decoder_ = H264DecoderMf::create();
         ready->set_value(decoder_ ? GORC_OK : GORC_ERR_NOT_SUPPORTED);
         if (!decoder_) return;
-        std::deque<std::vector<std::byte>> batch;
+        std::deque<QueuedFrame> batch;
         for (;;) {
             bool presentRequested = false;
             bool overflowed = false;
@@ -195,9 +195,9 @@ private:
                 drop();
             }
             // 积压时每帧都要解码（P 帧依赖前一帧），呈现只看最新的。
-            for (const auto &frame : batch) {
+            for (const auto &queued : batch) {
                 if (stopped_.load()) break;
-                decodeFrame(frame);
+                decodeFrame(queued.data, queued.captureMicros);
             }
             batch.clear();
             std::lock_guard<std::mutex> lock(presentMutex_);
@@ -221,7 +221,7 @@ private:
         requestKeyframeThrottled();
     }
 
-    void decodeFrame(const std::vector<std::byte> &frame) {
+    void decodeFrame(const std::vector<std::byte> &frame, int64_t captureMicros) {
         const auto *data = reinterpret_cast<const uint8_t *>(frame.data());
         bool hasIdr = false;
         bool hasSlice = false;
@@ -231,8 +231,8 @@ private:
         }
         if (!hasSlice) return drop();
         if (waitingForKeyframe_ && !hasIdr) return drop();
-        const bool decoded =
-            decoder_->decode(data, frame.size(), [this](const H264DecoderMf::Frame &output) { onDecoded(output); });
+        const bool decoded = decoder_->decode(data, frame.size(), captureMicros,
+                                              [this](const H264DecoderMf::Frame &output) { onDecoded(output); });
         if (!decoded) {
             if (!waitingForKeyframe_) log::warn(kTag, "解码失败，等待关键帧");
             waitingForKeyframe_ = true;
@@ -246,10 +246,16 @@ private:
         counters_->framesDecoded.fetch_add(1, std::memory_order_relaxed);
         counters_->width.store(frame.visibleWidth);
         counters_->height.store(frame.visibleHeight);
-        std::lock_guard<std::mutex> lock(presentMutex_);
-        if (target_ == nullptr) return;  // 只解码（诊断与测试），不碰显卡
-        storeFrame(frame);
-        present();
+        {
+            std::lock_guard<std::mutex> lock(presentMutex_);
+            // 只解码（诊断与测试）时不碰显卡。
+            if (target_ != nullptr) {
+                storeFrame(frame);
+                present();
+            }
+        }
+        // 已交给交换链（Present 返回）：此刻即“呈现”时刻（docs/04 §11）。
+        counters_->latency.record(frame.tag);
     }
 
     // ---- 以下在 presentMutex_ 下调用 ----
@@ -543,7 +549,11 @@ private:
     // 接收队列（网络线程写，解码线程读）。
     std::mutex queueMutex_;
     std::condition_variable queueSignal_;
-    std::deque<std::vector<std::byte>> queue_;
+    struct QueuedFrame {
+        std::vector<std::byte> data;
+        int64_t captureMicros;
+    };
+    std::deque<QueuedFrame> queue_;
     bool presentRequested_ = false;
     bool overflowed_ = false;
 

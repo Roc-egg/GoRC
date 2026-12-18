@@ -34,6 +34,12 @@ interface RtcEngine {
 
     /** 被控端读取本机光标（docs/04 §7 光标分离）；本平台不能被控或引擎还没有实现时为 null。 */
     val cursorReader: CursorReader?
+
+    /**
+     * 引擎单调时钟（微秒）：与视频的采集时间戳同源。clock-ping/pong 的时间戳都用它，主控端据此把被控端的采集时刻
+     * 换算到本机、得出端到端延迟（docs/03 §9.2）。
+     */
+    fun clockMicros(): Long
 }
 
 /**
@@ -246,6 +252,12 @@ interface RtcPeer {
     /** 视频统计（自会话开始累计），用于“等待首帧”提示与诊断。 */
     fun videoStats(): VideoStats
 
+    /**
+     * 主控端：最近 2 秒“呈现时刻（本机时钟）− 采集时刻（被控端时钟）”的分位数（docs/04 §11）；加上时钟偏差才是端到端延迟。
+     * 没有样本（对端是旧版本、还没有画面）或连接已关闭时为 null。
+     */
+    fun videoLatency(): VideoLatency?
+
     /** 关闭连接并停止视频；之后不再有任何回调。可以重复调用。 */
     fun close()
 }
@@ -351,6 +363,13 @@ data class VideoSenderState(
     val height: Int,
     val fps: Int,
     val bitrateKbps: Int,
+)
+
+/** “呈现 − 采集”的分位数（微秒，未加时钟偏差）与样本数。 */
+data class VideoLatency(
+    val samples: Int,
+    val p50Micros: Long,
+    val p95Micros: Long,
 )
 
 /** 视频统计；发送端只有 [framesSent]、[keyframesSent]，接收端只有其余字段。 */
