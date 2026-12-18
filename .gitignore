@@ -42,3 +42,6 @@ deploy/turnserver.conf
 # Claude Code 子任务的临时 git worktree
 .claude/worktrees/
 .claude/settings.local.json
+
+# 本机运行信令服务端（./gradlew :server:run）生成的设备登记库：运行数据，不进仓库（部署时由 GORC_DB_PATH 指定，见 deploy/README.md）。
+server/gorc-signal.db*
