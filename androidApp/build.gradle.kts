@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 import javax.inject.Inject
 
 /**
@@ -76,6 +77,35 @@ dependencies {
 
 val engineAbis = listOf("arm64-v8a", "x86_64")
 
+/**
+ * 发布签名（docs/05 §9，签名材料不进仓库）：先找环境变量（CI 从 Actions Secrets 注入），再找 gorc.android.keystoreProperties
+ * 指向的属性文件（本机写在 ~/.gradle/gradle.properties），最后找仓库根目录被忽略的 keystore.properties。
+ * 属性文件的键为 storeFile、storePassword、keyAlias、keyPassword。都没有时发布包不签名（装不上），调试包不受影响。
+ */
+val releaseSigning: Map<String, String>? =
+    run {
+        val env = System.getenv()
+        val fromEnv =
+            mapOf(
+                "storeFile" to env["GORC_ANDROID_KEYSTORE_FILE"],
+                "storePassword" to env["GORC_ANDROID_KEYSTORE_PASSWORD"],
+                "keyAlias" to env["GORC_ANDROID_KEY_ALIAS"],
+                "keyPassword" to (env["GORC_ANDROID_KEY_PASSWORD"] ?: env["GORC_ANDROID_KEYSTORE_PASSWORD"]),
+            )
+        if (fromEnv.values.all { !it.isNullOrBlank() }) return@run fromEnv.mapValues { it.value!! }
+        val file =
+            providers
+                .gradleProperty("gorc.android.keystoreProperties")
+                .orNull
+                ?.let { File(it.replaceFirst("~", System.getProperty("user.home"))) }
+                ?: rootProject.file("keystore.properties")
+        if (!file.isFile) return@run null
+        val properties = Properties().apply { file.inputStream().use { load(it) } }
+        listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+            .associateWith { properties.getProperty(it).orEmpty() }
+            .takeIf { values -> values.values.all { it.isNotBlank() } }
+    }
+
 android {
     namespace = "com.go.rc"
     compileSdk =
@@ -106,9 +136,19 @@ android {
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    // 发布签名从不提交的 keystore.properties 读取（docs/05-engineering-standards.md §9）；未配置时只能构建调试版。
+    signingConfigs {
+        releaseSigning?.let { values ->
+            create("release") {
+                storeFile = file(values.getValue("storeFile"))
+                storePassword = values.getValue("storePassword")
+                keyAlias = values.getValue("keyAlias")
+                keyPassword = values.getValue("keyPassword")
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

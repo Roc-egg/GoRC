@@ -1,0 +1,288 @@
+name: 发布
+
+# 推送 v<版本> 标签时构建各平台安装包并创建 GitHub Release（docs/05 §9）。标签必须与 gradle/libs.versions.toml 的
+# app-versionName 一致。鸿蒙 HAP 需要 DevEco Studio，不在这里构建（tools/harmony/）。
+# 0.x 版本与带“-”后缀的版本（如 v1.0.0-rc.1）标为预发布：签名、公证与里程碑验收完成前不作为“最新正式版”。
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 核对版本号
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 标签与 app-versionName 一致
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^app-versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)"
+          tag="${GITHUB_REF_NAME}"
+          base="${tag#v}"
+          base="${base%%-*}"
+          if [[ "$base" != "$version" ]]; then
+            echo "::error::标签 $tag 与 app-versionName $version 不一致"
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$tag" == *-* || "$version" == 0.* ]]; then prerelease=true; fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: Android（签名 APK）
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # 与本机 tools/native/build.sh 选用的 NDK r28 一致（docs/02 §3.1）。
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - name: 检出代码（含原生依赖子模块）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: 配置 Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+      - name: 安装 NDK 与 Ninja
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends ninja-build
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（Android）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/build/android-arm64-v8a/openssl
+            native/build/android-x86_64/openssl
+          key: openssl-android-${{ env.NDK_VERSION }}-${{ steps.openssl.outputs.key }}
+      - name: 编译 Android 原生引擎
+        run: tools/native/build.sh android-arm64-v8a android-x86_64
+      # 发布密钥库只在这个作业里解码到 runner 的临时目录，构建完即随 runner 销毁；不上传、不打印。
+      - name: 解码发布签名
+        env:
+          KEYSTORE_BASE64: ${{ secrets.GORC_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEYSTORE_BASE64" ]] || { echo "::error::缺少 Secret GORC_ANDROID_KEYSTORE_BASE64"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/gorc-release.p12"
+          echo "GORC_ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/gorc-release.p12" >> "$GITHUB_ENV"
+      - name: 构建发布包（R8 压缩、签名）
+        env:
+          GORC_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.GORC_ANDROID_KEYSTORE_PASSWORD }}
+          GORC_ANDROID_KEY_ALIAS: ${{ secrets.GORC_ANDROID_KEY_ALIAS }}
+        run: ./gradlew :androidApp:assembleRelease
+      - name: 确认已签名并改名
+        run: |
+          set -euo pipefail
+          apk=androidApp/build/outputs/apk/release/androidApp-release.apk
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | grep "certificate DN"
+          mkdir -p dist
+          cp "$apk" "dist/GoRC-${{ needs.prepare.outputs.version }}-android.apk"
+      - name: 上传
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-android
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  apple:
+    name: macOS 安装包与 iOS 未签名 IPA
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码（含原生依赖子模块）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: 配置 Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（macOS、iOS）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/build/macos-arm64/openssl
+            native/build/iossim-arm64/openssl
+            native/build/ios-arm64/openssl
+          key: openssl-apple-${{ steps.openssl.outputs.key }}
+      - name: 编译 macOS 原生引擎并运行引擎单元测试
+        run: tools/native/build.sh host
+      # 没有 Developer ID 证书：应用是临时签名，未公证（发布说明写明首次打开的方法）。
+      - name: 打包 macOS 安装包（DMG，Apple 芯片）
+        run: |
+          set -euo pipefail
+          ./gradlew :desktopApp:packageDmg
+          mkdir -p dist
+          cp desktopApp/build/compose/binaries/main/dmg/*.dmg "dist/GoRC-${{ needs.prepare.outputs.version }}-macos-arm64.dmg"
+      - name: 打包 iOS 未签名 IPA（ADR-022）
+        run: |
+          set -euo pipefail
+          tools/ios/package-unsigned-ipa.sh
+          cp build/ios/GoRC-*-unsigned.ipa "dist/GoRC-${{ needs.prepare.outputs.version }}-ios-unsigned.ipa"
+      - name: 上传
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apple
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows 安装包与免安装包
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码（含原生依赖子模块）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: 配置 Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+      - name: 安装 NASM 与 Ninja
+        shell: pwsh
+        run: |
+          choco install nasm ninja --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: 计算 OpenSSL 缓存键
+        id: openssl
+        shell: bash
+        run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build-windows.ps1') }}" >> "$GITHUB_OUTPUT"
+      - name: 缓存 OpenSSL（Windows）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/build/windows-x64/openssl
+          key: openssl-windows-${{ steps.openssl.outputs.key }}
+      - name: 编译原生引擎并运行引擎单元测试
+        shell: pwsh
+        run: tools/native/build-windows.ps1
+      # 没有代码签名证书：安装时 Windows 会提示“已保护你的电脑”（发布说明写明处理方法）。
+      - name: 打包 MSI 与免安装目录
+        shell: pwsh
+        run: ./gradlew.bat :desktopApp:packageMsi :desktopApp:createDistributable
+      - name: 改名与压缩
+        shell: pwsh
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = Get-ChildItem desktopApp/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
+          Copy-Item $msi.FullName "dist/GoRC-$version-windows-x64.msi"
+          Compress-Archive -Path desktopApp/build/compose/binaries/main/app/GoRC -DestinationPath "dist/GoRC-$version-windows-x64.zip"
+      - name: 上传
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  web:
+    name: Web 静态文件
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 配置 Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+      - name: 构建并打包
+        run: |
+          set -euo pipefail
+          ./gradlew :webApp:wasmJsBrowserDistribution
+          mkdir -p dist
+          (cd webApp/build/dist/wasmJs/productionExecutable && zip -qr9 "$GITHUB_WORKSPACE/dist/GoRC-${{ needs.prepare.outputs.version }}-web.zip" .)
+      - name: 上传
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: 创建 GitHub Release
+    needs: [prepare, android, apple, windows, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - name: 检出代码（发布说明、许可证）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 下载各平台安装包
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: 附上许可证与校验和
+        run: |
+          set -euo pipefail
+          cp LICENSE dist/LICENSE.txt
+          cp THIRD_PARTY_NOTICES.md dist/
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - name: 创建发布
+        run: |
+          set -euo pipefail
+          notes="docs/releases/v${VERSION}.md"
+          [[ -f "$notes" ]] || { echo "::error::缺少发布说明 $notes"; exit 1; }
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "GoRC ${VERSION}" --notes-file "$notes" "${flags[@]}"

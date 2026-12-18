@@ -41,6 +41,7 @@ python3 tools/fonts/subset-noto-sans-sc.py <NotoSansSC[wght].ttf> shared/src/was
 ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
 GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'   # 手动联调被控端：21901 端口、密码 manual42、自动接受、合成画面、mDNS 发布、每 20 秒换一次的假剪贴板（模拟器连 10.0.2.2:21901；加 GORC_MANUAL_SIGNAL=ws://127.0.0.1:21880 同时连本机信令服务器，日志给出设备码；GORC_MANUAL_CAPTURE_DENIED=1 假装没有录屏权限）
 ./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 鸿蒙共享库（需要 ohos-arm64-v8a 引擎）
+git tag v<app-versionName> && git push origin v<app-versionName>   # 发布：Actions 构建各平台安装包并创建 Release（先写 docs/releases/v<版本>.md，docs/05 §9）
 tools/ios/package-unsigned-ipa.sh                         # iOS 未签名 IPA（ADR-022）
 SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc   # iOS 模拟器自动连手动联调被控端
 tools/harmony/package-unsigned-hap.sh [debug|release]     # 鸿蒙未签名 HAP

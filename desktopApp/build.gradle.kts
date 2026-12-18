@@ -94,3 +94,26 @@ val desktopRunProperties = listOf("gorc.profile", "gorc.rtc.bindAddress").associ
 tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
     desktopRunProperties.forEach { (name, value) -> value.orNull?.let { systemProperty(name, it) } }
 }
+
+/*
+ * 本机开发用的稳定签名（docs/05 §9）：Compose 打出的 GoRC.app 是临时签名（ad-hoc），macOS 把屏幕录制、辅助功能授权绑在这一次
+ * 构建的签名哈希上，重新打包后设置里的开关看着还开着，实际已不算数。设置 gorc.macos.signIdentity（写在
+ * ~/.gradle/gradle.properties，值是证书的 SHA-1 指纹或完整名称，如 Apple Development 证书）后，createDistributable 完成时
+ * 用它重签整个应用，授权就跟着证书走、跨构建保留。只是本机调试用：Apple Development 证书的应用拿到别的电脑上同样过不了
+ * Gatekeeper，发布包另走 Developer ID 签名与公证。证书信息不进仓库，CI 不设这个属性，产物仍是临时签名。
+ */
+val macSignIdentity = providers.gradleProperty("gorc.macos.signIdentity")
+val developmentApp = layout.buildDirectory.dir("compose/binaries/main/app/GoRC.app")
+val signMacAppForDevelopment =
+    tasks.register<Exec>("signMacAppForDevelopment") {
+        description = "用 gorc.macos.signIdentity 指定的证书重签本机打包的 GoRC.app（开发用）。"
+        // 配置缓存不能序列化脚本对象：闭包里只引用这里的局部值。
+        val identity = macSignIdentity.orElse("")
+        val onMac = System.getProperty("os.name").orEmpty().startsWith("Mac")
+        onlyIf { onMac && identity.get().isNotEmpty() }
+        val app = developmentApp.map { it.asFile.absolutePath }
+        // 不开 hardened runtime：本机调试不需要，开了还要给 JVM 配 JIT 与动态库的豁免。--deep 连同内置 JRE 的动态库一起重签。
+        argumentProviders.add(CommandLineArgumentProvider { listOf("--force", "--deep", "--sign", identity.get(), app.get()) })
+        executable = "codesign"
+    }
+tasks.matching { it.name == "createDistributable" }.configureEach { finalizedBy(signMacAppForDevelopment) }
