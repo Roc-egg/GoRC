@@ -24,6 +24,8 @@ data class LocalCapabilities(
     val platform: DevicePlatform,
     /** 主控端屏幕刷新率：被控端据此限制帧率，不发主控端显示不出来的帧（docs/01 §6.2）。未知为 null。 */
     val displayRefreshRate: Int? = null,
+    /** 主控端怎样绘制远端光标（docs/04 §7）；不绘制时被控端把光标画进画面。 */
+    val cursor: CursorDrawing = CursorDrawing.NONE,
 )
 
 /**

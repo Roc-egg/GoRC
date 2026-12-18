@@ -283,7 +283,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate? |
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor |
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
@@ -291,7 +291,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 | `video-state` | S→C | codec, width, height, fps, bitrateKbps |
 | `permissions` | S→C | granted[] |
 
-实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform 与主控端的 displayRefreshRate（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`、`permissions` 随延迟测量与权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
+实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`、`permissions` 随延迟测量与权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
 
 时钟对齐：主控端收到 pong 的时刻记为 t3，偏差 θ = ((t1 − t0) + (t2 − t3)) / 2，往返 δ = (t3 − t0) − (t2 − t1)；每 2 秒一次，取 δ 最小的样本。用于把被控端的采集时间戳换算到本地，估计端到端延迟。
 
@@ -325,6 +325,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 - 接收规则：未知 type 整帧忽略；负载比已知布局长时忽略多出的字节；不可靠通道上 sequence 落后于已处理值（按 16 位回绕比较）的指针帧丢弃。
 - 滚轮方向：`deltaY > 0` 向上（远离用户）滚，`deltaX > 0` 向右滚（与 Windows `WHEEL_DELTA` 的约定相同）。
 - 按钮状态以 `gorc-input` 上的 `PointerButton` 为准：不可靠通道上迟到的 `PointerMove` 可能带着已过时的 `buttons`，被控端注入移动时使用自己按 `PointerButton` 记录的按钮状态，不按该字段重新按下或抬起按钮。
+- `CursorPosition`（被控端 → 主控端，只在主控端声明 `drawsCursor` 后发送）：坐标相对主控端正在看的那块显示器，`visible` 为 0 表示光标隐藏或在别的显示器上；`shapeId` 为 0 表示被控端还没取到形状。被控端约 60 次/秒读取光标，位置或形状变了才发，静止时每秒重发一次（不可靠通道可能丢掉最后一个位置）；主控端按 sequence 丢弃乱序的旧位置。
 - `Key.modifiers` 是这次按键之后的修饰键状态；主控端失去焦点或会话结束时补发所有按着的键的抬起，被控端在会话结束时再调用一次全部抬起（`gorc_input_reset`），两端都不留“卡住”的键。
 
 ### 9.4 `gorc-aux` 分块格式
@@ -349,7 +350,13 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 - 单个文本上限 1 MiB（发送端不发、接收端丢弃更大的）；内容不写日志（docs/05 §6）。
 - 桌面端用 AWT 系统剪贴板，每 500 ms 轮询一次（系统没有跨平台的变化通知）；其他平台随各自主控端实现。
 
-光标形状对象：`u16 width, u16 height, u16 hotX, u16 hotY` + RGBA8 像素（预乘 alpha，宽高 ≤ 256）；`shapeId` 为对象 SHA-256 的前 4 字节（小端 u32），主控端按 shapeId 缓存。
+光标形状对象（kind 1，被控端 → 主控端）：
+
+- `u16 width, u16 height, u16 hotX, u16 hotY` + RGBA8 像素（预乘 alpha，按行从上到下，宽高 1–256）；`shapeId` 为对象 SHA-256 的前 4 字节（小端 u32，0 保留表示“没有形状”）。
+- 这一类对象的 `transferId` 就是它的 `shapeId`，主控端据此缓存，不必自己计算哈希。
+- 像素是被控端显示器的物理像素（Retina 为 2 倍图），主控端按那块显示器的 `scale` 换算成逻辑尺寸再按本机屏幕绘制。
+- 每个形状在会话中只发一次，在第一个引用它的 `CursorPosition` 之前发出（两条通道之间不保证先后，主控端收到未知编号时先用默认光标）；两端都按发送顺序缓存最近 32 个，被淘汰的形状再次出现时重发。
+- 被控端没有授予剪贴板时也照样发送：被控端不接收 `gorc-aux`，主控端总是接收（只处理光标形状，剪贴板数据只在授予时处理）。
 
 ## 10. 局域网直连协议
 

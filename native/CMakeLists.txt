@@ -55,6 +55,7 @@ target_sources(gorc_engine PRIVATE
     engine/src/api/engine.cpp
     engine/src/api/peer.cpp
     engine/src/api/input.cpp
+    engine/src/cursor/cursor.cpp
     engine/src/transport/loopback.cpp
     engine/src/transport/peer.cpp
     engine/src/transport/rtc_logging.cpp
@@ -124,6 +125,16 @@ elseif(WIN32)
     target_link_libraries(gorc_engine PRIVATE user32)
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/input_unsupported.cpp)
+endif()
+# 光标读取（engine.h：gorc_cursor_*，docs/04 §7 光标分离），与输入注入一样只在能被控的桌面平台实现。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/cursor_macos.mm)
+    set_source_files_properties(engine/src/platform/apple/cursor_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/cursor_windows.cpp)
+    target_link_libraries(gorc_engine PRIVATE gdi32)
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/cursor_unsupported.cpp)
 endif()
 
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)

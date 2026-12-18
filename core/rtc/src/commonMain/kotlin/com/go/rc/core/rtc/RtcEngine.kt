@@ -31,7 +31,30 @@ interface RtcEngine {
 
     /** 本机可以采集的显示器（主显示器在前，其余按桌面上从左到右）；不支持被控的平台为空。 */
     fun displays(): List<DisplayDescriptor>
+
+    /** 被控端读取本机光标（docs/04 §7 光标分离）；本平台不能被控或引擎还没有实现时为 null。 */
+    val cursorReader: CursorReader?
 }
+
+/**
+ * 被控端的光标读取：位置与形状编号以显示器刷新率读取，编号变化时取一次形状对象（docs/03 §9.4 的格式），
+ * 经 `gorc-cursor` 与 `gorc-aux` 发给主控端本地绘制。失败只返回 null，不抛异常。
+ */
+interface CursorReader {
+    /** 光标相对 [displayId]（0 为主显示器）的状态；显示器不存在或读取失败时为 null。 */
+    fun state(displayId: Long): CursorSample?
+
+    /** 编号为 [shapeId] 的形状对象；已不在缓存里时为 null。 */
+    fun shape(shapeId: Long): ByteArray?
+}
+
+/** 一次光标读取：坐标为相对显示器的归一化值 0–65535；[shapeId] 为 0 表示还没有取到形状。 */
+data class CursorSample(
+    val visible: Boolean,
+    val x: Int,
+    val y: Int,
+    val shapeId: Long,
+)
 
 /** 被控端的一块显示器（docs/04 §7）。 */
 data class DisplayDescriptor(
@@ -198,6 +221,12 @@ interface RtcPeer {
     fun selectVideoSenderDisplay(displayId: Long): Boolean
 
     /**
+     * 被控端：推流中切换是否把光标画进画面。主控端声明自己绘制光标（`caps.drawsCursor`）后关掉，免得画面里再有一个
+     * 慢半拍的光标。不阻塞；未推流或连接已关闭返回 false。
+     */
+    fun showVideoSenderCursor(show: Boolean): Boolean
+
+    /**
      * 主控端：开始接收并解码，不改变渲染目标（会话层在连接建立后调用）；已设置过渲染目标时直接渲染到它。
      * 已开始时什么也不做。
      */
@@ -286,7 +315,7 @@ enum class VideoSource {
 
 /**
  * 推流的起始参数；会话中由画质控制按档位调整（[RtcPeer.setVideoSenderTarget]，docs/04 §3）。
- * [showCursor]：gorc-cursor 通道实现之前先把光标画进画面，主控端才看得到远端光标。
+ * [showCursor]：先把光标画进画面（主控端可能是不会自己画光标的旧版本），收到主控端的 `caps.drawsCursor` 后再关掉。
  */
 data class VideoSenderConfig(
     val source: VideoSource = VideoSource.SCREEN,

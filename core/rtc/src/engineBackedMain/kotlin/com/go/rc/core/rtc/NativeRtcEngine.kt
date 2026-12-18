@@ -1,6 +1,7 @@
 package com.go.rc.core.rtc
 
 import com.go.rc.core.engine.EngineChannelSpec
+import com.go.rc.core.engine.EngineCursor
 import com.go.rc.core.engine.EngineException
 import com.go.rc.core.engine.EngineIceServer
 import com.go.rc.core.engine.EngineInput
@@ -53,6 +54,8 @@ internal class NativeRtcEngine(
 
     override val inputInjector: InputInjector? by lazy { engine.input?.let(::NativeInputInjector) }
 
+    override val cursorReader: CursorReader? by lazy { engine.cursor?.let(::NativeCursorReader) }
+
     override fun displays(): List<DisplayDescriptor> =
         try {
             engine.displays().orEmpty().map {
@@ -61,6 +64,26 @@ internal class NativeRtcEngine(
         } catch (error: EngineException) {
             log.w(error) { "枚举显示器失败" }
             emptyList()
+        }
+}
+
+/** 以显示器刷新率调用：失败不逐次记日志，只返回 null。 */
+private class NativeCursorReader(
+    private val cursor: EngineCursor,
+) : CursorReader {
+    override fun state(displayId: Long): CursorSample? =
+        try {
+            cursor.state(displayId)?.let { CursorSample(it.visible, it.x, it.y, it.shapeId) }
+        } catch (_: EngineException) {
+            null
+        }
+
+    override fun shape(shapeId: Long): ByteArray? =
+        try {
+            cursor.shape(shapeId)
+        } catch (error: EngineException) {
+            log.w(error) { "取光标形状失败" }
+            null
         }
 }
 
@@ -192,6 +215,19 @@ private class NativeRtcPeer(
             false // 与 close 并发
         } catch (error: EngineException) {
             log.w(error) { "切换采集的显示器失败" }
+            false
+        }
+    }
+
+    override fun showVideoSenderCursor(show: Boolean): Boolean {
+        if (closed.load()) return false
+        return try {
+            peer.showVideoSenderCursor(show)
+            true
+        } catch (_: IllegalStateException) {
+            false // 与 close 并发
+        } catch (error: EngineException) {
+            log.w(error) { "切换画面里的光标失败" }
             false
         }
     }

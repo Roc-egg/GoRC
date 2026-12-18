@@ -352,6 +352,32 @@ jint videoSenderSelectDisplay(JNIEnv *, jclass, jlong handle, jlong displayId) {
 
 jint inputSetDisplay(JNIEnv *, jclass, jlong displayId) { return gorc_input_set_display(static_cast<int64_t>(displayId)); }
 
+// 光标（docs/04 §7 光标分离）：被控端以显示器刷新率读取，只写一个 4 元素的 int 数组，不分配 Java 对象。
+jint cursorState(JNIEnv *env, jclass, jlong displayId, jintArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 4) return GORC_ERR_INVALID_ARGUMENT;
+    gorc_cursor_state state{};
+    const int result = gorc_cursor_get_state(static_cast<int64_t>(displayId), &state);
+    if (result != GORC_OK) return result;
+    const jint values[4] = {state.visible, state.x, state.y, static_cast<jint>(state.shape_id)};
+    env->SetIntArrayRegion(out, 0, 4, values);
+    return GORC_OK;
+}
+
+// 形状只在变化时取一次：成功返回对象长度。
+jint cursorCopyShape(JNIEnv *env, jclass, jint shapeId, jbyteArray out) {
+    if (out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    std::vector<uint8_t> buffer(static_cast<size_t>(env->GetArrayLength(out)));
+    size_t length = 0;
+    const int result = gorc_cursor_copy_shape(static_cast<uint32_t>(shapeId), buffer.data(), buffer.size(), &length);
+    if (result != GORC_OK) return result;
+    env->SetByteArrayRegion(out, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte *>(buffer.data()));
+    return static_cast<jint>(length);
+}
+
+jint videoSenderShowCursor(JNIEnv *, jclass, jlong handle, jboolean show) {
+    return gorc_video_sender_show_cursor(fromHandle(handle)->peer, show ? 1 : 0);
+}
+
 jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
     return gorc_screen_capture_permission(request ? 1 : 0);
 }
@@ -404,6 +430,9 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(displayList, "([J[I[[B)I"),
     GORC_NATIVE(videoSenderSelectDisplay, "(JJ)I"),
     GORC_NATIVE(inputSetDisplay, "(J)I"),
+    GORC_NATIVE(cursorState, "(J[I)I"),
+    GORC_NATIVE(cursorCopyShape, "(I[B)I"),
+    GORC_NATIVE(videoSenderShowCursor, "(JZ)I"),
     GORC_NATIVE(screenCapturePermission, "(Z)I"),
     GORC_NATIVE(inputPermission, "(Z)I"),
     GORC_NATIVE(inputPointer, "(III)I"),

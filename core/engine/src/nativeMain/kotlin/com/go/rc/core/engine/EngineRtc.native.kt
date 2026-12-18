@@ -4,6 +4,9 @@ import cnames.structs.gorc_peer
 import com.go.rc.core.engine.cinterop.gorc_channel_buffered_amount
 import com.go.rc.core.engine.cinterop.gorc_channel_send
 import com.go.rc.core.engine.cinterop.gorc_channel_spec
+import com.go.rc.core.engine.cinterop.gorc_cursor_copy_shape
+import com.go.rc.core.engine.cinterop.gorc_cursor_get_state
+import com.go.rc.core.engine.cinterop.gorc_cursor_state
 import com.go.rc.core.engine.cinterop.gorc_display_info
 import com.go.rc.core.engine.cinterop.gorc_display_list
 import com.go.rc.core.engine.cinterop.gorc_free
@@ -33,6 +36,7 @@ import com.go.rc.core.engine.cinterop.gorc_video_sender_get_state
 import com.go.rc.core.engine.cinterop.gorc_video_sender_request_keyframe
 import com.go.rc.core.engine.cinterop.gorc_video_sender_select_display
 import com.go.rc.core.engine.cinterop.gorc_video_sender_set_target
+import com.go.rc.core.engine.cinterop.gorc_video_sender_show_cursor
 import com.go.rc.core.engine.cinterop.gorc_video_sender_start
 import com.go.rc.core.engine.cinterop.gorc_video_sender_state
 import com.go.rc.core.engine.cinterop.gorc_video_sender_stop
@@ -115,6 +119,15 @@ private object CinteropEngineRtc : EngineRtc {
 
     override val input: EngineInput? by lazy {
         if (gorc_input_permission(0) == GORC_ERR_NOT_SUPPORTED) null else CinteropEngineInput
+    }
+
+    override val cursor: EngineCursor? by lazy {
+        val supported =
+            memScoped {
+                val state = alloc<gorc_cursor_state>()
+                gorc_cursor_get_state(0L, state.ptr) != GORC_ERR_NOT_SUPPORTED
+            }
+        if (supported) CinteropEngineCursor else null
     }
 
     override fun displays(): List<EngineDisplay>? =
@@ -275,6 +288,10 @@ private class CinteropEnginePeer(
         guard.use { checkRtcResult(gorc_video_sender_select_display(peer, displayId), "切换采集的显示器") }
     }
 
+    override fun showVideoSenderCursor(show: Boolean) {
+        guard.use { checkRtcResult(gorc_video_sender_show_cursor(peer, if (show) 1 else 0), "切换画面里的光标") }
+    }
+
     override fun startVideoReceiver(renderTarget: Long) {
         guard.use { checkRtcResult(gorc_video_receiver_start(peer, renderTarget.toCPointer<CPointed>()), "开始视频接收") }
     }
@@ -394,4 +411,26 @@ private object CinteropEngineInput : EngineInput {
     override fun reset(): Int = gorc_input_reset()
 
     override fun setDisplay(displayId: Long): Int = gorc_input_set_display(displayId)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private object CinteropEngineCursor : EngineCursor {
+    override fun state(displayId: Long): EngineCursorState? =
+        memScoped {
+            val state = alloc<gorc_cursor_state>()
+            val result = gorc_cursor_get_state(displayId, state.ptr)
+            if (result == GORC_ERR_NOT_FOUND) return@memScoped null
+            checkRtcResult(result, "读取光标")
+            EngineCursorState(state.visible != 0, state.x, state.y, state.shape_id.toLong())
+        }
+
+    override fun shape(shapeId: Long): ByteArray? =
+        memScoped {
+            val buffer = allocArray<UByteVar>(CURSOR_SHAPE_MAX_LENGTH)
+            val length = alloc<size_tVar>()
+            val result = gorc_cursor_copy_shape(shapeId.toUInt(), buffer, CURSOR_SHAPE_MAX_LENGTH.convert(), length.ptr)
+            if (result == GORC_ERR_NOT_FOUND) return@memScoped null
+            checkRtcResult(result, "复制光标形状")
+            buffer.reinterpret<ByteVar>().readBytes(length.value.toInt())
+        }
 }

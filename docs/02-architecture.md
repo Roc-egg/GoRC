@@ -146,14 +146,14 @@ GoRC/
 - 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
 - ADR-023 P4 的实现（先走通、再优化）：
   - 推流中调整参数（docs/04 §3.6）：采集线程在每轮循环开始时应用新参数——尺寸变化只重建缩放转换与编码器（桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时经 `CODECAPI_AVEncCommonMeanBitRate` 直接修改（编码器不支持时重建）。显卡视频处理器转换失败过一次后，之后改尺寸也直接走 CPU。
-  - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（`gorc-cursor` 通道实现前与 macOS 的 `showsCursor=true` 一致）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 读回系统内存 → Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
+  - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（主控端声明自己绘制光标后不再画，docs/04 §7 光标分离）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 读回系统内存 → Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
   - 接收：解码线程上 Media Foundation 同步 H.264 解码 MFT（低延迟模式，系统内存 NV12）→ 暂存纹理上传 → D3D11 视频处理器等比缩放并转 BGRA → `Present(0, 0)`；窗口缩放时即使画面静止也在 100 ms 内按新尺寸重画。没有渲染目标时只解码。
   - 视频处理器对纹理的要求因驱动而异（首次真机测试即遇到 `E_INVALIDARG`）：接收端输出视图建不起来就经中间纹理再复制，输入视图建不起来就换纹理绑定标志（DECODER → SHADER_RESOURCE → RENDER_TARGET → 无），仍失败退回 CPU 缩放与颜色转换；采集端失败同样退回 CPU 转换。失败的步骤与 HRESULT 记日志，后续按机型针对性优化。
   - `mfplat.dll` 延迟加载并在运行时探测：Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失，此时视频接口返回 `GORC_ERR_NOT_SUPPORTED`，引擎其余功能照常。
   - 后续优化（延迟闸门阶段）：硬件编码 MFT（异步、D3D11 纹理直接输入，省去读回）、DXVA 解码直出纹理、可等待交换链。
 
 **macOS**
-- 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。起始参数为长边 ≤ 1920、60 fps、12 Mbps，会话中按画质档位调整（docs/04 §3.6）：改码率直接设编码会话属性；改尺寸或帧率用 `updateConfiguration` 更新采集，编码器跟随实际送来的缓冲尺寸重建，配置生效前的旧尺寸帧照常编码；`gorc-cursor` 通道实现前 `showsCursor=true`（光标画进画面），之后改为 false。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
+- 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。起始参数为长边 ≤ 1920、60 fps、12 Mbps，会话中按画质档位调整（docs/04 §3.6）：改码率直接设编码会话属性；改尺寸或帧率用 `updateConfiguration` 更新采集，编码器跟随实际送来的缓冲尺寸重建，配置生效前的旧尺寸帧照常编码；起始 `showsCursor=true`（光标画进画面），主控端声明自己绘制光标后改为 false（docs/04 §7 光标分离）。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。
 - 编码：VideoToolbox H.264（`EnableLowLatencyRateControl`、`RealTime`、禁止帧重排即无 B 帧、GOP 无限长只按需出 IDR），输出由 AVCC 改写为 Annex-B，关键帧前带 SPS/PPS，送 libdatachannel 的 `H264RtpPacketizer`（另挂 `RtcpSrReporter`、`RtcpNackResponder`、`PliHandler`）。HEVC 以系统实际支持为准（后续）。
 - 解码与呈现：`H264RtpDepacketizer` 组帧 → 专用串行队列上的 `VTDecompressionSession`（硬件、实时）→ NV12 IOSurface 以 `DisplayImmediately` 送 `AVSampleBufferDisplayLayer`；从关键帧起播，等待关键帧期间与解码失败时丢帧并发 PLI（间隔 ≥ 300 ms）。`CAMetalLayer` 呈现（可关垂直同步）作为后续延迟优化项。
 - 输入：`CGEventPost`，需要“辅助功能”授权；屏幕采集需要“屏幕录制”授权，引导用户到系统设置开启。

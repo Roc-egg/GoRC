@@ -120,6 +120,23 @@ internal object EngineRtcJni {
 
     @JvmStatic external fun inputSetDisplay(displayId: Long): Int
 
+    /** out：visible、x、y、shapeId（无符号 32 位按 Int 存放）。 */
+    @JvmStatic external fun cursorState(
+        displayId: Long,
+        out: IntArray,
+    ): Int
+
+    /** 成功返回对象长度，失败返回错误码。 */
+    @JvmStatic external fun cursorCopyShape(
+        shapeId: Int,
+        out: ByteArray,
+    ): Int
+
+    @JvmStatic external fun videoSenderShowCursor(
+        handle: Long,
+        show: Boolean,
+    ): Int
+
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
 
@@ -242,7 +259,31 @@ private object JniEngineRtc : EngineRtc {
         }
     }
 
+    override val cursor: EngineCursor? by lazy {
+        if (EngineRtcJni.cursorState(0L, IntArray(CURSOR_INTS)) == GORC_ERR_NOT_SUPPORTED) null else JniEngineCursor
+    }
+
     private const val DISPLAY_INTS = 7
+}
+
+private const val CURSOR_INTS = 4
+
+private object JniEngineCursor : EngineCursor {
+    override fun state(displayId: Long): EngineCursorState? {
+        val out = IntArray(CURSOR_INTS)
+        val result = EngineRtcJni.cursorState(displayId, out)
+        if (result == GORC_ERR_NOT_FOUND) return null
+        checkRtcResult(result, "读取光标")
+        return EngineCursorState(out[0] != 0, out[1], out[2], out[3].toLong() and 0xFFFF_FFFFL)
+    }
+
+    override fun shape(shapeId: Long): ByteArray? {
+        val buffer = ByteArray(CURSOR_SHAPE_MAX_LENGTH)
+        val length = EngineRtcJni.cursorCopyShape(shapeId.toInt(), buffer)
+        if (length == GORC_ERR_NOT_FOUND) return null
+        checkRtcResult(length, "复制光标形状")
+        return buffer.copyOf(length)
+    }
 }
 
 private object JniEngineInput : EngineInput {
@@ -367,6 +408,10 @@ private class JniEnginePeer(
 
     override fun selectVideoSenderDisplay(displayId: Long) {
         guard.use { checkRtcResult(EngineRtcJni.videoSenderSelectDisplay(handle, displayId), "切换采集的显示器") }
+    }
+
+    override fun showVideoSenderCursor(show: Boolean) {
+        guard.use { checkRtcResult(EngineRtcJni.videoSenderShowCursor(handle, show), "切换画面里的光标") }
     }
 
     override fun startVideoReceiver(renderTarget: Long) {

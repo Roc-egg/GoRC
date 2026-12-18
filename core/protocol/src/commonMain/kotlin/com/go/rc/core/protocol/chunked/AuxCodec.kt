@@ -83,6 +83,13 @@ object AuxCodec {
     }
 }
 
+/** 拼好的一个对象：[kind] 保留原始数值；光标形状的 [transferId] 就是它的 shapeId（docs/03 §9.4）。 */
+class AuxObject(
+    val kind: Int,
+    val transferId: Long,
+    val data: ByteArray,
+)
+
 /**
  * 把块拼回对象。通道可靠有序，同一时间只有一个对象在传：transferId 变了就丢弃未完成的旧对象重新开始；
  * 总长前后不一致、累计超过总长或超过 [maxObjectSize]、最后一块到达时长度不对，整个对象丢弃。
@@ -98,8 +105,8 @@ class AuxAssembler(
     private var received = 0
     private var broken = false
 
-    /** 收到一块；对象完整时返回（类型原始数值, 内容），否则返回 null。 */
-    fun accept(chunk: AuxChunk): Pair<Int, ByteArray>? {
+    /** 收到一块；对象完整时返回它，否则返回 null。 */
+    fun accept(chunk: AuxChunk): AuxObject? {
         if (chunk.transferId != transferId) start(chunk)
         if (!broken && (chunk.kind != kind || chunk.totalLength != totalLength || received + chunk.data.size > totalLength)) {
             broken = true
@@ -110,7 +117,7 @@ class AuxAssembler(
         }
         if (!chunk.last) return null
         val complete = !broken && received.toLong() == totalLength
-        val result = if (complete) kind to buffer else null
+        val result = if (complete) AuxObject(kind, chunk.transferId, buffer) else null
         reset()
         return result
     }

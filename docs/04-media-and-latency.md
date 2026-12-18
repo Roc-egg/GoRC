@@ -142,7 +142,11 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 
 - **变化驱动**：画面静止时不编码新帧，只每秒发 1 帧保活；有变化时按目标帧率采集。DXGI 用脏矩形、ScreenCaptureKit 用帧状态（`SCFrameStatus.idle`）判断。
 - **静止细化（V1.x）**：画面静止 300 ms 后，以更低 QP 再编码一帧，提升静态文字清晰度。
-- **光标分离**：采集时不绘制光标；光标位置以显示器刷新率经 `gorc-cursor` 通道发送，形状变化时经 `gorc-aux` 发送，主控端本地绘制。`gorc-cursor` 实现之前（ADR-023 P2）macOS 被控端先把光标画进画面（`show_cursor`），主控端才能看到远端光标。
+- **光标分离**：主控端本地绘制被控端的光标，指针移动不必等一个往返加编解码才在画面上看到。
+  - 协商：被控端先把光标画进画面（主控端可能是不会画光标的旧版本）；主控端在 `caps.drawsCursor` 声明自己绘制后，被控端用 `gorc_video_sender_show_cursor` 关掉（macOS 经 `updateConfiguration` 改 `showsCursor`，Windows 不再用 GDI 画），并开始约 60 次/秒读取光标（`gorc_cursor_get_state`），位置变化经 `gorc-cursor`、新形状经 `gorc-aux` 发送（docs/03 §9.3、§9.4）。
+  - 被控端读取：macOS 位置取 `CGEventCreate(NULL)` 的位置，形状取 `NSCursor.currentSystemCursor`（AppKit，在主线程上读，每秒最多 20 次，按显示器像素密度画成预乘 RGBA）；Windows 用 `GetCursorInfo`，形状在句柄变化时经 `GetIconInfo` 转换，单色光标的“反色”像素画成黑色并描白边。动画光标只取第一帧。
+  - 主控端绘制：桌面只在操控时绘制——把画面上本机指针的形状换成远端形状（本机指针就是远端指针，位置零延迟），隐藏时换成透明光标；仅查看时不声明 `drawsCursor`，由被控端画进画面。移动端（B8）总是绘制，在画面上按远端位置叠加。
+  - 已知限制：macOS 被控端读不到“打字时系统临时隐藏光标”的状态，光标照常显示。
 - **颜色**：GPU 着色器把 BGRA 转为 NV12，BT.709 limited range；V1 不支持 HDR（HDR 屏幕按 SDR 色调映射）。
 - **多显示器**：V1 一次只传一块显示器，切换时重建采集与编码并发 IDR。被控端在 `gorc-control` 打开时与显示器变化（插拔、改分辨率，每 2 秒复查）时发 `displays`；主控端选中后发 `select-display`，被控端改采集的显示器（`gorc_video_sender_select_display`）并把输入坐标映射到它（`gorc_input_set_display`），再按新显示器的原始尺寸重算画质目标（§3.6）。所看的显示器被拔掉时退回主显示器。
   - macOS：`SCStream` 的 `updateContentFilter` 与 `updateConfiguration` 换显示器与输出尺寸，完成后下一帧编为关键帧；显示器 id 为 `CGDirectDisplayID`，名称取 `NSScreen.localizedName`。

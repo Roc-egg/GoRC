@@ -10,6 +10,10 @@ import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.realtime.PointerButton
+import com.go.rc.core.protocol.realtime.RealtimeEvent
+import com.go.rc.core.protocol.realtime.RealtimeFrame
+import com.go.rc.core.rtc.CursorReader
+import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.RtcEngine
@@ -36,7 +40,7 @@ import kotlin.test.fail
 /**
  * 主路径（ADR-023 P1/P2）在一个进程里走一遍：握手 → 经 Sealed 交换 SDP 与候选 → WebRTC 建链 → DTLS 指纹核对 →
  * 被控端推合成画面 → 主控端解码 → 主控端切换画质、被控端按档位调整推流并回报（gorc-control）→ 主控端发键鼠、被控端收到（P3）
- * → 双向同步剪贴板文本（gorc-aux）。
+ * → 双向同步剪贴板文本（gorc-aux）→ 主控端声明自己绘制光标后收到被控端的光标位置与形状（gorc-cursor、gorc-aux）。
  * 只绑 127.0.0.1（本机 TUN 代理会让主机候选互不相通），不需要屏幕录制权限。
  */
 class PeerLinkTest {
@@ -49,6 +53,7 @@ class PeerLinkTest {
             val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
 
             val injector = RecordingInjector()
+            val cursorReader = FakeCursorReader()
             // 会话开始前就在剪贴板里的内容不同步（可能是密码）。
             val controllerClipboard = FakeClipboard("会话前主控端复制的")
             val controlledClipboard = FakeClipboard("会话前被控端复制的")
@@ -63,6 +68,7 @@ class PeerLinkTest {
                     injector,
                     local = LocalCapabilities(DevicePlatform.MACOS),
                     clipboard = controlledClipboard,
+                    cursorReader = cursorReader,
                 )
             val controllerLink =
                 PeerLink(
@@ -71,7 +77,8 @@ class PeerLinkTest {
                     emptyList(),
                     LOOPBACK,
                     env.scope,
-                    local = LocalCapabilities(DevicePlatform.WINDOWS, 60),
+                    // 桌面主控：只在操控时绘制光标，这个会话授予了 control。
+                    local = LocalCapabilities(DevicePlatform.WINDOWS, 60, CursorDrawing.WHILE_CONTROLLING),
                     clipboard = controllerClipboard,
                 )
             // 控制通道打开前设置的画质偏好在打开时发出（只保留最后一次）。
@@ -145,6 +152,15 @@ class PeerLinkTest {
             assertEquals(listOf("主控端复制的 😀"), controlledClipboard.written.toList())
             assertEquals(listOf(longText), controllerClipboard.written.toList())
 
+            // 光标（docs/04 §7）：形状经 gorc-aux 到达并按编号缓存，位置经 gorc-cursor 跟随变化；被控端没有远端光标。
+            val cursor = withTimeout(5_000) { controllerLink.remoteCursor.first { it?.shape != null } }!!
+            assertEquals(1000 to 2000, cursor.x to cursor.y)
+            assertEquals(FakeCursorReader.SHAPE_ID, cursor.shape?.id)
+            assertEquals(listOf(2, 1, 1, 0), cursor.shape!!.let { listOf(it.width, it.height, it.hotX, it.hotY) })
+            cursorReader.sample = CursorSample(false, 3000, 4000, FakeCursorReader.SHAPE_ID)
+            withTimeout(5_000) { controllerLink.remoteCursor.first { it?.x == 3000 && it.visible.not() } }
+            assertNull(controlledLink.remoteCursor.value)
+
             session.close()
             assertEquals(CloseReason.REMOTE_HANGUP, withTimeout(5_000) { controlled.ended.first { it != null } })
             withTimeout(5_000) { controllerLink.state.first { it == LinkState.Closed } }
@@ -172,6 +188,7 @@ class PeerLinkTest {
                     RecordingInjector(),
                     local = LocalCapabilities(DevicePlatform.MACOS),
                     clipboard = controlledClipboard,
+                    cursorReader = FakeCursorReader(),
                 )
             val controllerLink =
                 PeerLink(
@@ -180,7 +197,8 @@ class PeerLinkTest {
                     emptyList(),
                     LOOPBACK,
                     env.scope,
-                    local = LocalCapabilities(DevicePlatform.WINDOWS),
+                    // 移动端那样总是绘制：没有剪贴板权限时光标形状也照样经 gorc-aux 到达。
+                    local = LocalCapabilities(DevicePlatform.ANDROID, cursor = CursorDrawing.ALWAYS),
                     clipboard = controllerClipboard,
                 )
             withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
@@ -189,6 +207,7 @@ class PeerLinkTest {
             controlledClipboard.current = "也不该过来"
             delay(1_500)
             assertTrue(controlledClipboard.written.isEmpty() && controllerClipboard.written.isEmpty(), "没有授予 clipboard 时不应同步")
+            withTimeout(5_000) { controllerLink.remoteCursor.first { it?.shape != null } }
             session.close()
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
@@ -232,6 +251,32 @@ class PeerLinkTest {
     }
 
     @Test
+    fun cursorShapesAreValidatedAndStalePositionsDropped() {
+        val valid = FakeCursorReader().shapeBytes
+        assertNotNull(CursorShape.decode(1, valid))
+        assertNull(CursorShape.decode(1, valid.copyOf(valid.size - 1)), "长度与尺寸不符")
+        assertNull(CursorShape.decode(1, byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0)), "宽度为 0")
+        assertNull(CursorShape.decode(1, byteArrayOf(1, 1, 1, 0, 0, 0, 0, 0) + ByteArray(257 * 4)), "宽度超过 256")
+        // 热点超出图像时收进图像内。
+        val hot = byteArrayOf(1, 0, 1, 0, 9, 0, 9, 0) + ByteArray(4)
+        assertEquals(0 to 0, CursorShape.decode(1, hot)!!.let { it.hotX to it.hotY })
+
+        val tracker = RemoteCursorTracker()
+
+        fun frame(
+            sequence: Int,
+            x: Int,
+        ) = RealtimeFrame(sequence, 0, RealtimeEvent.CursorPosition(x, 0, true, 5))
+        assertTrue(tracker.onFrame(frame(0xFFFF, 10)))
+        assertTrue(tracker.onFrame(frame(0, 20)), "序号回绕后仍是新的")
+        assertTrue(!tracker.onFrame(frame(0xFFFE, 30)), "乱序到达的旧位置丢弃")
+        assertNull(tracker.current(2f)!!.shape, "形状还没到")
+        assertTrue(tracker.onShape(5, valid), "正在用的形状到了要刷新")
+        assertEquals(20, tracker.current(2f)!!.x)
+        assertEquals(2f, tracker.current(2f)!!.scale)
+    }
+
+    @Test
     fun fingerprintParsingIsCaseAndWhitespaceInsensitive() {
         val sdp = "v=0\r\na=fingerprint:sha-256 AB:CD:EF\r\nm=application 9\r\na=fingerprint:SHA-256  ab:cd:ef\r\n"
         assertEquals(setOf("sha-256 ab:cd:ef"), sdpFingerprints(sdp))
@@ -266,6 +311,20 @@ class PeerLinkTest {
         override fun writeText(text: String) {
             written += text
             current = text
+        }
+    }
+
+    /** 假光标：固定一个 2×1 的形状，位置由测试改 [sample]。 */
+    private class FakeCursorReader : CursorReader {
+        @Volatile var sample = CursorSample(true, 1000, 2000, SHAPE_ID)
+        val shapeBytes = byteArrayOf(2, 0, 1, 0, 1, 0, 0, 0) + ByteArray(2 * 1 * 4) { 0x40 }
+
+        override fun state(displayId: Long) = sample
+
+        override fun shape(shapeId: Long) = if (shapeId == SHAPE_ID) shapeBytes else null
+
+        companion object {
+            const val SHAPE_ID = 0xCAFEBABEL
         }
     }
 

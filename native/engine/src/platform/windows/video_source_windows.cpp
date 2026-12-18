@@ -5,7 +5,8 @@
 //   → 读回系统内存 → H.264 编码。
 // - 变化驱动：桌面复制只在画面或光标变化时给帧；按目标帧率限速，静止时用最后一帧每秒重编一次保活，
 //   收到关键帧请求时立即重编，接收端随时可以起播。
-// - 光标：桌面复制的画面不含光标。gorc-cursor 通道实现之前（与 macOS 的 showsCursor 一致）用 GDI 画进画面。
+// - 光标：桌面复制的画面不含光标。主控端声明自己绘制光标（docs/04 §7 光标分离）之前用 GDI 画进画面，
+//   之后（showCursor 关闭）不画，光标移动也不触发重编。
 // - 桌面切换（UAC 安全桌面、锁屏）、分辨率变化、全屏独占程序会让复制失效（ACCESS_LOST）：重新打开，
 //   尺寸变了就重建转换与编码器（新关键帧带新的 SPS，接收端自动跟上）。
 // - 显卡不支持视频处理器时退回 CPU 缩放与颜色转换（就近采样），保证虚拟机等环境也能出画面。
@@ -375,6 +376,11 @@ private:
             options_.maxLongSide = next->maxLongSide;
             options_.fps = next->fps;
             options_.bitrateKbps = next->bitrateKbps;
+            // 光标改由主控端本地绘制（或反过来）：当前画面按新设置重编一次，静止时也不会留着旧光标。
+            if (next->showCursor != options_.showCursor) {
+                options_.showCursor = next->showCursor;
+                dirty_ = hasImage_;
+            }
         }
         if (display && *display != targetDisplay_) {
             // 换显示器：按新显示器与当前参数整体重开（尺寸不同时重建编码器），下一帧为关键帧。
@@ -455,8 +461,9 @@ private:
                 }
                 resource.Reset();
                 duplication_->ReleaseFrame();
-                // 画面或光标变了都要重编（光标是我们自己画进去的）。
-                if (hasImage_ && (info.LastPresentTime.QuadPart != 0 || info.LastMouseUpdateTime.QuadPart != 0)) {
+                // 画面变了要重编；光标画进画面时，光标动了也要重编（光标由主控端本地绘制时不必）。
+                const bool cursorMoved = options_.showCursor && info.LastMouseUpdateTime.QuadPart != 0;
+                if (hasImage_ && (info.LastPresentTime.QuadPart != 0 || cursorMoved)) {
                     dirty_ = true;
                 }
             } else if (hr != DXGI_ERROR_WAIT_TIMEOUT) {

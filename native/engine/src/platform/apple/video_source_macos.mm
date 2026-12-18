@@ -281,19 +281,23 @@ void ScreenSource::applyOptions(const SenderOptions &next) {
     if (stopped_.load()) return;
     const bool fpsChanged = next.fps != options_.fps;
     const bool bitrateChanged = next.bitrateKbps != options_.bitrateKbps;
+    const bool cursorChanged = next.showCursor != options_.showCursor;
     options_.maxLongSide = next.maxLongSide;
     options_.fps = next.fps;
     options_.bitrateKbps = next.bitrateKbps;
+    options_.showCursor = next.showCursor;
     int width = 0;
     int height = 0;
     fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, width, height);
     const bool resized = width != captureWidth_ || height != captureHeight_;
-    if ((resized || fpsChanged) && stream_ != nil) {
+    if ((resized || fpsChanged || cursorChanged) && stream_ != nil) {
         captureWidth_ = width;
         captureHeight_ = height;
         configuration_.width = static_cast<size_t>(width);
         configuration_.height = static_cast<size_t>(height);
         configuration_.minimumFrameInterval = CMTimeMake(1, options_.fps);
+        // 光标改由主控端本地绘制时不再画进画面（docs/04 §7 光标分离）；画面静止时下一次保活帧即不带光标。
+        configuration_.showsCursor = options_.showCursor ? YES : NO;
         // 完成回调不引用 this：它可能在视频源释放之后才到。
         [stream_ updateConfiguration:configuration_
                    completionHandler:^(NSError *error) {

@@ -25,16 +25,17 @@ class AuxCodecTest {
         val results = chunks.map { assembler.accept(assertNotNull(AuxCodec.decode(it))) }
         assertNull(results[0])
         assertNull(results[1])
-        val (kind, content) = assertNotNull(results[2])
-        assertEquals(AuxKind.CLIPBOARD_TEXT.code, kind)
-        assertContentEquals(data, content)
+        val complete = assertNotNull(results[2])
+        assertEquals(AuxKind.CLIPBOARD_TEXT.code, complete.kind)
+        assertEquals(7L, complete.transferId)
+        assertContentEquals(data, complete.data)
     }
 
     @Test
     fun emptyObjectIsOneChunk() {
         val chunks = AuxCodec.split(AuxKind.CLIPBOARD_TEXT, 1, ByteArray(0))
         assertEquals(1, chunks.size)
-        val (_, content) = assertNotNull(AuxAssembler().accept(assertNotNull(AuxCodec.decode(chunks.single()))))
+        val content = assertNotNull(AuxAssembler().accept(assertNotNull(AuxCodec.decode(chunks.single())))).data
         assertEquals(0, content.size)
     }
 
@@ -60,12 +61,12 @@ class AuxCodecTest {
         val assembler = AuxAssembler()
         assertNull(assembler.accept(first))
         val other = assertNotNull(AuxCodec.decode(AuxCodec.split(AuxKind.CLIPBOARD_TEXT, 10, byteArrayOf(5)).single()))
-        assertContentEquals(byteArrayOf(5), assertNotNull(assembler.accept(other)).second)
+        assertContentEquals(byteArrayOf(5), assertNotNull(assembler.accept(other)).data)
 
         // 超过接收方上限的对象整体丢弃，之后的对象不受影响。
         val small = AuxAssembler(maxObjectSize = 4)
         AuxCodec.split(AuxKind.CLIPBOARD_TEXT, 11, payload(8)).forEach { assertNull(small.accept(assertNotNull(AuxCodec.decode(it)))) }
         val ok = assertNotNull(AuxCodec.decode(AuxCodec.split(AuxKind.CLIPBOARD_TEXT, 12, payload(4)).single()))
-        assertContentEquals(payload(4), assertNotNull(small.accept(ok)).second)
+        assertContentEquals(payload(4), assertNotNull(small.accept(ok)).data)
     }
 }

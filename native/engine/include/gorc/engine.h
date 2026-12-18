@@ -376,7 +376,7 @@ typedef struct gorc_video_sender_config {
     int max_long_side; /* 长边上限（像素），≤ 0 取 1920 */
     int fps;           /* ≤ 0 取 60 */
     int bitrate_kbps;  /* ≤ 0 取 12000 */
-    int show_cursor;   /* 非 0：光标画进画面（gorc-cursor 通道实现之前的过渡做法） */
+    int show_cursor;   /* 非 0：光标画进画面；主控端本地绘制光标后用 gorc_video_sender_show_cursor 关掉 */
 } gorc_video_sender_config;
 
 /**
@@ -524,6 +524,46 @@ GORC_API int gorc_video_sender_select_display(gorc_peer *peer, int64_t display_i
  * 显示器不存在返回 GORC_ERR_NOT_FOUND（映射不变）；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
  */
 GORC_API int gorc_input_set_display(int64_t display_id);
+
+/* ==================================================================================================
+ * 光标分离（被控端，docs/04 §7；gorc-cursor 与 gorc-aux 光标形状，docs/03 §9.3、§9.4）
+ *
+ * 主控端在本地绘制被控端的光标：被控端按显示器刷新率读取光标位置与形状编号经 gorc-cursor 发送，
+ * 形状变化时把形状对象经 gorc-aux 发一次，主控端按编号缓存。主控端声明会自己画光标后，
+ * 被控端用 gorc_video_sender_show_cursor 让采集不再把光标画进画面。
+ * ================================================================================================== */
+
+/** 光标形状的最大宽高（像素）。 */
+#define GORC_CURSOR_MAX_SIZE 256
+/** 形状对象：u16 width, u16 height, u16 hot_x, u16 hot_y（小端）+ RGBA8 预乘像素，按行从上到下。 */
+#define GORC_CURSOR_SHAPE_HEADER_LENGTH 8
+#define GORC_CURSOR_SHAPE_MAX_LENGTH (GORC_CURSOR_SHAPE_HEADER_LENGTH + GORC_CURSOR_MAX_SIZE * GORC_CURSOR_MAX_SIZE * 4)
+
+typedef struct gorc_cursor_state {
+    int visible;       /* 非 0：光标显示着，且在 display_id 这块显示器上 */
+    int x;             /* 相对该显示器的归一化坐标 0–65535（与 gorc_input_pointer 互逆）；不在其上时取最近的边缘 */
+    int y;
+    uint32_t shape_id; /* 当前形状对象 SHA-256 的前 4 字节（小端）；0 表示还没有取到形状 */
+} gorc_cursor_state;
+
+/**
+ * 读取光标位置与当前形状编号，可以从任意线程以显示器刷新率调用（只读系统状态，几微秒）。
+ * 形状在后台按需更新（macOS 在主线程上读系统光标），编号变化后用 gorc_cursor_copy_shape 取形状对象。
+ * 显示器不存在返回 GORC_ERR_NOT_FOUND；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_cursor_get_state(int64_t display_id, gorc_cursor_state *out);
+
+/**
+ * 复制编号为 shape_id 的形状对象（引擎保留最近的几个形状）。*length 为对象长度；capacity 不够时返回
+ * GORC_ERR_BUFFER_TOO_SMALL（*length 仍给出所需长度），已不在缓存里返回 GORC_ERR_NOT_FOUND。
+ */
+GORC_API int gorc_cursor_copy_shape(uint32_t shape_id, uint8_t *out, size_t capacity, size_t *length);
+
+/**
+ * 被控端：推流中切换是否把光标画进画面（gorc_video_sender_config.show_cursor 的运行时版本）。不阻塞，
+ * 采集线程下一次处理时生效并重编当前画面。未推流返回 GORC_ERR_INVALID_STATE。
+ */
+GORC_API int gorc_video_sender_show_cursor(gorc_peer *peer, int show);
 
 #ifdef __cplusplus
 }

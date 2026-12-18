@@ -27,7 +27,30 @@ interface EngineRtc {
 
     /** 可以采集的显示器（engine.h 的 `gorc_display_list`，主显示器在前）；不支持的平台为 null。 */
     fun displays(): List<EngineDisplay>?
+
+    /** 被控端的光标读取（engine.h 的 `gorc_cursor_*`，docs/04 §7 光标分离）；本平台引擎没有实现时为 null。 */
+    val cursor: EngineCursor?
 }
+
+/**
+ * 光标读取（engine.h 的 `gorc_cursor_*`）。[state] 可以以显示器刷新率调用（只读系统状态）；
+ * 形状编号变化后用 [shape] 取形状对象（docs/03 §9.4 的格式）。
+ */
+interface EngineCursor {
+    /** 光标相对 [displayId]（0 为主显示器）的状态；显示器不存在时为 null。 */
+    fun state(displayId: Long): EngineCursorState?
+
+    /** 编号为 [shapeId] 的形状对象；已不在引擎缓存里时为 null。 */
+    fun shape(shapeId: Long): ByteArray?
+}
+
+/** engine.h 的 `gorc_cursor_state`；[shapeId] 为无符号 32 位编号，0 表示还没有取到形状。 */
+data class EngineCursorState(
+    val visible: Boolean,
+    val x: Int,
+    val y: Int,
+    val shapeId: Long,
+)
 
 /** engine.h 的 `gorc_display_info`（docs/04 §7）。 */
 data class EngineDisplay(
@@ -189,6 +212,9 @@ interface EnginePeer {
     /** 被控端：推流中改为采集 [displayId]（0 为主显示器）；不阻塞。显示器不存在、未推流时抛 [EngineException]。 */
     fun selectVideoSenderDisplay(displayId: Long)
 
+    /** 被控端：推流中切换是否把光标画进画面（主控端本地绘制光标时关掉）；不阻塞。未推流时抛 [EngineException]。 */
+    fun showVideoSenderCursor(show: Boolean)
+
     /** 主控端：开始接收并解码；[renderTarget] 为平台图层指针（macOS 为 CALayer *），0 只解码。已开始时只更换渲染目标。 */
     fun startVideoReceiver(renderTarget: Long)
 
@@ -244,6 +270,9 @@ const val PATH_RELAY: Int = 2
 
 /** 一次最多取的显示器数量：再多的显示器桌面也极少见，多出的不列出。 */
 internal const val MAX_DISPLAYS: Int = 16
+
+/** engine.h 的 GORC_CURSOR_SHAPE_MAX_LENGTH：8 字节头 + 256 × 256 × 4。 */
+internal const val CURSOR_SHAPE_MAX_LENGTH: Int = 8 + 256 * 256 * 4
 
 const val VIDEO_SOURCE_SCREEN: Int = 0
 const val VIDEO_SOURCE_TEST_PATTERN: Int = 1

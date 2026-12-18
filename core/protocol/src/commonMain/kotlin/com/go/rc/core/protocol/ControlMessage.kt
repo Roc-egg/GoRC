@@ -22,6 +22,11 @@ sealed interface ControlMessage {
         val displays: List<DisplayInfo> = emptyList(),
         /** 主控端屏幕刷新率，被控端据此限制帧率，避免发出看不到的帧。 */
         val displayRefreshRate: Int? = null,
+        /**
+         * 主控端在本地绘制被控端的光标（收 `gorc-cursor` 与光标形状）：被控端据此不再把光标画进画面并开始发光标位置。
+         * 旧版本没有这个字段，按 false 处理（docs/04 §7 光标分离）。
+         */
+        val drawsCursor: Boolean = false,
     ) : ControlMessage
 
     /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */

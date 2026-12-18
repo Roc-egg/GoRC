@@ -196,6 +196,11 @@ GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, in
     });
 }
 
+GORC_API int gorc_video_sender_show_cursor(gorc_peer *peer, int show) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("切换画面里的光标", [&] { return peer->peer->showVideoSenderCursor(show != 0); });
+}
+
 GORC_API int gorc_display_list(gorc_display_info *out, size_t capacity, size_t *count) {
     if (count == nullptr || (out == nullptr && capacity > 0)) return GORC_ERR_INVALID_ARGUMENT;
     return guarded("枚举显示器", [&] {

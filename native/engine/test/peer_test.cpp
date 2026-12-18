@@ -244,6 +244,38 @@ bool testDisplays() {
     return true;
 }
 
+// 光标读取（docs/04 §7 光标分离）：不支持的平台返回 NOT_SUPPORTED；支持时坐标在范围内，不存在的显示器返回 NOT_FOUND。
+// 形状在主线程上读取，ctest 的主线程没有运行循环，编号保持 0；不在缓存里的编号取不到。
+bool testCursor() {
+    gorc_cursor_state state{};
+    const int result = gorc_cursor_get_state(0, &state);
+    if (result == GORC_ERR_NOT_SUPPORTED) {
+        std::printf("光标读取：本平台不支持，跳过\n");
+        return true;
+    }
+    // CI 的虚拟机可能没有显示器：主显示器也找不到时跳过。
+    if (result == GORC_ERR_NOT_FOUND) {
+        std::printf("光标读取：没有显示器，跳过\n");
+        return true;
+    }
+    if (result != GORC_OK || state.x < 0 || state.x > 65535 || state.y < 0 || state.y > 65535) {
+        std::fprintf(stderr, "读取光标失败：%d（%d, %d）\n", result, state.x, state.y);
+        return false;
+    }
+    std::printf("光标：(%d, %d)%s，形状 %08x\n", state.x, state.y, state.visible ? "" : "，不可见", state.shape_id);
+    if (gorc_cursor_get_state(kMissingDisplay, &state) != GORC_ERR_NOT_FOUND) {
+        std::fprintf(stderr, "不存在的显示器应返回 GORC_ERR_NOT_FOUND\n");
+        return false;
+    }
+    size_t length = 0;
+    if (gorc_cursor_copy_shape(0x12345678u, nullptr, 0, &length) != GORC_ERR_NOT_FOUND ||
+        gorc_cursor_get_state(0, nullptr) != GORC_ERR_INVALID_ARGUMENT) {
+        std::fprintf(stderr, "光标参数检查不对\n");
+        return false;
+    }
+    return true;
+}
+
 // 推流中调整参数（画质档位，docs/04 §3）：状态先反映新的目标，缩小尺寸后主控端解出新尺寸的画面（新编码器带新 SPS）。
 VideoResult testRetarget(Side &controller, Side &controlled) {
     gorc_video_sender_state state{};
@@ -333,6 +365,12 @@ VideoResult testVideo(Side &controller, Side &controlled) {
         gorc_video_sender_select_display(controlled.peer, kMissingDisplay) != GORC_ERR_NOT_FOUND ||
         gorc_video_sender_select_display(controller.peer, 0) != GORC_ERR_INVALID_STATE) {
         std::fprintf(stderr, "切换采集的显示器结果不对\n");
+        return VideoResult::Failed;
+    }
+    // 切换画面里的光标：推流中可以，主控端没有推流（合成画面没有光标，只检查调用）。
+    if (gorc_video_sender_show_cursor(controlled.peer, 0) != GORC_OK ||
+        gorc_video_sender_show_cursor(controller.peer, 0) != GORC_ERR_INVALID_STATE) {
+        std::fprintf(stderr, "切换画面里的光标结果不对\n");
         return VideoResult::Failed;
     }
     const VideoResult retarget = testRetarget(controller, controlled);
@@ -434,6 +472,7 @@ int run() {
     }
 
     if (!testDisplays()) return 1;
+    if (!testCursor()) return 1;
     const VideoResult video = testVideo(controller, controlled);
     gorc_peer_destroy(controller.peer);
     gorc_peer_destroy(controlled.peer);

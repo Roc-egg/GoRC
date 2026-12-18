@@ -8,9 +8,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import com.go.rc.core.engine.DesktopVideoLayer
 import com.go.rc.core.rtc.RtcPeer
+import com.go.rc.core.session.link.CursorDrawing
+import com.go.rc.core.session.link.CursorShape
 import com.go.rc.core.session.link.InputSender
+import com.go.rc.core.session.link.RemoteCursor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.awt.Canvas
 import java.awt.Graphics
@@ -27,6 +33,7 @@ import java.awt.event.HierarchyEvent
 actual fun RemoteVideoSurface(
     peer: RtcPeer?,
     input: InputSender?,
+    cursor: StateFlow<RemoteCursor?>,
     modifier: Modifier,
 ) {
     val canvas = remember { RemoteVideoCanvas() }
@@ -48,8 +55,31 @@ actual fun RemoteVideoSurface(
             delay(VIDEO_SIZE_POLL_MILLIS)
         }
     }
+    // 远端光标：本机指针就在远端指针的位置上，只需换形状；位置变化（每秒几十次）不用处理。
+    LaunchedEffect(canvas, cursor) {
+        try {
+            cursor
+                .map { it?.let { CursorLook(it.shape, it.visible, it.scale) } }
+                .distinctUntilChanged()
+                .collect { look ->
+                    if (look == null) canvas.remoteCursor.reset() else canvas.remoteCursor.apply(look.shape, look.visible, look.scale)
+                }
+        } finally {
+            canvas.remoteCursor.reset()
+        }
+    }
     SwingPanel(factory = { canvas }, modifier = modifier)
 }
+
+/** 桌面只在操控时绘制：本机指针就是远端指针，仅查看时由被控端把光标画进画面（docs/04 §7）。 */
+actual val remoteCursorDrawing: CursorDrawing = CursorDrawing.WHILE_CONTROLLING
+
+/** 决定本机指针外观的部分；形状按编号比较（同一编号内容相同）。 */
+private data class CursorLook(
+    val shape: CursorShape?,
+    val visible: Boolean,
+    val scale: Float,
+)
 
 private const val VIDEO_SIZE_POLL_MILLIS = 500L
 
@@ -58,6 +88,7 @@ private class RemoteVideoCanvas : Canvas() {
     private var layer: DesktopVideoLayer? = null
     private var peer: RtcPeer? = null
     val forwarder = RemoteInputForwarder(this)
+    val remoteCursor = AwtRemoteCursor(this)
 
     init {
         background = java.awt.Color.BLACK

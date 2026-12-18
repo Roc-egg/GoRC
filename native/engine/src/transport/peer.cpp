@@ -629,6 +629,19 @@ int Peer::selectVideoSenderDisplay(int64_t displayId) {
     return result;
 }
 
+int Peer::showVideoSenderCursor(bool show) {
+    {
+        // 与 setVideoSenderTarget 相同：configure 只记下参数、不阻塞，可以在锁内调用。
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!source_) return GORC_ERR_INVALID_STATE;
+        if (senderOptions_.showCursor == show) return GORC_OK;
+        senderOptions_.showCursor = show;
+        source_->configure(senderOptions_);
+    }
+    log::info(kTag, show ? "光标画进画面" : "光标不再画进画面（主控端本地绘制）");
+    return GORC_OK;
+}
+
 int Peer::videoSenderState(gorc_video_sender_state &out) {
     video::SenderState state;
     {

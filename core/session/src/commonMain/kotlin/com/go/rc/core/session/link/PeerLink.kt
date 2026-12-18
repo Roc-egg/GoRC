@@ -11,6 +11,10 @@ import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.SealedBody
+import com.go.rc.core.protocol.chunked.AuxKind
+import com.go.rc.core.protocol.chunked.AuxObject
+import com.go.rc.core.protocol.realtime.RealtimeFrame
+import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.PeerConfig
@@ -36,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -79,6 +84,8 @@ enum class CaptureStatus {
  * 6. 会话授予 clipboard 权限且宿主提供了剪贴板时，经 `gorc-aux` 双向同步文本剪贴板（[ClipboardSync]）。
  * 7. 多显示器（docs/04 §7）：被控端发 `displays`（显示器变化时再发），主控端 [selectDisplay] 后被控端改采集的显示器，
  *    输入坐标映射到同一块，再按新显示器的尺寸重算编码目标。
+ * 8. 光标分离（docs/04 §7）：主控端在 `caps.drawsCursor` 里声明自己绘制光标后，被控端不再把光标画进画面，改为约 60 次/秒
+ *    经 `gorc-cursor` 发位置、形状变化时经 `gorc-aux` 发形状；主控端得到 [remoteCursor]。
  *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。会话结束（任一方 bye、篡改、本方断开）时关闭连接。
@@ -97,6 +104,8 @@ class PeerLink(
     private val local: LocalCapabilities,
     /** 本机剪贴板；宿主不支持时为 null，此时不同步剪贴板。 */
     private val clipboard: ClipboardAccess? = null,
+    /** 被控端读取本机光标；默认用引擎的实现，测试换成假实现。 */
+    private val cursorReader: CursorReader? = engine.cursorReader,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -125,6 +134,11 @@ class PeerLink(
 
     /** 主控端：被控端的显示器与正在看的那块（工具栏的显示器切换）；被控端始终为 null。 */
     val remoteDisplays: StateFlow<ControlMessage.DisplayList?> = mutableRemoteDisplays.asStateFlow()
+
+    private val mutableRemoteCursor = MutableStateFlow<RemoteCursor?>(null)
+
+    /** 主控端：被控端的光标（本地绘制用）；对方还没发光标位置（没有声明 drawsCursor 或旧版本）、或本机是被控端时为 null。 */
+    val remoteCursor: StateFlow<RemoteCursor?> = mutableRemoteCursor.asStateFlow()
 
     val peer: RtcPeer =
         engine.createPeer(
@@ -179,16 +193,37 @@ class PeerLink(
     private var displays: List<DisplayDescriptor> = emptyList()
     private var activeDisplayId = 0L
 
+    private val clipboardGranted = clipboard != null && SessionPermission.CLIPBOARD in secure.granted
+
+    /** `gorc-aux`：剪贴板与光标形状共用；对象上限按会不会收剪贴板定。 */
+    private val aux = AuxLink(peer, if (clipboardGranted) ClipboardSync.MAX_TEXT_BYTES else CURSOR_SHAPE_MAX_BYTES)
+
     /** 剪贴板同步：只有会话授予 clipboard 且宿主提供了剪贴板时才存在（授权在被控端执行：没授予就不接收）。 */
-    private val clipboardSync: ClipboardSync? =
-        clipboard?.takeIf { SessionPermission.CLIPBOARD in secure.granted }?.let { access ->
-            ClipboardSync(peer, access) { bytes -> events.trySend(Event.RemoteClipboardChunk(bytes)) }
+    private val clipboardSync: ClipboardSync? = clipboard?.takeIf { clipboardGranted }?.let { ClipboardSync(aux, it) }
+
+    /** 主控端发 caps 时声明的光标绘制方式：桌面只在操控时用本机光标代替远端光标。 */
+    private val drawsCursor =
+        when (local.cursor) {
+            CursorDrawing.NONE -> false
+            CursorDrawing.WHILE_CONTROLLING -> controlGranted
+            CursorDrawing.ALWAYS -> true
         }
+
+    // 光标：主控端收位置与形状，被控端在主控端声明 drawsCursor 后发（只在事件循环里读写）。
+    private val cursorReceiver: CursorReceiver? =
+        if (secure.role == SessionRole.CONTROLLER) CursorReceiver(peer) { events.trySend(Event.CursorFrame(it)) } else null
+    private val cursorTracker = RemoteCursorTracker()
+    private var cursorSender: CursorSender? = null
+    private val cursorWanted = MutableStateFlow(false)
 
     init {
         // 监听器在交换 SDP 之前设置，通道打开时不会错过 onOpen。
         control.attach()
-        clipboardSync?.attach()
+        cursorReceiver?.attach()
+        // 主控端收光标形状（与剪贴板）；被控端只在授予剪贴板时才收 gorc-aux。
+        if (secure.role == SessionRole.CONTROLLER || clipboardSync != null) {
+            aux.listen { bytes -> events.trySend(Event.AuxChunk(bytes)) }
+        }
         scope.launch { run() }
     }
 
@@ -228,6 +263,14 @@ class PeerLink(
                     SessionRole.CONTROLLED -> {
                         startCapture()
                         startInput()
+                        // 主控端声明自己绘制光标后才开始读光标（约 60 次/秒），之前不占用任何资源。
+                        launch {
+                            cursorWanted.first { it }
+                            while (true) {
+                                delay(CursorSender.TICK_INTERVAL)
+                                events.send(Event.CursorTick)
+                            }
+                        }
                         // 定期复核编码目标：被控端分辨率改变（换显示模式、桌面复制重开）后按新的原始尺寸重算。
                         launch {
                             while (true) {
@@ -250,7 +293,8 @@ class PeerLink(
         } finally {
             withContext(NonCancellable) {
                 control.detach()
-                clipboardSync?.detach()
+                cursorReceiver?.detach()
+                aux.detach()
                 receiver?.let {
                     it.detach()
                     // 输入映射是引擎里的全局状态，交还时回到主显示器。
@@ -310,8 +354,16 @@ class PeerLink(
                 if (clipboardSync?.onLocalText(event.text) == true) log.d { "已发送剪贴板文本" }
             }
 
-            is Event.RemoteClipboardChunk -> {
-                if (clipboardSync?.onRemoteChunk(event.bytes) == true) log.d { "已写入对方的剪贴板文本" }
+            is Event.AuxChunk -> {
+                aux.accept(event.bytes)?.let(::onAuxObject)
+            }
+
+            is Event.CursorFrame -> {
+                if (cursorTracker.onFrame(event.frame)) publishCursor()
+            }
+
+            Event.CursorTick -> {
+                cursorSender?.tick(activeDisplayId)
             }
 
             is Event.State -> {
@@ -390,7 +442,9 @@ class PeerLink(
         when (secure.role) {
             // 编码能力列表在接入 H.265 时填写；目前两端都只有 H.264，由 SDP 协商（docs/04 §9）。
             SessionRole.CONTROLLER -> {
-                control.send(ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate))
+                control.send(
+                    ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate, drawsCursor = drawsCursor),
+                )
                 quality?.let(control::send)
             }
 
@@ -441,6 +495,7 @@ class PeerLink(
             secure.role == SessionRole.CONTROLLED && message is ControlMessage.Capabilities -> {
                 viewerRefreshRate = message.displayRefreshRate
                 applyQuality()
+                if (message.drawsCursor) startCursor()
             }
 
             secure.role == SessionRole.CONTROLLED && message is ControlMessage.SetQuality -> {
@@ -466,12 +521,56 @@ class PeerLink(
             secure.role == SessionRole.CONTROLLER && message is ControlMessage.DisplayList -> {
                 // 对方给的列表只用于显示；过长的截掉，不让对端撑爆工具栏。
                 mutableRemoteDisplays.value = message.copy(displays = message.displays.take(MAX_REMOTE_DISPLAYS))
+                publishCursor() // 换了显示器，光标形状的缩放跟着变
             }
 
             else -> {
                 log.d { "忽略控制消息 ${message::class.simpleName}" }
             }
         }
+    }
+
+    /**
+     * 被控端：主控端声明自己绘制光标。采集不再把光标画进画面，开始发光标位置与形状；
+     * 本平台读不到光标时保持画进画面（主控端收不到位置就不画，看到的仍是画面里的光标）。
+     */
+    private fun startCursor() {
+        if (cursorSender != null) return
+        val reader = cursorReader ?: return
+        cursorSender = CursorSender(peer, reader, aux)
+        if (mutableCapture.value == CaptureStatus.STREAMING) peer.showVideoSenderCursor(false)
+        cursorWanted.value = true
+        log.i { "主控端本地绘制光标，开始发送光标位置" }
+    }
+
+    /** 收到的 gorc-aux 对象按类型分发：光标形状只有主控端处理；剪贴板只在授予时处理（没有 [clipboardSync] 就丢弃）。 */
+    private fun onAuxObject(obj: AuxObject) {
+        when (obj.kind) {
+            AuxKind.CURSOR_SHAPE.code -> {
+                if (secure.role == SessionRole.CONTROLLER && cursorTracker.onShape(obj.transferId, obj.data)) publishCursor()
+            }
+
+            AuxKind.CLIPBOARD_TEXT.code -> {
+                clipboardSync?.let {
+                    it.onRemoteText(obj.data)
+                    log.d { "已写入对方的剪贴板文本" }
+                }
+            }
+
+            // 剪贴板图片在 V1.x 支持；未知类型忽略（docs/03 §2 只追加）。
+            else -> {}
+        }
+    }
+
+    private fun publishCursor() {
+        val displays = mutableRemoteDisplays.value
+        val scale =
+            displays
+                ?.displays
+                ?.getOrNull(displays.active)
+                ?.scale
+                ?.takeIf { it > 0f } ?: 1f
+        mutableRemoteCursor.value = cursorTracker.current(scale)
     }
 
     /**
@@ -611,9 +710,15 @@ class PeerLink(
             val text: String,
         ) : Event
 
-        class RemoteClipboardChunk(
+        class AuxChunk(
             val bytes: ByteArray,
         ) : Event
+
+        class CursorFrame(
+            val frame: RealtimeFrame,
+        ) : Event
+
+        data object CursorTick : Event
 
         data object SessionEnded : Event
     }
@@ -649,6 +754,9 @@ private const val MAX_REMOTE_DISPLAYS = 16
 
 /** 被控端复核编码目标的间隔；目标没变时不做任何事。 */
 private const val QUALITY_RECHECK_MILLIS = 2_000L
+
+/** 光标形状对象的上限（docs/03 §9.4）：8 字节头 + 256 × 256 × 4。 */
+private const val CURSOR_SHAPE_MAX_BYTES = 8 + CursorShape.MAX_SIDE * CursorShape.MAX_SIDE * 4
 
 /** 剪贴板轮询间隔：复制后半秒内到达对方，读一次剪贴板的开销可以忽略。 */
 private const val CLIPBOARD_POLL_MILLIS = 500L

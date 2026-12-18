@@ -52,6 +52,7 @@ import com.go.rc.core.storage.platformSecretStore
 import com.go.rc.data.AssignedDeviceIdRepository
 import com.go.rc.data.RecentConnectionsRepository
 import com.go.rc.data.SettingsRepository
+import com.go.rc.ui.remote.remoteCursorDrawing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -335,7 +336,7 @@ internal class AppServices(
                 iceServers,
                 environment.rtcBindAddress,
                 scope,
-                local = LocalCapabilities(environment.platform, environment.displayRefreshRate),
+                local = LocalCapabilities(environment.platform, environment.displayRefreshRate, remoteCursorDrawing),
                 clipboard = environment.clipboard,
             )
         } catch (e: Exception) {
