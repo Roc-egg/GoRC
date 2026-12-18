@@ -32,6 +32,8 @@ fun main() {
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
+            // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
+            developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
     application {
         Window(

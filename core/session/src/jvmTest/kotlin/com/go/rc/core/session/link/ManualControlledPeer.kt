@@ -11,7 +11,13 @@ import com.go.rc.core.protocol.ProtocolVersion
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.InputInjector
+import com.go.rc.core.rtc.PeerConfig
+import com.go.rc.core.rtc.PeerListener
+import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.RtcPeer
+import com.go.rc.core.rtc.VideoSenderConfig
 import com.go.rc.core.rtc.VideoSource
+import com.go.rc.core.rtc.VideoStartResult
 import com.go.rc.core.rtc.platformRtcEngine
 import com.go.rc.core.session.handshake.Base64Url
 import com.go.rc.core.session.handshake.ControlledEndpoint
@@ -55,6 +61,7 @@ import kotlin.test.Test
  * - 设置了 `GORC_MANUAL_SIGNAL`（如 `ws://127.0.0.1:21880`，先 `./gradlew :server:run`）时同时连信令服务器，日志里给出
  *   分配到的设备码，验证经服务器 relay 的路径（Web 主控端的正式路径）；
  * - 剪贴板是假的：每 20 秒“复制”一段新文本发给主控端，主控端发来的只记长度，不碰这台电脑的剪贴板；
+ * - 设置了 `GORC_MANUAL_CAPTURE_DENIED=1` 时假装没有屏幕录制权限（推流返回 PERMISSION_DENIED），验证主控端的说明；
  * - 事件写到 /tmp/gorc-manual-peer.log。
  *
  * 用法：`GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'`，
@@ -70,7 +77,10 @@ class ManualControlledPeer {
         runBlocking(Dispatchers.Default) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val crypto = platformCryptoProvider()
-            val engine = requireNotNull(platformRtcEngine())
+            val engine =
+                requireNotNull(platformRtcEngine()).let { real ->
+                    if (System.getenv("GORC_MANUAL_CAPTURE_DENIED") == "1") CaptureDeniedEngine(real) else real
+                }
             val network = requireNotNull(platformLanNetwork())
             val identity = platformIdentityKeyStore(MemorySecretStore())
             val publicKey = identity.publicKey()
@@ -175,6 +185,24 @@ class ManualControlledPeer {
         override fun releaseAll() = log("全部抬起")
 
         override fun setDisplay(displayId: Long) = true
+    }
+
+    /** 假装没有屏幕录制权限的引擎：推流总是 PERMISSION_DENIED，其余照常。 */
+    private class CaptureDeniedEngine(
+        private val real: RtcEngine,
+    ) : RtcEngine by real {
+        override fun createPeer(
+            config: PeerConfig,
+            listener: PeerListener,
+        ): RtcPeer = CaptureDeniedPeer(real.createPeer(config, listener))
+
+        override fun screenCapturePermission(request: Boolean): Boolean = false
+    }
+
+    private class CaptureDeniedPeer(
+        private val real: RtcPeer,
+    ) : RtcPeer by real {
+        override fun startVideoSender(config: VideoSenderConfig): VideoStartResult = VideoStartResult.PERMISSION_DENIED
     }
 
     /** 经信令服务器 relay 收发对端消息（与应用里 shared 的 SignalPeerTransport 相同）。 */

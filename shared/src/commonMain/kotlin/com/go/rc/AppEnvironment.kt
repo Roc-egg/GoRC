@@ -46,4 +46,9 @@ data class AppEnvironment(
      * 只省去主控端的输入，被控端照常要确认。
      */
     val debugConnect: String? = null,
+    /**
+     * 不是从安装好的应用启动（桌面用 `./gradlew :desktopApp:run` 开发调试）。macOS 按“负责的进程”检查屏幕录制与辅助功能
+     * 权限，这时记在启动它的终端或 IDE 名下，而不是 GoRC：设置里给 GoRC 开了也不生效。被控提示条据此多说明一句。
+     */
+    val developmentLaunch: Boolean = false,
 )

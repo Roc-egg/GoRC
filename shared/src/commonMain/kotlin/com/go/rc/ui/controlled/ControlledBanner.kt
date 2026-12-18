@@ -31,6 +31,7 @@ import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
 import gorc.shared.generated.resources.controlled_input_permission
 import gorc.shared.generated.resources.controlled_input_unsupported
+import gorc.shared.generated.resources.controlled_permission_dev_launch
 import gorc.shared.generated.resources.controlled_reconnecting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,12 +41,14 @@ import org.jetbrains.compose.resources.stringResource
  * 被控提示条（docs/01 §8.4 会话浮条的简化版）：会话期间常驻应用顶部，显示对方名称与“断开”，不能关闭。
  * 屏幕采集没有开始（缺少“屏幕录制”权限、平台未实现、失败）时在下面一行说明，免得被控端以为对方能看到画面；
  * 授予了操控权限但本机还不能注入（缺少“辅助功能”权限、平台未实现）时同样说明。
+ * 缺权限而本机是开发运行（[developmentLaunch]）时再说明一句：权限记在启动它的终端或 IDE 名下，给 GoRC 开了也不生效。
  * 系统级置顶浮条随各平台被控实现（B7）补上。
  */
 @Composable
 internal fun ControlledBanner(
     peerName: String,
     link: PeerLink?,
+    developmentLaunch: Boolean,
     onDisconnect: () -> Unit,
 ) {
     val capture by (link?.capture ?: NoCapture).collectAsState()
@@ -83,7 +86,9 @@ internal fun ControlledBanner(
                 )
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
             }
-            listOfNotNull(reconnecting, captureProblem, inputProblem).forEach { problem ->
+            val permissionMissing = capture == CaptureStatus.PERMISSION_REQUIRED || input == InputStatus.PERMISSION_REQUIRED
+            val devLaunchHint = if (developmentLaunch && permissionMissing) Res.string.controlled_permission_dev_launch else null
+            listOfNotNull(reconnecting, captureProblem, inputProblem, devLaunchHint).forEach { problem ->
                 Text(
                     stringResource(problem),
                     color = MaterialTheme.colorScheme.onErrorContainer,

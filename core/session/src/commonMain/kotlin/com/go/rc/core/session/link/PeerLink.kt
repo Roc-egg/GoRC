@@ -8,6 +8,7 @@ import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.SealedBody
@@ -154,6 +155,14 @@ class PeerLink(
 
     /** 主控端：被控端最近一次报告的编码参数（统计浮层）；被控端始终为 null。 */
     val remoteVideo: StateFlow<ControlMessage.VideoState?> = mutableRemoteVideo.asStateFlow()
+
+    private val mutableRemoteCapture = MutableStateFlow<CaptureStateKind?>(null)
+
+    /**
+     * 主控端：被控端报告的屏幕采集状态（`capture-state`）；不是 STREAMING 时画面区说明原因，不只是黑屏。
+     * 还没收到（对方是旧版本、控制通道还没打开）或本机是被控端时为 null。
+     */
+    val remoteCapture: StateFlow<CaptureStateKind?> = mutableRemoteCapture.asStateFlow()
 
     private val mutableRemoteDisplays = MutableStateFlow<ControlMessage.DisplayList?>(null)
 
@@ -691,6 +700,7 @@ class PeerLink(
                 val list = displayListMessage(displays, activeDisplayId)
                 current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays))
                 current.control.send(list)
+                captureStateMessage()?.let(current.control::send)
             }
         }
     }
@@ -751,6 +761,11 @@ class PeerLink(
 
             role == SessionRole.CONTROLLER && message is ControlMessage.VideoState -> {
                 mutableRemoteVideo.value = message
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.CaptureState -> {
+                if (mutableRemoteCapture.value != message.state) log.i { "对方的屏幕采集：${message.state}" }
+                mutableRemoteCapture.value = message.state
             }
 
             role == SessionRole.CONTROLLER && message is ControlMessage.DisplayList -> {
@@ -852,7 +867,10 @@ class PeerLink(
         return expected.size == 1 && expected.single() == actual
     }
 
-    /** 被控端：开始采集推流。没有权限时弹出系统授权，会话继续（对方先看到黑屏），提示条提示授权后重启。 */
+    /**
+     * 被控端：开始采集推流。没有权限时弹出系统授权，会话继续（对方看不到画面，经 `capture-state` 得知原因），
+     * 提示条提示授权后重启。
+     */
     private suspend fun startCapture() {
         val target = connection.peer
         val result = withContext(Dispatchers.Default) { target.startVideoSender(VideoSenderConfig(source = videoSource)) }
@@ -876,7 +894,19 @@ class PeerLink(
                 }
             }
         log.i { "屏幕采集：${mutableCapture.value}" }
+        // 控制通道通常还没打开（打开时会发）；重连时新一代的通道也是打开后再发。已经开着就立即告诉主控端。
+        if (connection.controlOpen) captureStateMessage()?.let(connection.control::send)
     }
+
+    /** 被控端：当前采集状态对应的 `capture-state`；还没开始采集时为 null（不发）。 */
+    private fun captureStateMessage(): ControlMessage.CaptureState? =
+        when (mutableCapture.value) {
+            CaptureStatus.NOT_STARTED -> null
+            CaptureStatus.STREAMING -> CaptureStateKind.STREAMING
+            CaptureStatus.PERMISSION_REQUIRED -> CaptureStateKind.PERMISSION_REQUIRED
+            CaptureStatus.UNSUPPORTED -> CaptureStateKind.UNSUPPORTED
+            CaptureStatus.FAILED -> CaptureStateKind.FAILED
+        }?.let(ControlMessage::CaptureState)
 
     /**
      * 被控端：会话授予 control 权限时开始接收输入。没有“辅助功能”权限时弹出系统授权并继续接收

@@ -96,6 +96,10 @@
     <string name="remote_safety_number">安全码 %1$s</string>
     <string name="remote_link_connecting">正在建立连接…</string>
     <string name="remote_waiting_video">等待画面…</string>
+    <string name="remote_capture_unavailable">对方没有共享画面</string>
+    <string name="remote_capture_permission">对方还没有允许 GoRC 录制屏幕，所以看不到画面。请对方在“系统设置 → 隐私与安全性 → 录屏与系统录音”（旧版 macOS 为“屏幕录制”）中允许 GoRC，重新打开 GoRC 后再连接。</string>
+    <string name="remote_capture_unsupported">对方的设备还不能共享屏幕。</string>
+    <string name="remote_capture_failed">对方的屏幕采集没能启动，请对方重新打开 GoRC 后再连接。</string>
     <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
     <string name="remote_stats">统计</string>
     <string name="remote_keyboard">键盘</string>
@@ -114,7 +118,8 @@
     <string name="approval_accept_countdown">接受（%1$d）</string>
     <string name="controlled_banner">正在被 %1$s 控制</string>
     <string name="controlled_disconnect">断开</string>
-    <string name="controlled_capture_permission">对方暂时看不到画面：请在“系统设置 → 隐私与安全性 → 屏幕录制”中允许 GoRC，然后重启应用</string>
+    <string name="controlled_capture_permission">对方暂时看不到画面：请在“系统设置 → 隐私与安全性 → 录屏与系统录音”（旧版 macOS 为“屏幕录制”）中允许 GoRC，然后重启应用</string>
+    <string name="controlled_permission_dev_launch">当前不是从 GoRC.app 启动（开发运行）：系统把屏幕录制与辅助功能权限记在启动它的终端或 IDE 名下，要给那个程序授权，或改用打包好的 GoRC.app</string>
     <string name="controlled_capture_unsupported">本机暂不支持共享屏幕，对方看不到画面</string>
     <string name="controlled_capture_failed">屏幕采集失败，对方暂时看不到画面</string>
     <string name="controlled_input_permission">对方暂时无法操控：请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 GoRC，允许后立即生效</string>

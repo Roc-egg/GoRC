@@ -79,12 +79,40 @@ sealed interface ControlMessage {
         val bitrateKbps: Int,
     ) : ControlMessage
 
+    /**
+     * 被控端屏幕采集的状态：控制通道打开时发一次，之后变化时再发。不是 streaming 时主控端在画面区说明原因，
+     * 而不是只给一块黑屏（最常见的是被控端没有“屏幕录制”权限）。旧版本不发，主控端照旧等画面。
+     */
+    @Serializable
+    @SerialName("capture-state")
+    data class CaptureState(
+        val state: CaptureStateKind,
+    ) : ControlMessage
+
     /** 被控端用户在会话中调整了授权。 */
     @Serializable
     @SerialName("permissions")
     data class PermissionsChanged(
         val granted: Set<SessionPermission>,
     ) : ControlMessage
+}
+
+/** [ControlMessage.CaptureState] 的取值。 */
+@Serializable
+enum class CaptureStateKind {
+    @SerialName("streaming")
+    STREAMING,
+
+    /** 没有系统的屏幕录制权限（macOS），被控端已弹出授权；允许后对方要重启应用。 */
+    @SerialName("permission-required")
+    PERMISSION_REQUIRED,
+
+    /** 被控端的平台还不能共享屏幕。 */
+    @SerialName("unsupported")
+    UNSUPPORTED,
+
+    @SerialName("failed")
+    FAILED,
 }
 
 /** 被控端的一块显示器。 */

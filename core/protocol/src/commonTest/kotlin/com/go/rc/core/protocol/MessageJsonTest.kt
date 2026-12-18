@@ -92,6 +92,10 @@ class MessageJsonTest {
                 ControlMessage.SetQuality(QualityMode.ORIGINAL, maxFps = 0, codec = CodecPreference.AUTO),
             )
         assertEquals("""{"type":"quality","mode":"original","maxFps":0,"codec":"auto"}""", text)
+        assertEquals(
+            """{"type":"capture-state","state":"permission-required"}""",
+            ProtocolJson.encodeToString(ControlMessage.serializer(), ControlMessage.CaptureState(CaptureStateKind.PERMISSION_REQUIRED)),
+        )
     }
 
     @Test

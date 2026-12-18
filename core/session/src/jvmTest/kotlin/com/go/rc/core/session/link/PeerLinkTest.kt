@@ -8,6 +8,7 @@ import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.protocol.realtime.RealtimeEvent
@@ -101,6 +102,9 @@ class PeerLinkTest {
                     assertEquals(1920 to 1080, reported.width to reported.height)
                     withTimeout(5_000) { while (controlledLink.peer.videoSenderState()?.fps != 30) delay(20) }
                     assertNull(controlledLink.remoteVideo.value, "被控端不接收 video-state")
+                    // 被控端在控制通道打开时报告采集状态（capture-state），主控端据此决定画面区显示画面还是原因。
+                    assertEquals(CaptureStateKind.STREAMING, withTimeout(5_000) { controllerLink.remoteCapture.first { it != null } })
+                    assertNull(controlledLink.remoteCapture.value, "被控端不接收 capture-state")
                     // 延迟统计（docs/04 §11）：时钟对齐完成后有往返与端到端延迟；同一进程里两端时钟相同，偏差约为 0。
                     val latency =
                         withTimeout(10_000) {

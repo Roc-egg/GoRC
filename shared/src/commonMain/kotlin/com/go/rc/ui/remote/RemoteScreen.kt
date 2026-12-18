@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.ConnectRequest
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.session.link.LinkLatency
 import com.go.rc.core.session.link.LinkState
@@ -42,6 +44,10 @@ import com.go.rc.ui.components.QualityModeSelector
 import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.remote_capture_failed
+import gorc.shared.generated.resources.remote_capture_permission
+import gorc.shared.generated.resources.remote_capture_unavailable
+import gorc.shared.generated.resources.remote_capture_unsupported
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_keyboard
@@ -91,6 +97,15 @@ fun RemoteScreen(
     val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
     val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
     var firstFrame by remember(current) { mutableStateOf(false) }
+    // 对方采集没有开始（多半是 macOS 没有屏幕录制权限）：画面区说明原因，不只给一块黑屏。
+    val remoteCapture by (link?.remoteCapture ?: NoCapture).collectAsState()
+    val captureProblem =
+        when (remoteCapture) {
+            CaptureStateKind.PERMISSION_REQUIRED -> Res.string.remote_capture_permission
+            CaptureStateKind.UNSUPPORTED -> Res.string.remote_capture_unsupported
+            CaptureStateKind.FAILED -> Res.string.remote_capture_failed
+            CaptureStateKind.STREAMING, null -> null
+        }?.takeIf { !firstFrame }
     var showStats by remember { mutableStateOf(false) }
     // 触屏主控（B8）：输入方式与软键盘。
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
@@ -144,6 +159,7 @@ fun RemoteScreen(
                         when {
                             reconnecting != null -> stringResource(Res.string.remote_reconnecting, reconnecting.attempt.toString())
                             connected == null -> stringResource(Res.string.remote_link_connecting)
+                            captureProblem != null -> stringResource(Res.string.remote_capture_unavailable)
                             !firstFrame -> stringResource(Res.string.remote_waiting_video)
                             else -> connected.path?.let { stringResource(it.label) }
                         }
@@ -194,7 +210,15 @@ fun RemoteScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (link != null && current != null && connected != null && touchRemote) {
+            if (connected != null && captureProblem != null) {
+                // 对方不会有画面：不放画面组件（桌面的原生图层会盖住文字），只说明原因与对方该怎么做。
+                Text(
+                    stringResource(captureProblem),
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Center).widthIn(max = 640.dp).padding(24.dp),
+                )
+            } else if (link != null && current != null && connected != null && touchRemote) {
                 TouchRemoteView(
                     peer = current.peer,
                     input = current.input,
@@ -316,6 +340,8 @@ private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)
+
+private val NoCapture: StateFlow<CaptureStateKind?> = MutableStateFlow(null)
 
 private const val FIRST_FRAME_POLL_MILLIS = 250L
 

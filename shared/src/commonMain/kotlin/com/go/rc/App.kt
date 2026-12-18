@@ -315,6 +315,7 @@ fun App(
                 ControlledBanner(
                     peerName = controlled.peer.name,
                     link = controlledLink,
+                    developmentLaunch = environment.developmentLaunch,
                     onDisconnect = { scope.launch { controlled.close() } },
                 )
             }
