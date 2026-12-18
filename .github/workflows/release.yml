@@ -199,9 +199,17 @@ jobs:
         shell: pwsh
         run: tools/native/build-windows.ps1
       # 没有代码签名证书：安装时 Windows 会提示“已保护你的电脑”（发布说明写明处理方法）。
+      # 安装包里有中文（开始菜单组“Go远程”、说明）：jpackage 按自身 JVM 的区域设置选 WiX 的语言与代码页，runner 默认英文
+      # （代码页 1252）放不下中文，改用简体中文（代码页 936），安装界面也随之是中文。
       - name: 打包 MSI 与免安装目录
         shell: pwsh
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.language=zh -Duser.country=CN
         run: ./gradlew.bat :desktopApp:packageMsi :desktopApp:createDistributable
+      - name: 打印 jpackage 日志（失败时）
+        if: failure()
+        shell: pwsh
+        run: Get-ChildItem -Recurse desktopApp/build/compose/logs -Filter *.txt -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
       - name: 改名与压缩
         shell: pwsh
         run: |
