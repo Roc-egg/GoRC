@@ -2,10 +2,12 @@ package com.go.rc.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 
 /** 品牌色与状态色（docs/01-product-design.md §9.3）。 */
 object GoRcColors {
@@ -65,14 +67,38 @@ private val DarkColors =
         outline = Color(0xFF8E909A),
     )
 
-/** Go远程主题：跟随系统深浅色。 */
+/**
+ * Go远程主题：跟随系统深浅色。[fontFamily] 为 null 时用系统字体；Web 没有系统字体可用，传入随应用打包的中文字体
+ * （docs/02 §3.6）。
+ */
 @Composable
 fun GoRcTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    fontFamily: FontFamily? = null,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
+        typography = fontFamily?.let { Typography().withFontFamily(it) } ?: Typography(),
         content = content,
     )
 }
+
+private fun Typography.withFontFamily(family: FontFamily): Typography =
+    Typography(
+        displayLarge = displayLarge.copy(fontFamily = family),
+        displayMedium = displayMedium.copy(fontFamily = family),
+        displaySmall = displaySmall.copy(fontFamily = family),
+        headlineLarge = headlineLarge.copy(fontFamily = family),
+        headlineMedium = headlineMedium.copy(fontFamily = family),
+        headlineSmall = headlineSmall.copy(fontFamily = family),
+        titleLarge = titleLarge.copy(fontFamily = family),
+        titleMedium = titleMedium.copy(fontFamily = family),
+        titleSmall = titleSmall.copy(fontFamily = family),
+        bodyLarge = bodyLarge.copy(fontFamily = family),
+        bodyMedium = bodyMedium.copy(fontFamily = family),
+        bodySmall = bodySmall.copy(fontFamily = family),
+        labelLarge = labelLarge.copy(fontFamily = family),
+        labelMedium = labelMedium.copy(fontFamily = family),
+        labelSmall = labelSmall.copy(fontFamily = family),
+    )

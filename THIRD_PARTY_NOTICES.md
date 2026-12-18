@@ -11,6 +11,7 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | AndroidX（activity、core、lifecycle） | Apache-2.0 |
 | CPF-KMP-CMP 社区版 Kotlin / Compose 与 `@cpf-kmp-cmp/compose`（仅鸿蒙版） | Apache-2.0 |
 | `@noble/curves`、`@noble/hashes`、`@noble/ciphers`（仅 Web，密码学原语） | MIT |
+| Noto Sans SC 子集（仅 Web，界面字体；© 2014-2021 Adobe，保留字体名 “Source”；由 `tools/fonts/subset-noto-sans-sc.py` 生成，字体 name 表内含版权与许可声明） | SIL OFL 1.1 |
 
 ## 服务端
 

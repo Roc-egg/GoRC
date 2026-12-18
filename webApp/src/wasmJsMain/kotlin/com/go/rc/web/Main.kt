@@ -2,9 +2,9 @@ package com.go.rc.web
 
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
-import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.BrowserClipboard
+import com.go.rc.WebApp
 import com.go.rc.core.model.DevicePlatform
 import kotlinx.browser.document
 
@@ -13,5 +13,5 @@ import kotlinx.browser.document
 fun main() {
     // 浏览器没有文件系统：设置与安全存储改存 IndexedDB（core:storage）。剪贴板只写（BrowserClipboard）。
     val environment = AppEnvironment(platform = DevicePlatform.WEB, directories = null, clipboard = BrowserClipboard())
-    ComposeViewport(requireNotNull(document.body)) { App(environment) }
+    ComposeViewport(requireNotNull(document.body)) { WebApp(environment) }
 }

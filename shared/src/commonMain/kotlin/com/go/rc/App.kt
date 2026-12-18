@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.SessionPermission
@@ -84,14 +85,18 @@ private const val SIGNAL_APPLY_DEBOUNCE_MILLIS = 800L
 
 /**
  * 六端共享的应用根界面；各平台宿主只负责创建窗口，并把平台与应用目录通过 [environment] 传进来。
+ * [fontFamily] 只有 Web 传入（随应用打包的中文字体，见 WebApp）。
  */
 @Composable
-fun App(environment: AppEnvironment) {
+fun App(
+    environment: AppEnvironment,
+    fontFamily: FontFamily? = null,
+) {
     val services = remember(environment) { AppServices(environment) }
     DisposableEffect(services) { onDispose { services.close() } }
     val canBeControlled = services.canBeControlled
 
-    GoRcTheme {
+    GoRcTheme(fontFamily = fontFamily) {
         var destination by remember { mutableStateOf(Destination.HOME) }
         var settings by remember { mutableStateOf(AppSettings()) }
         var settingsLoaded by remember { mutableStateOf(false) }

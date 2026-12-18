@@ -176,7 +176,7 @@ GoRC/
 - 信令：经服务器 relay（`wss://`）。“局域网地址”只在页面经 `http://`（如本机开发时的 localhost）打开时可用——https 页面不能连 `ws://` 的局域网地址（混合内容），浏览器也不能做 mDNS 发现。
 - 密码学：全部用 `@noble`（`@noble/curves` P-256 与 Ed25519、`@noble/hashes` SHA-256 / HMAC / HKDF / Argon2id、`@noble/ciphers` AES-GCM），以 npm 依赖引入。`CryptoProvider` 是同步接口，WebCrypto 只有 Promise，Kotlin/Wasm 在主线程上不能等待，所以不用 WebCrypto（ADR-017）。Argon2id 在主线程同步计算，连接时界面约停顿一秒。
 - 浏览器要求：支持 WasmGC（ADR-012）；H.265 是否可用取决于浏览器与硬件，协商不到时用 H.264。
-- 已知问题：Compose for Web 遇到中文时会从 `fonts.gstatic.com` 按需下载 Noto Sans SC 分片（国内可能连不上，也是对外请求），个别字（如“允”“畅”）缺字形。改为随应用打包字体待定。
+- 字体：Compose for Web 用不了系统字体，遇到自带字体里没有的字会从 `fonts.gstatic.com` 按需下载 Noto 字体分片——国内可能连不上，也是对外请求，个别字（如“允”“畅”）还缺字形。所以 Web 端自带 Noto Sans SC 子集（GB2312 全部字符、常用标点符号与界面文案用到的每个字，常规字重，约 2.3 MB，只放 shared 的 `wasmJsMain/composeResources`，其他平台不带），`WebApp` 先加载字体再显示界面，否则第一帧就会触发在线下载。中等字重的文字按常规显示；罕用字仍会走在线回退。界面文案改动后用 `tools/fonts/subset-noto-sans-sc.py` 重新生成（脚本会列出字体里没有的界面字符）。
 
 ## 4. 原生引擎 libgorc_engine
 
