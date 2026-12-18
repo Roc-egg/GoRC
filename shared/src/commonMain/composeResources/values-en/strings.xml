@@ -96,6 +96,7 @@
     <string name="remote_safety_number">Safety number %1$s</string>
     <string name="remote_link_connecting">Establishing connection…</string>
     <string name="remote_waiting_video">Waiting for video…</string>
+    <string name="remote_reconnecting">Connection lost, reconnecting (attempt %1$s)</string>
     <string name="remote_stats">Stats</string>
     <string name="remote_stats_line">%1$s · %2$s · decoding %3$s fps · target %4$s fps · %5$s Mbps</string>
     <string name="remote_stats_pending">%1$s · decoding %2$s fps · waiting for encoder info</string>
@@ -114,6 +115,7 @@
     <string name="controlled_capture_failed">Screen capture failed; the other side can\'t see your screen right now</string>
     <string name="controlled_input_permission">The other side can\'t control this device yet: allow GoRC in System Settings → Privacy &amp; Security → Accessibility; it takes effect immediately</string>
     <string name="controlled_input_unsupported">Remote control isn\'t supported on this device yet; the other side can only view your screen</string>
+    <string name="controlled_reconnecting">Connection lost, waiting for the other side to reconnect</string>
     <string name="permission_view">View screen</string>
     <string name="permission_control">Keyboard &amp; mouse</string>
     <string name="permission_clipboard">Clipboard</string>

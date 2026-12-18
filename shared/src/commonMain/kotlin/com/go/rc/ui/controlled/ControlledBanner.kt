@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.go.rc.core.session.link.CaptureStatus
 import com.go.rc.core.session.link.InputStatus
+import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
@@ -30,6 +31,7 @@ import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
 import gorc.shared.generated.resources.controlled_input_permission
 import gorc.shared.generated.resources.controlled_input_unsupported
+import gorc.shared.generated.resources.controlled_reconnecting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
@@ -54,6 +56,8 @@ internal fun ControlledBanner(
             CaptureStatus.FAILED -> Res.string.controlled_capture_failed
             CaptureStatus.NOT_STARTED, CaptureStatus.STREAMING -> null
         }
+    val linkState by (link?.state ?: NoLinkState).collectAsState()
+    val reconnecting = if (linkState is LinkState.Reconnecting) Res.string.controlled_reconnecting else null
     val input by (link?.inputStatus ?: NoInput).collectAsState()
     val inputProblem =
         when (input) {
@@ -79,7 +83,7 @@ internal fun ControlledBanner(
                 )
                 TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
             }
-            listOfNotNull(captureProblem, inputProblem).forEach { problem ->
+            listOfNotNull(reconnecting, captureProblem, inputProblem).forEach { problem ->
                 Text(
                     stringResource(problem),
                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -94,3 +98,5 @@ internal fun ControlledBanner(
 private val NoCapture: StateFlow<CaptureStatus> = MutableStateFlow(CaptureStatus.NOT_STARTED)
 
 private val NoInput: StateFlow<InputStatus> = MutableStateFlow(InputStatus.NOT_GRANTED)
+
+private val NoLinkState: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)

@@ -14,7 +14,8 @@ interface ClipboardAccess {
 }
 
 /**
- * 文本剪贴板同步（docs/03 §8、§9.4）：会话授予 clipboard 权限时双向同步，经 `gorc-aux` 分块发送（[AuxLink]）。
+ * 文本剪贴板同步（docs/03 §8、§9.4）：会话授予 clipboard 权限时双向同步，经当前连接的 `gorc-aux` 分块发送（[AuxLink]）。
+ * 跨重连保留：已知文本是会话级状态，换了连接也不会把同一段文本再发一遍。
  *
  * - 只同步会话期间新复制的内容：开始时记下当前剪贴板而不发送，不把会话前复制的东西（可能是密码）带给对方；
  * - 收到的文本写入本机剪贴板并记为已知，轮询读到它时不会再发回去，两端不会来回弹；
@@ -24,7 +25,6 @@ interface ClipboardAccess {
  * 不是线程安全的：都在 [PeerLink] 的事件循环里调用。
  */
 internal class ClipboardSync(
-    private val aux: AuxLink,
     private val clipboard: ClipboardAccess,
 ) {
     /** 两端最近一次一致的剪贴板文本：本机读到的或刚从对方写入的。 */
@@ -35,8 +35,11 @@ internal class ClipboardSync(
         if (known == null) known = text
     }
 
-    /** 轮询发现本机剪贴板变了：与已知内容不同才发送；超过上限的不同步。返回是否发出。 */
-    fun onLocalText(text: String): Boolean {
+    /** 轮询发现本机剪贴板变了：与已知内容不同才经 [aux] 发送；超过上限的不同步。返回是否发出。 */
+    fun onLocalText(
+        text: String,
+        aux: AuxLink,
+    ): Boolean {
         if (text == known) return false
         known = text
         val bytes = text.encodeToByteArray()

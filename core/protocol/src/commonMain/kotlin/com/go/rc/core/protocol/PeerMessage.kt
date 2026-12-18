@@ -161,26 +161,32 @@ sealed interface SealedBody {
         val granted: Set<SessionPermission>,
     ) : SealedBody
 
-    /** 主控端的 SDP offer；其中的 DTLS 指纹因此得到会话密钥的认证。 */
+    /**
+     * 主控端的 SDP offer；其中的 DTLS 指纹因此得到会话密钥的认证。
+     * [generation] 为第几代媒体连接（docs/03 §6.7）：第一次为 0，断线重连时主控端在同一会话里发更新一代的 offer。
+     */
     @Serializable
     @SerialName("offer")
     data class Offer(
         val sdp: String,
+        val generation: Int = 0,
     ) : SealedBody
 
-    /** 被控端的 SDP answer。 */
+    /** 被控端的 SDP answer；[generation] 与所答复的 offer 相同。 */
     @Serializable
     @SerialName("answer")
     data class Answer(
         val sdp: String,
+        val generation: Int = 0,
     ) : SealedBody
 
-    /** Trickle ICE 候选；[candidate] 为空串表示收集结束。 */
+    /** Trickle ICE 候选；[candidate] 为空串表示收集结束。[generation] 为所属那一代连接，旧连接的候选对方直接丢弃。 */
     @Serializable
     @SerialName("candidate")
     data class Candidate(
         val candidate: String,
         val mid: String,
+        val generation: Int = 0,
     ) : SealedBody
 
     /** 结束会话。 */

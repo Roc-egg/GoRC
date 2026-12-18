@@ -228,6 +228,53 @@ class PeerLinkTest {
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
+    /** 断线重连（ADR-025）：被控端这一代的 WebRTC 连接直接关掉，主控端在同一会话里重建第 1 代连接，画面与输入恢复。 */
+    @Test
+    fun mediaConnectionIsRebuiltAfterTheLinkDrops() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, setOf(SessionPermission.CONTROL_INPUT))).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val injector = RecordingInjector()
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    injector,
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                )
+            val controllerLink =
+                PeerLink(session, engine, emptyList(), LOOPBACK, env.scope, local = LocalCapabilities(DevicePlatform.WINDOWS))
+            withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
+            withTimeout(15_000) { controlledLink.state.first { it is LinkState.Connected } }
+            val firstPeer = controllerLink.current.value.peer
+
+            // 不经会话层关掉被控端的连接：主控端只能从 WebRTC 状态发现对端没了。
+            controlledLink.peer.close()
+            val reconnecting = withTimeout(20_000) { controllerLink.state.first { it is LinkState.Reconnecting } }
+            assertEquals(1, assertIs<LinkState.Reconnecting>(reconnecting).attempt)
+            withTimeout(30_000) {
+                controllerLink.state.first { it is LinkState.Connected && controllerLink.current.value.generation == 1 }
+            }
+            withTimeout(5_000) { controlledLink.state.first { it is LinkState.Connected } }
+            assertEquals(1, controlledLink.current.value.generation)
+            assertTrue(controllerLink.current.value.peer !== firstPeer, "换成了新的连接")
+
+            if (controlledLink.capture.value == CaptureStatus.STREAMING) {
+                withTimeout(10_000) { while (controllerLink.peer.videoStats().framesDecoded == 0L) delay(50) }
+            }
+            assertNotNull(controllerLink.input).key(usage = 0x04, pressed = true, repeat = false, modifiers = 0)
+            withTimeout(5_000) { while ("key 4 true 0" !in injector.events) delay(20) }
+
+            session.close()
+            withTimeout(5_000) { controllerLink.state.first { it == LinkState.Closed } }
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
     @Test
     fun displayListMarksActiveDisplayAndKeepsKnownNames() {
         val main = DisplayDescriptor(1, 0, 0, 2880, 1800, 120, 200, primary = true, name = "内建显示器")

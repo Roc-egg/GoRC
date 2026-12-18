@@ -96,6 +96,7 @@
     <string name="remote_safety_number">安全码 %1$s</string>
     <string name="remote_link_connecting">正在建立连接…</string>
     <string name="remote_waiting_video">等待画面…</string>
+    <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
     <string name="remote_stats">统计</string>
     <string name="remote_stats_line">%1$s · %2$s · 解码 %3$s fps · 目标 %4$s fps · %5$s Mbps</string>
     <string name="remote_stats_pending">%1$s · 解码 %2$s fps · 等待对方报告编码参数</string>
@@ -114,6 +115,7 @@
     <string name="controlled_capture_failed">屏幕采集失败，对方暂时看不到画面</string>
     <string name="controlled_input_permission">对方暂时无法操控：请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 GoRC，允许后立即生效</string>
     <string name="controlled_input_unsupported">本机暂不支持被控制，对方只能查看画面</string>
+    <string name="controlled_reconnecting">网络中断，正在等待对方重新连接</string>
     <string name="permission_view">查看屏幕</string>
     <string name="permission_control">控制键鼠</string>
     <string name="permission_clipboard">剪贴板</string>

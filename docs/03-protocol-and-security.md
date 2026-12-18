@@ -239,9 +239,15 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 1. SDP 只在 Sealed 消息中传输，因此其中的 `a=fingerprint:sha-256 …` 已被会话密钥认证。
 2. DTLS 握手时引擎（libdatachannel / 浏览器）按 SDP 指纹校验对方证书，指纹不符直接失败。
 3. 原生端在连接后再调用 `RtcPeer.remoteFingerprint()` 与已认证 SDP 中的指纹比对，不一致按 `SECURITY_VIOLATION` 中止，且不自动重试。
-4. 每次会话生成一次性 DTLS 证书（ECDSA P-256），不复用。
+4. 每次会话生成一次性 DTLS 证书（ECDSA P-256），不复用；断线重连时新的一代连接重新生成（§6.7）。
 
 结论：DTLS-SRTP（媒体）与 DTLS-SCTP（数据通道）的密钥只在两端之间协商，信令服务器与中继都无法解密，即端到端加密。
+
+### 6.7 断线重连（ADR-025）
+
+- 媒体连接中断后，主控端在同一加密会话里重建一条 WebRTC 连接，不重新握手、被控端不再确认。
+- `offer`、`answer`、`candidate` 带 `generation`（第一次为 0，每重建一次加 1；缺省按 0）。被控端收到比当前更新一代的 offer 时关闭旧连接、建新连接并答复同一代的 answer；主控端只接受当前这一代的 answer；双方只把当前这一代的候选交给引擎。
+- 每一代都按 §6.6 核对 DTLS 指纹。重连次数、间隔与超时见 docs/02 §5.2。
 
 ## 7. 访问密码与防暴力破解
 

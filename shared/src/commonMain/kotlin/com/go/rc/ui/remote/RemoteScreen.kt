@@ -42,6 +42,7 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_link_connecting
+import gorc.shared.generated.resources.remote_reconnecting
 import gorc.shared.generated.resources.remote_safety_number
 import gorc.shared.generated.resources.remote_secure_established
 import gorc.shared.generated.resources.remote_stats
@@ -78,29 +79,32 @@ fun RemoteScreen(
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
     val connected = state as? LinkState.Connected
+    val reconnecting = state as? LinkState.Reconnecting
+    // 重连（ADR-025）后换成新的连接：画面组件与统计都跟着当前这一代。
+    val current = link?.current?.collectAsState()?.value
     val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
     val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
-    var firstFrame by remember(link) { mutableStateOf(false) }
+    var firstFrame by remember(current) { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var decoded by remember(link) { mutableStateOf(DecodeSample()) }
     var latency by remember(link) { mutableStateOf<LinkLatency?>(null) }
     // 统计打开时每秒采样一次解码帧数（与被控端的目标帧率对照）与延迟（docs/04 §11）。
-    LaunchedEffect(link, connected != null, showStats) {
-        if (link == null || connected == null || !showStats) return@LaunchedEffect
-        var last = link.peer.videoStats().framesDecoded
+    LaunchedEffect(current, connected != null, showStats) {
+        if (link == null || current == null || connected == null || !showStats) return@LaunchedEffect
+        var last = current.peer.videoStats().framesDecoded
         while (true) {
             delay(STATS_INTERVAL_MILLIS)
-            val stats = link.peer.videoStats()
+            val stats = current.peer.videoStats()
             decoded = DecodeSample(fps = (stats.framesDecoded - last).toInt(), width = stats.width, height = stats.height)
             last = stats.framesDecoded
             latency = link.latency()
         }
     }
     // 解出第一帧之前在工具栏提示“等待画面”；统计只是读计数，轮询代价很小。
-    LaunchedEffect(link, connected != null) {
-        if (link == null || connected == null) return@LaunchedEffect
+    LaunchedEffect(current, connected != null) {
+        if (current == null || connected == null) return@LaunchedEffect
         while (!firstFrame) {
-            firstFrame = link.peer.videoStats().framesDecoded > 0
+            firstFrame = current.peer.videoStats().framesDecoded > 0
             if (!firstFrame) delay(FIRST_FRAME_POLL_MILLIS)
         }
     }
@@ -122,6 +126,7 @@ fun RemoteScreen(
                 }
                 val status =
                     when {
+                        reconnecting != null -> stringResource(Res.string.remote_reconnecting, reconnecting.attempt.toString())
                         connected == null -> stringResource(Res.string.remote_link_connecting)
                         !firstFrame -> stringResource(Res.string.remote_waiting_video)
                         else -> connected.path?.let { stringResource(it.label) }
@@ -151,8 +156,21 @@ fun RemoteScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (link != null && connected != null) {
-                RemoteVideoSurface(peer = link.peer, input = link.input, cursor = link.remoteCursor, modifier = Modifier.fillMaxSize())
+            if (link != null && current != null && connected != null) {
+                RemoteVideoSurface(
+                    peer = current.peer,
+                    input = current.input,
+                    cursor = link.remoteCursor,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (reconnecting != null) {
+                // 旧连接已关掉、新连接还没建好：画面区域只显示重连提示，输入随之暂停。
+                Text(
+                    stringResource(Res.string.remote_reconnecting, reconnecting.attempt.toString()),
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                )
             } else {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
