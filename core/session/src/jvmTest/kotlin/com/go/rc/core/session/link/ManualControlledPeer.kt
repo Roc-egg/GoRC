@@ -3,8 +3,10 @@ package com.go.rc.core.session.link
 import com.go.rc.core.crypto.Spake2Plus
 import com.go.rc.core.crypto.platformCryptoProvider
 import com.go.rc.core.crypto.platformIdentityKeyStore
+import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.protocol.LanMessage
+import com.go.rc.core.protocol.PeerMessage
 import com.go.rc.core.protocol.ProtocolVersion
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
@@ -17,8 +19,14 @@ import com.go.rc.core.session.handshake.LanPeerTransport
 import com.go.rc.core.session.handshake.LocalDevice
 import com.go.rc.core.session.handshake.MemorySecretStore
 import com.go.rc.core.session.handshake.MultiPeerTransport
+import com.go.rc.core.session.handshake.PeerAddress
+import com.go.rc.core.session.handshake.PeerEnvelope
 import com.go.rc.core.session.handshake.PeerHub
+import com.go.rc.core.session.handshake.PeerTransport
+import com.go.rc.core.signal.DeviceIdStore
 import com.go.rc.core.signal.LanAdvertisement
+import com.go.rc.core.signal.SignalClient
+import com.go.rc.core.signal.ktorSignalTransport
 import com.go.rc.core.signal.lanFingerprint
 import com.go.rc.core.signal.platformLanNetwork
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -42,6 +52,8 @@ import kotlin.test.Test
  *   （确认窗口的自动化替身只存在于测试代码里，应用本身没有这样的开关）；
  * - 推合成测试画面；收到的键鼠只记录不注入（不会动这台电脑的鼠标）；光标绕圈移动，验证主控端的光标绘制；
  * - 经 mDNS 发布（名称“手动联调被控端”），验证主控端的局域网发现；
+ * - 设置了 `GORC_MANUAL_SIGNAL`（如 `ws://127.0.0.1:21880`，先 `./gradlew :server:run`）时同时连信令服务器，日志里给出
+ *   分配到的设备码，验证经服务器 relay 的路径（Web 主控端的正式路径）；
  * - 剪贴板是假的：每 20 秒“复制”一段新文本发给主控端，主控端发来的只记长度，不碰这台电脑的剪贴板；
  * - 事件写到 /tmp/gorc-manual-peer.log。
  *
@@ -68,12 +80,19 @@ class ManualControlledPeer {
                     hello = { LanMessage.Hello(ProtocolVersion.CURRENT, Base64Url.encode(publicKey), NAME, DevicePlatform.MACOS) },
                     scope = scope,
                 )
+            val signal =
+                System.getenv("GORC_MANUAL_SIGNAL")?.let { server ->
+                    SignalClient(ktorSignalTransport(), identity, DevicePlatform.MACOS, "manual", MemoryDeviceIdStore(), scope).also {
+                        it.start(server)
+                        scope.launch { it.deviceId.collect { id -> if (id != null) log("信令服务器分配的设备码 $id") } }
+                    }
+                }
             val record = Spake2Plus.register(crypto, PASSWORD.encodeToByteArray())
             val endpoint =
                 ControlledEndpoint(
-                    hub = PeerHub(MultiPeerTransport(relay = null, lan = lan), scope),
+                    hub = PeerHub(MultiPeerTransport(relay = signal?.let(::RelayTransport), lan = lan), scope),
                     crypto = crypto,
-                    local = LocalDevice(identity, NAME, DevicePlatform.MACOS) { null },
+                    local = LocalDevice(identity, NAME, DevicePlatform.MACOS) { signal?.deviceId?.value },
                     scope = scope,
                     passwordVerifier = { record },
                     approval = { request ->
@@ -156,6 +175,34 @@ class ManualControlledPeer {
         override fun releaseAll() = log("全部抬起")
 
         override fun setDisplay(displayId: Long) = true
+    }
+
+    /** 经信令服务器 relay 收发对端消息（与应用里 shared 的 SignalPeerTransport 相同）。 */
+    private class RelayTransport(
+        private val signal: SignalClient,
+    ) : PeerTransport {
+        override suspend fun send(
+            to: PeerAddress,
+            message: PeerMessage,
+        ): Boolean {
+            val target = (to as? PeerAddress.Relay)?.deviceId ?: return false
+            return signal.sendRelay(target, message)
+        }
+
+        override val incoming: Flow<PeerEnvelope> = signal.relays.map { PeerEnvelope(PeerAddress.Relay(it.from), it.message) }
+    }
+
+    private class MemoryDeviceIdStore : DeviceIdStore {
+        private val ids = mutableMapOf<String, DeviceId>()
+
+        override suspend fun load(serverKey: String): DeviceId? = ids[serverKey]
+
+        override suspend fun save(
+            serverKey: String,
+            deviceId: DeviceId,
+        ) {
+            ids[serverKey] = deviceId
+        }
     }
 
     /** 假剪贴板：每 20 秒换一段文本（像是本机刚复制了它）；写入只记长度。 */
