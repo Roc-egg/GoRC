@@ -30,6 +30,8 @@ class AndroidLanNetwork(
 
     override val devices: StateFlow<List<LanDevice>> = mutableDevices.asStateFlow()
 
+    override val canListen: Boolean = false
+
     private val discovery =
         object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit

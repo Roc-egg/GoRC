@@ -114,7 +114,10 @@ GoRC/
 
 ### 3.2 iOS
 
-- 主控：`UIKitView` 承载一个以 `AVSampleBufferDisplayLayer` 为图层的视图；引擎把组好的 H.26x 帧封装为 `CMSampleBuffer` 并设置 `DisplayImmediately`，系统硬件解码后立即显示。
+- 主控（B8，已实现）：`UIKitView` 承载一个不参与交互的 `UIView`（触摸交给上层 Compose 的手势层），它自己的 `CALayer` 交给引擎；引擎与 macOS 共用 `video_renderer_apple.mm`——VideoToolbox 解码后以 `DisplayImmediately` 送进挂在该图层里的 `AVSampleBufferDisplayLayer`。iOS 的 `CALayer` 没有 `autoresizingMask`，子图层在视图的 `layoutSubviews` 里跟随尺寸。引擎的对象文件以 `-fmodules` 编译，自动链接 VideoToolbox 等框架，Xcode 工程不用改链接设置。
+- 主控的局域网发现：`NSNetServiceBrowser` 浏览并解析出 IPv4 与 TXT（NWBrowser 拿不到地址）；Info.plist 已声明 `NSBonjourServices` 与本地网络用途，`NSAllowsLocalNetworking` 允许明文 `ws://` 连局域网。
+- 剪贴板：iOS 14 起每读一次别的应用复制的内容都会提示“已粘贴”，所以先比较 `changeCount`（读它不提示），变了才读文字。
+- 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc` 启动后自动连接（`AppEnvironment.debugConnect`，只省去主控端的输入，被控端照常确认；普通用户无法设置启动环境变量）。
 - 被控（V1.0）：Broadcast Upload Extension 只链接引擎静态库，不加载 Compose，受约 50 MB 内存上限约束；扩展与主应用通过 App Group 共享会话密钥与配置。
 - 引擎以静态库交付，`shared` 的 cinterop 定义链接它，最终进入 `Shared.framework`。
 - 分发：未签名 IPA（ADR-022），用户重签后安装。重签工具可能改写 Bundle ID 与 App Group，代码从签名后的配置读取，不写死；广播扩展重签后能否工作由 Spike S8 验证。

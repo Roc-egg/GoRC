@@ -86,7 +86,8 @@ class RtcPeerLoopbackTest {
         controller.close()
     }
 
-    // 合成画面不需要屏幕录制权限；只有 macOS 引擎实现了视频，其他平台返回 NOT_SUPPORTED。
+    // 合成画面不需要屏幕录制权限。桌面能收能发；移动端（Android、iOS，B8）只能收，没有视频源，只验证接收器能启动；
+    // 两样都没有的平台返回 NOT_SUPPORTED。
     private suspend fun exerciseVideo(
         controller: RtcPeer,
         controlled: RtcPeer,
@@ -95,7 +96,13 @@ class RtcPeerLoopbackTest {
         if (receiving == VideoStartResult.NOT_SUPPORTED) return
         assertEquals(VideoStartResult.STARTED, receiving)
         assertEquals(VideoStartResult.FAILED, controller.startVideoSender(testPattern), "主控端不应能推流")
-        assertEquals(VideoStartResult.STARTED, controlled.startVideoSender(testPattern))
+        val sending = controlled.startVideoSender(testPattern)
+        if (sending == VideoStartResult.NOT_SUPPORTED) {
+            println("视频：本平台只能接收（主控端），跳过推流")
+            controller.stopVideoReceiver()
+            return
+        }
+        assertEquals(VideoStartResult.STARTED, sending)
         var stats = controller.videoStats()
         while (stats.framesDecoded < 10) {
             delay(50)

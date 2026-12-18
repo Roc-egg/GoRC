@@ -50,7 +50,13 @@ kotlin {
                 val linkage =
                     if (platform.startsWith("ios")) {
                         // 合并后的静态库嵌入 klib：静态的 Shared.framework 随之带上引擎，Xcode 工程无需额外链接设置。
-                        listOf("staticLibraries = libgorc_engine.a", "libraryPaths = $libraryDir", "linkerOpts = -lc++")
+                        // 视频接收（B8）用到的系统框架：测试可执行文件等直接链接 klib 的产物据此链接。
+                        listOf(
+                            "staticLibraries = libgorc_engine.a",
+                            "libraryPaths = $libraryDir",
+                            "linkerOpts = -lc++ -framework VideoToolbox -framework CoreMedia -framework CoreVideo " +
+                                "-framework AVFoundation -framework QuartzCore",
+                        )
                     } else {
                         // 鸿蒙链接 libgorc_engine.so（静态 libc++），运行时与 libkn.so 一起放在 HAP 的 libs/arm64-v8a。
                         listOf("linkerOpts = -L$libraryDir -lgorc_engine")

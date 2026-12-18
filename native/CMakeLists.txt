@@ -111,6 +111,15 @@ elseif(WIN32)
     # Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失：mfplat.dll 延迟加载，运行时先探测（win_common.cpp），
     # 缺失时视频接口返回 GORC_ERR_NOT_SUPPORTED，引擎 DLL 照常加载，其余功能不受影响。
     target_link_options(gorc_engine PRIVATE "/DELAYLOAD:mfplat.dll")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # iOS 只做主控端（B8；被控在 B9 用广播扩展）：与 macOS 共用 VideoToolbox + AVSampleBufferDisplayLayer 的接收。
+    enable_language(OBJCXX)
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/apple/video_renderer_apple.mm)
+    # -fmodules：对象文件里带上自动链接的框架（LC_LINKER_OPTION），静态库进了 Shared.framework 后，Xcode 链接应用时
+    # 自动链接 VideoToolbox 等框架，工程里不用再加设置。
+    set_source_files_properties(engine/src/platform/apple/video_renderer_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fmodules;-fcxx-modules")
 elseif(ANDROID)
     # Android 只做主控端（B8）：AMediaCodec 解码直接输出到画面组件的 Surface。
     target_sources(gorc_engine PRIVATE

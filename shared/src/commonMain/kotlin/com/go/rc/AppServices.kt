@@ -293,7 +293,14 @@ internal class AppServices(
         password?.refresh()
         if (lanNetwork != null && identity != null && crypto != null) {
             scope.launch {
-                ownFingerprint.value = lanFingerprint(crypto.sha256(identity.publicKey()))
+                // 设备身份读不出来（如 iOS 没有钥匙串权限）时仍然浏览，只是排除不了本机；不能让异常带崩应用。
+                try {
+                    ownFingerprint.value = lanFingerprint(crypto.sha256(identity.publicKey()))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(LOG_TAG, e) { "读取本机身份失败，局域网列表可能包含本机" }
+                }
                 // 主控端：一直浏览局域网（只收不发）；被控端的发布与监听随设置开关（applyLanSettings）。
                 lanNetwork.startBrowsing()
             }
@@ -407,7 +414,7 @@ internal class AppServices(
      * 设置没变时什么也不做。
      */
     fun applyLanSettings(settings: AppSettings) {
-        val network = lanNetwork ?: return
+        val network = lanNetwork?.takeIf { it.canListen } ?: return
         val transport = lan ?: return
         val enabled = settings.lanDirect && endpoint != null
         scope.launch {

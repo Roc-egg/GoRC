@@ -36,6 +36,7 @@ import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LookupResult
+import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
 import com.go.rc.ui.connect.PasswordDialog
 import com.go.rc.ui.controlled.ApprovalDialog
@@ -253,6 +254,17 @@ fun App(environment: AppEnvironment) {
                             }
                         }
                 }
+        }
+        // 开发联调（AppEnvironment.debugConnect）：设置载入后按给定的连接信息自动连接一次。
+        LaunchedEffect(environment.debugConnect, settingsLoaded) {
+            val text = environment.debugConnect ?: return@LaunchedEffect
+            if (!settingsLoaded) return@LaunchedEffect
+            val share = ConnectionShareText.parse(text) ?: return@LaunchedEffect
+            val target =
+                share.lanAddress?.let { ConnectTarget.Lan(it) }
+                    ?: share.deviceId?.let { ConnectTarget.Device(it) }
+                    ?: return@LaunchedEffect
+            connect(ConnectRequest(target, viewOnly = false, password = share.password))
         }
         val authenticate: (PasswordPrompt, String) -> Unit = { prompt, password ->
             passwordPrompt = null

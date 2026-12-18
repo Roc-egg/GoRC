@@ -121,6 +121,9 @@ class LanInbound(
  * 出站连接不在这里：主控端用 [SignalTransport] 连 [LanAddress.endpoint]。
  */
 interface LanNetwork {
+    /** 能否监听直连信令、发布本机（被控端）；移动端主控只浏览，为 false。 */
+    val canListen: Boolean get() = true
+
     /**
      * 开始监听：先试 [preferredPort]，被占用时由系统分配。返回实际端口；已在监听时返回当前端口；失败返回 null。
      * [onConnection] 在连接存续期间挂起，返回即关闭连接；只会收到来自局域网地址、未超频率限制的连接。

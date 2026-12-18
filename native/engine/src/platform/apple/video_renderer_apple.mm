@@ -1,4 +1,6 @@
-// macOS 视频接收（docs/04 §6、§8）：组好的 Annex-B 帧 → VTDecompressionSession 硬件解码 → AVSampleBufferDisplayLayer。
+// macOS / iOS 视频接收（docs/04 §6、§8）：组好的 Annex-B 帧 → VTDecompressionSession 硬件解码 → AVSampleBufferDisplayLayer。
+// iOS 主控端（B8）与 macOS 共用：渲染目标都是调用方给的 CALayer（iOS 为画面视图自己的图层）。差别只在 iOS 的 CALayer
+// 没有 autoresizingMask——子图层跟随父图层尺寸由画面视图在 layoutSubviews 里调整（shared 的 RemoteVideoSurface.ios）。
 //
 // - 解码在专用串行队列上进行（docs/02 §4.3 的接收/解码线程），网络线程只入队，不被解码耗时拖住。
 // - 不设抖动缓冲：解码完立即以 DisplayImmediately 送显示图层；积压时每帧都解码（P 帧依赖），图层只显示最新的。
@@ -98,10 +100,14 @@ private:
         if (parent != nil) {
             AVSampleBufferDisplayLayer *displayLayer = [[AVSampleBufferDisplayLayer alloc] init];
             displayLayer.videoGravity = AVLayerVideoGravityResizeAspect;
-            displayLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+            CGColorRef black = CGColorCreateSRGB(0, 0, 0, 1);
+            displayLayer.backgroundColor = black;
+            CGColorRelease(black);
             displayLayer.frame = parent.bounds;
+#if TARGET_OS_OSX
             // 跟随父图层（JAWT 的组件图层）缩放，窗口大小变化时不用再通知引擎。
             displayLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+#endif
             [parent addSublayer:displayLayer];
             std::lock_guard<std::mutex> lock(layers->mutex);
             layers->displayLayer = displayLayer;
@@ -208,9 +214,14 @@ private:
             log::warn(kTag, "无法解析 SPS/PPS");
             return false;
         }
+#if TARGET_OS_OSX
         NSDictionary *decoderSpecification = @{
             (__bridge NSString *)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder : @YES,
         };
+#else
+        // iOS 总是用硬件解码器，没有这个选项。
+        NSDictionary *decoderSpecification = @{};
+#endif
         // NV12 + IOSurface：显示图层直接合成，不经 CPU 拷贝。
         NSDictionary *outputAttributes = @{
             (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
