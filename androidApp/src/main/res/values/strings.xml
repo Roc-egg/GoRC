@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Go远程</string>
+    <!-- 被控（ADR-026） -->
+    <string name="session_channel">远程控制</string>
+    <string name="session_banner">正在被 %1$s 控制</string>
+    <string name="session_notification_text">对方可以看到你的屏幕</string>
+    <string name="session_disconnect">断开</string>
+    <string name="control_service_summary">被远程控制时执行对方的点按与输入</string>
+    <string name="control_service_description">开启后，经你确认的控制方可以在远程控制会话中点按屏幕、滑动、返回和输入文字。\n\nGo远程只在会话进行中执行对方的操作，屏幕上会一直显示“正在被控制”的提示，可随时断开。本服务不读取屏幕内容，也不收集你使用其他应用的信息。</string>
 </resources>

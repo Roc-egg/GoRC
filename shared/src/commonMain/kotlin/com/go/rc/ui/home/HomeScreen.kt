@@ -74,6 +74,9 @@ import gorc.shared.generated.resources.home_connect_unsupported
 import gorc.shared.generated.resources.home_connect_webrtc_disabled
 import gorc.shared.generated.resources.home_copied
 import gorc.shared.generated.resources.home_copy_connection
+import gorc.shared.generated.resources.home_input_enable
+import gorc.shared.generated.resources.home_input_explain
+import gorc.shared.generated.resources.home_input_off
 import gorc.shared.generated.resources.home_local_device_id
 import gorc.shared.generated.resources.home_local_lan_address
 import gorc.shared.generated.resources.home_local_password
@@ -188,6 +191,7 @@ internal data class RemoteDraft(
  * [onConnect] 由调用方查找对方、输入密码并握手（[connectStatus] 反映进度与失败原因，进行中可 [onCancelConnect]）。
  * 临时密码默认遮挡，[onRefreshPassword] 立即作废旧密码。[clipboard] 为 null 的平台不显示复制、粘贴按钮，只能写的
  * （鸿蒙）不显示粘贴按钮。[hint] 为输入框下的说明（[connectHint]）。
+ * [onEnableInput] 不为 null 表示对方现在只能查看、还不能操控本机（Android 没有开启无障碍服务），显示说明与“去开启”。
  */
 @Composable
 internal fun HomeScreen(
@@ -205,6 +209,7 @@ internal fun HomeScreen(
     onCancelConnect: () -> Unit,
     modifier: Modifier = Modifier,
     hint: StringResource? = null,
+    onEnableInput: (() -> Unit)? = null,
 ) {
     val remote: @Composable (Modifier) -> Unit = { cardModifier ->
         RemoteControlCard(
@@ -221,7 +226,7 @@ internal fun HomeScreen(
         )
     }
     val local: @Composable (Modifier) -> Unit = { cardModifier ->
-        LocalDeviceCard(localStatus, temporaryPassword, onRefreshPassword, clipboard, cardModifier)
+        LocalDeviceCard(localStatus, temporaryPassword, onRefreshPassword, clipboard, onEnableInput, cardModifier)
     }
     BoxWithConstraints(modifier = modifier) {
         val scroll = Modifier.verticalScroll(rememberScrollState()).padding(24.dp)
@@ -259,6 +264,7 @@ private fun LocalDeviceCard(
     temporaryPassword: String?,
     onRefreshPassword: () -> Unit,
     clipboard: ClipboardAccess?,
+    onEnableInput: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     var revealed by remember { mutableStateOf(false) }
@@ -295,6 +301,21 @@ private fun LocalDeviceCard(
                 ServerConnection.INVALID_ADDRESS -> Res.string.home_status_invalid_server
             }
         AssistChip(onClick = {}, label = { Text(stringResource(label)) })
+        if (onEnableInput != null) InputDisabledNotice(onEnableInput)
+    }
+}
+
+/** 先说明服务做什么、不做什么，再由用户自己去系统设置里开启（docs/01 §7.1）。 */
+@Composable
+private fun InputDisabledNotice(onEnable: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(Res.string.home_input_off), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(Res.string.home_input_explain),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onEnable) { Text(stringResource(Res.string.home_input_enable)) }
     }
 }
 

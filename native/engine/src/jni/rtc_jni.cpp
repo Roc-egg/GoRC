@@ -15,6 +15,7 @@
 #endif
 #if defined(__ANDROID__)
 #include "platform/android/native_window_jni.hpp"
+#include "platform/android/screen_capture_jni.hpp"
 #endif
 
 namespace gorc::jni {
@@ -494,6 +495,7 @@ bool registerRtcNatives(JNIEnv *env) {
 #endif
 #if defined(__ANDROID__)
     if (!gorc::platform::registerAndroidSurfaceNatives(env)) return false;
+    if (!gorc::platform::registerAndroidScreenCapture(env)) return false;
 #endif
     return true;
 }

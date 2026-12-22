@@ -1,16 +1,19 @@
 package com.go.rc.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import com.go.rc.AndroidClipboard
 import com.go.rc.App
 import com.go.rc.AppEnvironment
+import com.go.rc.core.engine.AndroidScreenCapture
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.signal.AndroidLanNetwork
 import com.go.rc.core.storage.AppDirectories
@@ -22,11 +25,25 @@ class MainActivity : ComponentActivity() {
     private val localNetworkAccess = CompletableDeferred<Boolean>()
     private val requestLocalNetwork =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { localNetworkAccess.complete(it) }
+    private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val requestScreenCapture: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            controlledHost.onConsentResult(result)
+            if (result.resultCode == RESULT_OK) ensureNotifications()
+        }
+
+    /** 被控能力（ADR-026）。界面重建后由新的实例接替；旧界面的会话随旧界面结束。 */
+    private val controlledHost: AndroidControlledHost by lazy {
+        AndroidControlledHost(applicationContext) { intent -> requestScreenCapture.launch(intent) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         ensureLocalNetworkAccess(firstLaunch = savedInstanceState == null)
+        // 共享代码启动时就查询本机能否被控，必须先设置好。
+        AndroidControlledHost.current = controlledHost
+        AndroidScreenCapture.host = controlledHost
         // Activity.display 要 Android 11；defaultDisplay 在所有版本可用。
         @Suppress("DEPRECATION")
         val refreshRate =
@@ -44,8 +61,24 @@ class MainActivity : ComponentActivity() {
                         .getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME),
                 clipboard = AndroidClipboard(this),
                 lanNetwork = AndroidLanNetwork(this, localNetworkAccess::await),
+                controlledHost = controlledHost,
             )
         setContent { App(environment) }
+    }
+
+    override fun onDestroy() {
+        if (AndroidControlledHost.current === controlledHost) {
+            AndroidControlledHost.current = null
+            AndroidScreenCapture.host = null
+        }
+        super.onDestroy()
+    }
+
+    /** 没有开启无障碍服务（只能查看）时没有应用外的浮条，通知是离开应用后唯一能断开的地方，这时才申请通知权限。 */
+    private fun ensureNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ControlAccessibilityService.connected.value) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     /**

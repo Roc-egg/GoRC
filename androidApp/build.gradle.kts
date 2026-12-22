@@ -65,10 +65,11 @@ kotlin {
 
 dependencies {
     implementation(project(":shared"))
+    // 被控（ADR-026）：屏幕采集的宿主桥 AndroidScreenCapture。
+    implementation(project(":core:engine"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     debugImplementation(libs.compose.uiTooling)
-    androidTestImplementation(project(":core:engine"))
     androidTestImplementation(project(":core:storage"))
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)

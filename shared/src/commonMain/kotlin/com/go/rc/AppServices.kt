@@ -249,13 +249,13 @@ internal class AppServices(
 
     /**
      * 本机现在能否被控：平台允许（docs/01 §4 的能力矩阵），而且本机引擎已经实现了屏幕采集——不支持的平台查询采集权限
-     * 得到 null。Android、iOS 的被控在 B9，在那之前首页不显示“允许远程控制本机”栏（docs/06 §1：不留半成品入口），
+     * 得到 null。iOS 的被控在 B9 后续，在那之前首页不显示“允许远程控制本机”栏（docs/06 §1：不留半成品入口），
      * 否则别人按设备码连过来、本机也点了允许，却永远等不到画面。
      */
     val canBeControlled: Boolean =
         environment.platform.capabilities.canShareScreen && rtc?.screenCapturePermission(request = false) != null
 
-    /** 首页的临时密码；本机不能被控（Web、鸿蒙、B9 之前的 Android 与 iOS）或原语不可用时为 null。 */
+    /** 首页的临时密码；本机不能被控（Web、鸿蒙、还没做被控的 iOS）或原语不可用时为 null。 */
     private val password: TemporaryPassword? =
         if (crypto != null && canBeControlled) TemporaryPassword(crypto, scope) else null
 
@@ -339,8 +339,13 @@ internal class AppServices(
             // 被控会话建立后立即建媒体连接：offer 在会话里排队，被控端开始采集推流。
             scope.launch {
                 controlled.activeSession.collect { session ->
+                    // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
+                    environment.controlledHost?.onSessionChanged(session?.peer?.name)
                     mutableControlledLink.value = session?.let(::openLink)
                 }
+            }
+            environment.controlledHost?.let { host ->
+                scope.launch { host.disconnectRequests.collect { controlled.activeSession.value?.close() } }
             }
         }
     }
@@ -360,6 +365,7 @@ internal class AppServices(
                 environment.rtcBindAddress,
                 scope,
                 local = LocalCapabilities(environment.platform, environment.displayRefreshRate, remoteCursorDrawing),
+                inputInjector = environment.controlledHost?.inputInjector ?: engine.inputInjector,
                 clipboard = environment.clipboard,
             )
         } catch (e: Exception) {
@@ -556,6 +562,7 @@ internal class AppServices(
     suspend fun lookup(target: DeviceId): LookupResult = signal?.lookup(target) ?: LookupResult.NotConnected
 
     fun close() {
+        environment.controlledHost?.onSessionChanged(null)
         hub?.close()
         lanNetwork?.close()
         password?.close()

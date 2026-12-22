@@ -11,3 +11,11 @@
 
 # 远程画面的 Surface → ANativeWindow（native/engine/src/platform/android/native_window_jni.cpp）：JNI_OnLoad 按类名注册。
 -keep class com.go.rc.core.engine.AndroidVideoSurface { *; }
+
+# 屏幕采集桥（native/engine/src/platform/android/screen_capture_jni.cpp）：JNI_OnLoad 按类名查找，方法由采集线程按名字回调。
+-keep class com.go.rc.core.engine.AndroidScreenCapture { *; }
+
+# 局域网直连的 Ktor 服务端（core:signal 的 LanSignalServer）：调试器探测用到桌面 JVM 的 java.lang.management，Android 上没有，
+# Ktor 自己会捕获并当作“没有调试器”。
+-dontwarn java.lang.management.ManagementFactory
+-dontwarn java.lang.management.RuntimeMXBean

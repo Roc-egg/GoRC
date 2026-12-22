@@ -83,7 +83,7 @@ GoRC/
 | core:session | 以上全部 | Compose、平台宿主 |
 | shared | core:* | 直接调用 JNI/cinterop（必须经 core:engine 等模块的 Kotlin 接口） |
 | server | model、protocol | crypto 以外的客户端模块 |
-| 平台宿主 | shared | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
+| 平台宿主 | shared；androidApp 另依赖 core:engine（实现屏幕采集桥 `AndroidScreenHost`） | 业务逻辑（宿主只做窗口、权限、生命周期桥接） |
 
 所有模块都可以依赖 `core:log`，表中不再逐一列出。B2 起 `core:crypto` 依赖 `core:engine`（Ed25519 等原语）与 `core:storage`（身份私钥存安全存储），B4 起 `core:rtc`（原生 `RtcEngine`）依赖 `core:engine`，ADR-024 起 `core:session` 依赖 `core:signal`（局域网直连的连接与地址类型，`LanPeerTransport`）。
 
@@ -95,7 +95,7 @@ GoRC/
 
 | 平台 | 界面宿主 | 引擎绑定 | 屏幕采集 | 硬件编码 | 硬件解码与渲染 | 输入注入 | 安全存储 | 局域网发现 |
 |---|---|---|---|---|---|---|---|---|
-| Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface | AMediaCodec | AMediaCodec → SurfaceView 的 ANativeWindow | AccessibilityService `dispatchGesture` | Android Keystore | NsdManager |
+| Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface ✅ | AMediaCodec ✅ | AMediaCodec → SurfaceView 的 ANativeWindow ✅ | AccessibilityService `dispatchGesture` ✅ | Android Keystore | NsdManager |
 | iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
 | HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
 | Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication ✅（WGC 兜底） | Media Foundation：P4 先用系统同步 MFT ✅，硬件 MFT（NVENC/QSV/AMF）待接 | Media Foundation 解码 → D3D11 视频处理器 → DXGI 交换链 ✅（DXVA 待接） | SendInput ✅ | DPAPI | dns_sd / jmDNS |
@@ -104,13 +104,15 @@ GoRC/
 
 ### 3.1 Android
 
-- 被控：`MediaProjection` 必须在前台服务（`foregroundServiceType="mediaProjection"`）中运行；Android 14 起每次采集都要用户确认，因此不支持无人值守。引擎用 `AMediaCodec_createInputSurface` 创建编码器输入面，经 `ANativeWindow_toSurface` 交给 Java 层的 `VirtualDisplay`，采集到编码零拷贝。
-- 输入：`AccessibilityService.dispatchGesture` 注入点击、滑动、长按；返回/主页/最近任务用 `performGlobalAction`；文本输入用无障碍输入法接口（API 33+）或 `ACTION_SET_TEXT`。Google Play 上架需要无障碍用途声明。
+- 被控的画面（ADR-026，已实现）：`video_source_android.cpp` 建好 AMediaCodec 编码器的输入 Surface，经 `AndroidScreenCapture`（core:engine，JNI 回调）交给宿主的 `ScreenProjection` 挂到虚拟显示器上，采集到编码零拷贝。采集线程每 250 ms 看一次屏幕尺寸，旋转后按新尺寸重建编码器；虚拟显示器只在内容变化时出帧，静止画面上收到关键帧请求 200 ms 仍没有输出时重建编码器，系统会把当前画面完整合成一次。编码器不接受低延迟参数时退回只有必需键的格式。
+- 被控的授权：用户点“接受”后引擎请求采集，宿主弹出系统的共享屏幕授权（限定整个屏幕），允许后启动 `mediaProjection` 类型的前台服务 `ScreenCaptureService` 再取得 `MediaProjection`；会话层每 0.5 秒复查，允许后自动开始推流。每次会话都要确认，因此不支持无人值守。
+- 被控的操作：`AccessibilityInjector` 把键鼠换成 `dispatchGesture` 的连续手势（顺序与合并规则在共享的 `TouchGestures`，有单元测试）、系统导航与无障碍输入法接口（API 33+）。无障碍服务 `ControlAccessibilityService` 不能读取窗口内容，会话期间显示浮条并保持亮屏。
+- 被连接：`AndroidLanNetwork` 用 `NsdManager` 发布 `_gorc._tcp`，`LanSignalServer`（Ktor CIO，与桌面共用）监听 `/v1/lan`。应用在后台时会被系统冻结，只有在前台或会话中才连得上。
 - 主控（B8，已实现）：`AndroidView(SurfaceView)` 嵌入 Compose，`SurfaceHolder` 回调里经 JNI（`AndroidVideoSurface`，`ANativeWindow_fromSurface`）把 Surface 交给引擎；引擎用 `AMediaCodec` 解码直接输出到它（`video_renderer_android.cpp`）：解码器按关键帧前的 SPS 建立（宽高取自 SPS，csd-0/csd-1 为参数集），设 `low-latency=1` 与厂商低延迟键，不攒帧；Surface 销毁时同步摘下目标。画面的等比放置、缩放与平移由共享的 `TouchRemoteView` 改 SurfaceView 的布局位置完成（SurfaceView 对图层变换支持不可靠）。
-- 主控的局域网发现：系统 `NsdManager` 浏览 `_gorc._tcp`（`AndroidLanNetwork`，由宿主创建后经 `AppEnvironment` 交给共享代码），不需要组播锁；出站直连与桌面相同。
+- 局域网发现：系统 `NsdManager` 浏览 `_gorc._tcp`（`AndroidLanNetwork`，由宿主创建后经 `AppEnvironment` 交给共享代码），不需要组播锁；出站直连与桌面相同。
 - 局域网权限：Android 17 起（targetSdk 37）访问局域网要 `ACCESS_LOCAL_NETWORK` 运行时授权，`MainActivity` 在第一次启动时申请，局域网发现等用户答复后才开始。没有授权时系统只放行用户在“选择要连接的设备”窗口里选过的设备，手动输入或粘贴的其他局域网地址、WebRTC 的局域网候选都会超时；拒绝后不再浏览局域网设备，要到系统设置里重新允许（2026-12-22 荣耀 Magic8 真机验证）。
 - 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。
-- 计划新增权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS`、`BIND_ACCESSIBILITY_SERVICE`（服务声明）。
+- 被控的权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`；`POST_NOTIFICATIONS` 只在没有开启无障碍服务（没有浮条）的会话里申请；无障碍服务受 `BIND_ACCESSIBILITY_SERVICE` 保护。
 - ABI：`arm64-v8a`（真机）、`x86_64`（模拟器）。
 
 ### 3.2 iOS

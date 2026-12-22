@@ -418,6 +418,7 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
 
 /**
  * 屏幕采集权限：返回 1 已授权、0 未授权；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ * Android 每次会话都要用户在系统弹窗里允许共享屏幕：1 表示正在共享，请求后由用户答复，调用方稍后再查。
  * request 非 0 且未授权时会弹出系统授权提示（macOS“屏幕录制”，用户授权后通常要重启应用才生效）。
  */
 GORC_API int gorc_screen_capture_permission(int request);

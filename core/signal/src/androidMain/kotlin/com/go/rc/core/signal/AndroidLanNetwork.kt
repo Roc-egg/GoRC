@@ -7,11 +7,14 @@ import com.go.rc.core.log.Logger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.NetworkInterface
 import java.util.ArrayDeque
 
 /**
- * Android 主控端的局域网发现（B8，ADR-024）：用系统的 NsdManager 浏览 `_gorc._tcp`，解析 TXT 记录（docs/03 §10）。
- * 只浏览不发布、不监听：Android 被控在 B9。出站直连仍由 [SignalTransport] 连 [LanAddress.endpoint]。
+ * Android 的局域网发现与直连信令（ADR-024、ADR-026）：用系统的 NsdManager 发布与浏览 `_gorc._tcp`（TXT 记录见 docs/03 §10），
+ * 被控端由 [LanSignalServer] 监听 `/v1/lan`（与桌面共用）。出站直连由 [SignalTransport] 连 [LanAddress.endpoint]。
  *
  * NsdManager 用系统的 mDNS 守护进程，不需要组播锁；旧版本一次只能解析一个服务，这里排队逐个解析。
  * 回调在 NsdManager 的线程上，状态都在 [lock] 下读写。需要应用上下文，由宿主创建后经 AppEnvironment 交给共享代码。
@@ -35,7 +38,11 @@ class AndroidLanNetwork(
 
     override val devices: StateFlow<List<LanDevice>> = mutableDevices.asStateFlow()
 
-    override val canListen: Boolean = false
+    private val server = LanSignalServer()
+
+    /** 正在发布的内容与它的系统监听器；NsdManager 不能更新已发布的服务，内容变化时先撤下再发布。持 [lock] 访问。 */
+    private var advertised: LanAdvertisement? = null
+    private var registration: NsdManager.RegistrationListener? = null
 
     private val discovery =
         object : NsdManager.DiscoveryListener {
@@ -71,13 +78,69 @@ class AndroidLanNetwork(
     override suspend fun startServer(
         preferredPort: Int,
         onConnection: suspend (LanInbound) -> Unit,
-    ): Int? = null
+    ): Int? {
+        // Android 17 起没有局域网权限时收不到局域网的连接；用户允许后才监听。
+        if (!awaitAccess()) return null
+        return server.start(preferredPort, onConnection)
+    }
 
-    override suspend fun stopServer() = Unit
+    override suspend fun stopServer() = server.stop()
 
-    override suspend fun advertise(advertisement: LanAdvertisement) = Unit
+    override suspend fun advertise(advertisement: LanAdvertisement) {
+        val info =
+            NsdServiceInfo().apply {
+                serviceName = advertisement.name.ifBlank { "GoRC" }
+                serviceType = SERVICE_TYPE
+                port = advertisement.port
+                LanTxt.encode(advertisement).forEach { (key, value) -> setAttribute(key, value) }
+            }
+        val listener = Registration()
+        synchronized(lock) {
+            if (advertised == advertisement) return
+            unregisterLocked()
+            advertised = advertisement
+            registration = listener
+        }
+        try {
+            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (e: IllegalArgumentException) {
+            log.w(e) { "无法在局域网发布本机" }
+            synchronized(lock) { if (registration === listener) forgetLocked() }
+        }
+    }
 
-    override suspend fun stopAdvertising() = Unit
+    override suspend fun stopAdvertising() {
+        synchronized(lock) { unregisterLocked() }
+    }
+
+    private fun unregisterLocked() {
+        registration?.let { runCatching { nsd.unregisterService(it) } }
+        forgetLocked()
+    }
+
+    private fun forgetLocked() {
+        registration = null
+        advertised = null
+    }
+
+    private inner class Registration : NsdManager.RegistrationListener {
+        override fun onServiceRegistered(info: NsdServiceInfo) = log.i { "已在局域网发布本机" }
+
+        override fun onRegistrationFailed(
+            info: NsdServiceInfo,
+            errorCode: Int,
+        ) {
+            log.w { "在局域网发布本机失败（$errorCode）" }
+            synchronized(lock) { if (registration === this) forgetLocked() }
+        }
+
+        override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
+
+        override fun onUnregistrationFailed(
+            info: NsdServiceInfo,
+            errorCode: Int,
+        ) = Unit
+    }
 
     override suspend fun startBrowsing() {
         if (!awaitAccess()) {
@@ -91,8 +154,12 @@ class AndroidLanNetwork(
         nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery)
     }
 
-    /** 主控端不监听，不需要本机地址（首页的“局域网地址”只在被控端显示）。 */
-    override fun primaryAddress(): String? = null
+    /** 首页显示给对方输入的地址：Wi-Fi 优先；没有时用热点、有线等其余局域网网卡。 */
+    override fun primaryAddress(): String? {
+        val addresses = lanInterfaceAddresses()
+        val wifi = addresses.firstOrNull { NetworkInterface.getByInetAddress(it)?.name?.startsWith("wlan") == true }
+        return (wifi ?: addresses.firstOrNull())?.hostAddress
+    }
 
     override fun close() {
         val wasBrowsing =
@@ -102,6 +169,8 @@ class AndroidLanNetwork(
                 was
             }
         if (wasBrowsing) runCatching { nsd.stopServiceDiscovery(discovery) }
+        synchronized(lock) { unregisterLocked() }
+        runBlocking { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { server.stop() } }
     }
 
     /** 逐个解析发现的服务：旧版本的 NsdManager 同时只能解析一个，并发会直接失败。 */
@@ -152,5 +221,8 @@ class AndroidLanNetwork(
     private companion object {
         // NsdManager 的服务类型不带 “.local.”。
         const val SERVICE_TYPE = "_gorc._tcp"
+
+        /** 退出时等监听停下的时限，不让界面销毁卡住。 */
+        const val CLOSE_TIMEOUT_MILLIS = 1_500L
     }
 }

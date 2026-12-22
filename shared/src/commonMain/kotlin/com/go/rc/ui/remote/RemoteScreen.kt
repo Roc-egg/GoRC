@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.go.rc.ConnectRequest
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.CaptureStateKind
@@ -44,6 +45,7 @@ import com.go.rc.ui.components.QualityModeSelector
 import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.remote_capture_consent
 import gorc.shared.generated.resources.remote_capture_failed
 import gorc.shared.generated.resources.remote_capture_permission
 import gorc.shared.generated.resources.remote_capture_unavailable
@@ -77,12 +79,14 @@ import org.jetbrains.compose.resources.stringResource
  * 桌面上画面是重量级图层，会盖住叠放在同一区域的 Compose 内容，所以工具栏放在画面上方而不是悬浮在画面上（Spike S3），
  * 被控端有多块显示器时工具栏显示“显示器 1 2 …”（1 为主显示器，其余按桌面上从左到右，docs/04 §7），选中后画面与键鼠一起切换。
  * 统计也是工具栏下的一行而不是浮层：解码尺寸与帧率取本机统计，目标帧率与码率取被控端经 gorc-control 报告的编码参数。
+ * [remotePlatform] 为 Android 时工具栏多出“返回 / 主页 / 最近任务”（全面屏手机没有这几个键，用鼠标很难划出系统手势）。
  * [viewOnly] 以被控端实际授予的权限为准（没有操控权限即为仅查看）。[link] 为 null 表示本机没有传输实现。
  */
 @Composable
 fun RemoteScreen(
     request: ConnectRequest,
     safetyNumber: String,
+    remotePlatform: DevicePlatform,
     viewOnly: Boolean,
     link: PeerLink?,
     qualityMode: QualityMode,
@@ -101,10 +105,22 @@ fun RemoteScreen(
     val remoteCapture by (link?.remoteCapture ?: NoCapture).collectAsState()
     val captureProblem =
         when (remoteCapture) {
-            CaptureStateKind.PERMISSION_REQUIRED -> Res.string.remote_capture_permission
-            CaptureStateKind.UNSUPPORTED -> Res.string.remote_capture_unsupported
-            CaptureStateKind.FAILED -> Res.string.remote_capture_failed
-            CaptureStateKind.STREAMING, null -> null
+            // Android 每次都要对方在系统弹窗里允许，是正常的等待，不是缺权限。
+            CaptureStateKind.PERMISSION_REQUIRED -> {
+                if (remotePlatform == DevicePlatform.ANDROID) Res.string.remote_capture_consent else Res.string.remote_capture_permission
+            }
+
+            CaptureStateKind.UNSUPPORTED -> {
+                Res.string.remote_capture_unsupported
+            }
+
+            CaptureStateKind.FAILED -> {
+                Res.string.remote_capture_failed
+            }
+
+            CaptureStateKind.STREAMING, null -> {
+                null
+            }
         }?.takeIf { !firstFrame }
     var showStats by remember { mutableStateOf(false) }
     // 触屏主控（B8）：输入方式与软键盘。
@@ -188,6 +204,7 @@ fun RemoteScreen(
                         TextButton(onClick = { keyboardRequests += 1 }) { Text(stringResource(Res.string.remote_keyboard)) }
                         SpecialKeysButton(input)
                     }
+                    if (remotePlatform == DevicePlatform.ANDROID && input != null) AndroidNavigationButtons(input)
                     remoteDisplays?.takeIf { it.displays.size > 1 }?.let { list ->
                         DisplaySelector(list, onSelect = { index -> link?.selectDisplay(index) })
                     }

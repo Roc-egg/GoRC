@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">GoRC</string>
+    <!-- 被控（ADR-026） -->
+    <string name="session_channel">Remote control</string>
+    <string name="session_banner">Controlled by %1$s</string>
+    <string name="session_notification_text">The other side can see your screen</string>
+    <string name="session_disconnect">Disconnect</string>
+    <string name="control_service_summary">Carries out taps and typing while you are being controlled</string>
+    <string name="control_service_description">When on, someone you have approved can tap, swipe, go back and type on this device during a remote control session.\n\nGoRC acts only while a session is running. A “controlled by” banner stays on screen the whole time and you can disconnect at any moment. This service does not read your screen or collect information about the apps you use.</string>
 </resources>

@@ -33,6 +33,7 @@ import com.go.rc.core.session.handshake.SessionRole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -70,7 +71,9 @@ enum class CaptureStatus {
     NOT_STARTED,
     STREAMING,
 
-    /** 没有“屏幕录制”等系统权限：已弹出系统授权，用户允许后通常要重启应用。 */
+    /**
+     * 没有“屏幕录制”等系统权限：已弹出系统授权。Android 允许后自动开始推流；macOS 通常要重启应用。
+     */
     PERMISSION_REQUIRED,
 
     /** 本平台还没有视频实现（ADR-023 先做 macOS）。 */
@@ -211,6 +214,7 @@ class PeerLink(
 
     /** 事件循环所在的作用域：定时器挂在这里，会话结束时一起取消。 */
     private var loopScope: CoroutineScope? = null
+    private var capturePermissionPoll: Job? = null
 
     private var connection = Connection(0).also { it.attach() }
     private val mutableConnection = MutableStateFlow(connection.exposed())
@@ -412,6 +416,10 @@ class PeerLink(
     private suspend fun handle(event: Event): Boolean {
         if (event is Event.FromConnection && event.generation != connection.generation) return true
         when (event) {
+            is Event.CaptureGranted -> {
+                onCaptureGranted()
+            }
+
             is Event.LocalCandidate -> {
                 secure.send(SealedBody.Candidate(event.candidate, event.mid, event.generation))
             }
@@ -869,7 +877,7 @@ class PeerLink(
 
     /**
      * 被控端：开始采集推流。没有权限时弹出系统授权，会话继续（对方看不到画面，经 `capture-state` 得知原因），
-     * 提示条提示授权后重启。
+     * 之后定时复查，允许后自动开始（Android 每次会话都要允许一次；macOS 多半要重启应用才查得到）。
      */
     private suspend fun startCapture() {
         val target = connection.peer
@@ -882,6 +890,7 @@ class PeerLink(
 
                 VideoStartResult.PERMISSION_DENIED -> {
                     withContext(Dispatchers.Default) { engine.screenCapturePermission(request = true) }
+                    awaitCapturePermission()
                     CaptureStatus.PERMISSION_REQUIRED
                 }
 
@@ -896,6 +905,26 @@ class PeerLink(
         log.i { "屏幕采集：${mutableCapture.value}" }
         // 控制通道通常还没打开（打开时会发）；重连时新一代的通道也是打开后再发。已经开着就立即告诉主控端。
         if (connection.controlOpen) captureStateMessage()?.let(connection.control::send)
+    }
+
+    private fun awaitCapturePermission() {
+        val generation = connection.generation
+        capturePermissionPoll?.cancel()
+        capturePermissionPoll =
+            loopScope?.launch {
+                while (engine.screenCapturePermission(request = false) != true) delay(CAPTURE_POLL_MILLIS)
+                events.send(Event.CaptureGranted(generation))
+            }
+    }
+
+    /** 用户在会话中途允许了采集：补上开始推流时本该做的事（光标、显示器列表、编码目标）。 */
+    private suspend fun onCaptureGranted() {
+        if (mutableCapture.value != CaptureStatus.PERMISSION_REQUIRED) return
+        startCapture()
+        if (mutableCapture.value != CaptureStatus.STREAMING) return
+        if (cursorWanted.value) connection.peer.showVideoSenderCursor(false)
+        checkDisplays()
+        events.send(Event.QualityRecheck)
     }
 
     /** 被控端：当前采集状态对应的 `capture-state`；还没开始采集时为 null（不发）。 */
@@ -974,6 +1003,11 @@ class PeerLink(
             val frame: RealtimeFrame,
         ) : FromConnection
 
+        /** 被控端：没有采集权限时开始的会话，用户现在允许了。 */
+        class CaptureGranted(
+            override val generation: Int,
+        ) : FromConnection
+
         /** 断开超时或重连超时：那一代连接还没连上就按中断处理。 */
         class LinkLost(
             override val generation: Int,
@@ -1040,6 +1074,9 @@ private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"
 
 /** 等待用户在系统设置里授权时的复查间隔。 */
 private const val PERMISSION_POLL_MILLIS = 2_000L
+
+/** 等用户允许共享屏幕时的复查间隔：允许后应尽快出画面。 */
+private const val CAPTURE_POLL_MILLIS = 500L
 
 /** 换显示器后多久复核一次编码目标：等采集线程切换完、推流状态更新为新显示器的尺寸。 */
 private const val DISPLAY_SWITCH_RECHECK_MILLIS = 500L

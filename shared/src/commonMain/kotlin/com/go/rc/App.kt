@@ -96,6 +96,8 @@ fun App(
     val services = remember(environment) { AppServices(environment) }
     DisposableEffect(services) { onDispose { services.close() } }
     val canBeControlled = services.canBeControlled
+    val controlledHost = environment.controlledHost
+    val inputEnabled = controlledHost?.inputEnabled?.collectAsState()?.value ?: true
 
     GoRcTheme(fontFamily = fontFamily) {
         var destination by remember { mutableStateOf(Destination.HOME) }
@@ -323,6 +325,7 @@ fun App(
                     peerName = controlled.peer.name,
                     link = controlledLink,
                     developmentLaunch = environment.developmentLaunch,
+                    host = controlledHost,
                     onDisconnect = { scope.launch { controlled.close() } },
                 )
             }
@@ -331,6 +334,7 @@ fun App(
                     RemoteScreen(
                         request = activeSession.request,
                         safetyNumber = activeSession.secure.safetyNumber,
+                        remotePlatform = activeSession.secure.peer.platform,
                         viewOnly = SessionPermission.CONTROL_INPUT !in activeSession.secure.granted,
                         link = activeSession.link,
                         qualityMode = settings.qualityMode,
@@ -363,6 +367,7 @@ fun App(
                                         onCancelConnect = cancelConnect,
                                         modifier = contentModifier,
                                         hint = connectHint(environment, localStatus.connection),
+                                        onEnableInput = controlledHost?.takeIf { !inputEnabled }?.let { it::openInputSettings },
                                     )
                                 }
 

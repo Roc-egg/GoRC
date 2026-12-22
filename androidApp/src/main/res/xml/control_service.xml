@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只声明执行手势与向输入框输入文字的能力。不声明 canRetrieveWindowContent、不订阅任何事件：服务读不到屏幕上的内容，
+  也不知道用户在用什么应用（ADR-026）。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagInputMethodEditor"
+    android:canPerformGestures="true"
+    android:description="@string/control_service_description"
+    android:summary="@string/control_service_summary" />

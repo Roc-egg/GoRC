@@ -1,4 +1,4 @@
-// 不能被控的平台（Android、iOS、鸿蒙在 V1.0 只做主控端，ADR-021）：采集、显示器枚举返回 GORC_ERR_NOT_SUPPORTED，
+// 还不能被控的平台（iOS 的广播扩展在 B9 后续、鸿蒙在 V1.0 之后，ADR-021）：采集、显示器枚举返回 GORC_ERR_NOT_SUPPORTED，
 // 传输与数据通道照常可用。
 #include "gorc/engine.h"
 #include "video/display.hpp"

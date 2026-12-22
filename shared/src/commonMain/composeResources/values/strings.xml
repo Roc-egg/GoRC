@@ -72,6 +72,10 @@
     <string name="home_password_hide">隐藏</string>
     <string name="home_password_refresh">刷新</string>
     <string name="home_password_unavailable">此设备暂时不能被控</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="home_input_off">对方只能查看，还不能操控本机</string>
+    <string name="home_input_explain">开启“Go远程”无障碍服务后，对方才能点按和输入。服务只在被控会话中执行对方的操作，不读取屏幕内容。</string>
+    <string name="home_input_enable">去开启</string>
     <string name="home_connect_authenticating">正在验证密码…</string>
     <string name="home_connect_awaiting_approval">等待对方接受…</string>
     <string name="home_connect_cancel">取消</string>
@@ -127,6 +131,10 @@
     <string name="controlled_input_permission">对方暂时无法操控：请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 GoRC，允许后立即生效</string>
     <!-- macOS 把授权绑在应用签名上：换过签名的包（重新打包、升级）在设置里看着还开着，实际已不算数 -->
     <string name="controlled_permission_stale">如果开关已打开，请先移除 GoRC 再重新添加</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="controlled_capture_consent">对方暂时看不到画面：请在系统弹窗中允许共享屏幕</string>
+    <string name="controlled_capture_again">共享屏幕</string>
+    <string name="controlled_input_service">对方暂时无法操控：请开启“Go远程”无障碍服务</string>
     <string name="controlled_input_unsupported">本机暂不支持被控制，对方只能查看画面</string>
     <string name="controlled_reconnecting">网络中断，正在等待对方重新连接</string>
     <string name="permission_view">查看屏幕</string>
@@ -162,4 +170,9 @@
     <string name="approval_subtitle_lan">%1$s · 局域网 %2$s</string>
     <!-- 多显示器切换（docs/04 §7）：1 为主显示器，其余按桌面上从左到右 -->
     <string name="remote_displays">显示器</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="remote_capture_consent">正在等待对方允许共享屏幕</string>
+    <string name="remote_nav_back">返回</string>
+    <string name="remote_nav_home">主页</string>
+    <string name="remote_nav_recents">最近任务</string>
 </resources>

@@ -127,9 +127,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
         engine/src/platform/ohos/video_renderer_ohos.cpp)
     target_link_libraries(gorc_engine PRIVATE native_media_codecbase native_media_core native_media_vdec native_window)
 elseif(ANDROID)
-    # Android 只做主控端（B8）：AMediaCodec 解码直接输出到画面组件的 Surface。
+    # 主控（B8）：AMediaCodec 解码直接输出到画面组件的 Surface；被控（B9，ADR-026）：MediaProjection 的虚拟显示器
+    # 直接画进 AMediaCodec 的输入 Surface，MediaProjection 只有 Java 接口，经 screen_capture_jni 调用。
     target_sources(gorc_engine PRIVATE
-        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/android/screen_capture_jni.cpp
+        engine/src/platform/android/video_source_android.cpp
         engine/src/platform/android/video_renderer_android.cpp)
     target_link_libraries(gorc_engine PRIVATE mediandk android)
 else()

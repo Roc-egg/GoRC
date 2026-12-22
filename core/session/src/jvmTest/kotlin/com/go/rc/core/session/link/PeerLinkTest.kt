@@ -17,9 +17,14 @@ import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
+import com.go.rc.core.rtc.PeerConfig
+import com.go.rc.core.rtc.PeerListener
 import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.RtcPeer
+import com.go.rc.core.rtc.VideoSenderConfig
 import com.go.rc.core.rtc.VideoSenderState
 import com.go.rc.core.rtc.VideoSource
+import com.go.rc.core.rtc.VideoStartResult
 import com.go.rc.core.rtc.platformRtcEngine
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.HandshakeFixtures.PASSWORD
@@ -228,6 +233,37 @@ class PeerLinkTest {
             delay(1_500)
             assertTrue(controlledClipboard.written.isEmpty() && controllerClipboard.written.isEmpty(), "没有授予 clipboard 时不应同步")
             withTimeout(5_000) { controllerLink.remoteCursor.first { it?.shape != null } }
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
+    /** Android 每次会话都要用户在系统弹窗里允许共享屏幕：允许之前主控端知道原因，允许之后不用重连就有画面。 */
+    @Test
+    fun captureStartsOnceTheUserAllowsIt() =
+        realTimeHandshakeTest { env ->
+            val real = rtcEngine() ?: return@realTimeHandshakeTest
+            val engine = ConsentEngine(real)
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val local = LocalCapabilities(DevicePlatform.ANDROID)
+            val controlledLink = PeerLink(controlled, engine, emptyList(), LOOPBACK, env.scope, VideoSource.TEST_PATTERN, null, local)
+            val controllerLink =
+                PeerLink(session, real, emptyList(), LOOPBACK, env.scope, local = LocalCapabilities(DevicePlatform.WINDOWS))
+            withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
+            assertEquals(
+                CaptureStateKind.PERMISSION_REQUIRED,
+                withTimeout(5_000) { controllerLink.remoteCapture.first { it != null } },
+            )
+            assertEquals(1, engine.requests, "只弹一次系统授权")
+
+            engine.granted = true
+            withTimeout(5_000) { controlledLink.capture.first { it != CaptureStatus.PERMISSION_REQUIRED } }
+            if (controlledLink.capture.value == CaptureStatus.STREAMING) {
+                withTimeout(5_000) { controllerLink.remoteCapture.first { it == CaptureStateKind.STREAMING } }
+                withTimeout(10_000) { while (controllerLink.peer.videoStats().framesDecoded == 0L) delay(50) }
+            } else {
+                println("本平台还没有视频实现，只验证允许后会再试一次")
+            }
             session.close()
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
@@ -451,5 +487,33 @@ class PeerLinkTest {
 
     private companion object {
         const val LOOPBACK = "127.0.0.1"
+    }
+}
+
+/** 用户允许之前不能推流的引擎，其余照常。 */
+private class ConsentEngine(
+    private val real: RtcEngine,
+) : RtcEngine by real {
+    @Volatile
+    var granted = false
+
+    @Volatile
+    var requests = 0
+
+    override fun screenCapturePermission(request: Boolean): Boolean {
+        if (request) requests += 1
+        return granted
+    }
+
+    override fun createPeer(
+        config: PeerConfig,
+        listener: PeerListener,
+    ): RtcPeer = ConsentPeer(real.createPeer(config, listener))
+
+    private inner class ConsentPeer(
+        private val peer: RtcPeer,
+    ) : RtcPeer by peer {
+        override fun startVideoSender(config: VideoSenderConfig): VideoStartResult =
+            if (granted) peer.startVideoSender(config) else VideoStartResult.PERMISSION_DENIED
     }
 }

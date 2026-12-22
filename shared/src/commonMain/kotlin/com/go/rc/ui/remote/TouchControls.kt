@@ -28,6 +28,9 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.core.protocol.realtime.KeyModifiers
 import com.go.rc.core.session.link.InputSender
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.remote_nav_back
+import gorc.shared.generated.resources.remote_nav_home
+import gorc.shared.generated.resources.remote_nav_recents
 import gorc.shared.generated.resources.remote_special_keys
 import org.jetbrains.compose.resources.stringResource
 
@@ -127,6 +130,14 @@ internal fun SpecialKeysButton(input: InputSender) {
             }
         }
     }
+}
+
+/** 控制 Android 时的系统导航：发键盘上对应的键，被控端把它们换成系统操作（docs/02 §3.1）。 */
+@Composable
+internal fun AndroidNavigationButtons(input: InputSender) {
+    TextButton(onClick = { input.combo(KEY_ESCAPE) }) { Text(stringResource(Res.string.remote_nav_back)) }
+    TextButton(onClick = { input.combo(KEY_LEFT_META) }) { Text(stringResource(Res.string.remote_nav_home)) }
+    TextButton(onClick = { input.combo(KEY_LEFT_ALT, KEY_TAB) }) { Text(stringResource(Res.string.remote_nav_recents)) }
 }
 
 /** 依次按下 [usages]（修饰键在前），再倒序抬起；修饰键位图随之更新（docs/03 §9.3 的 `Key.modifiers`）。 */

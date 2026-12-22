@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 信令、P2P 与中继连接。屏幕采集、无障碍注入、前台服务等权限随对应功能批次加入（docs/02-architecture.md §3.1）。 -->
+    <!-- 信令、P2P 与中继连接。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!--
@@ -9,6 +9,10 @@
       手动输入或粘贴的局域网地址、WebRTC 的局域网候选都会超时，而且每次启动都弹那个窗口（docs/02 §3.1）。
     -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- 被控（ADR-026）：共享屏幕只能在 mediaProjection 类型的前台服务里进行；通知显示谁在控制，并可断开。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -28,6 +32,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".android.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- 只有系统持有 BIND_ACCESSIBILITY_SERVICE，别的应用绑不上；要用户在系统设置里手动开启。 -->
+        <service
+            android:name=".android.ControlAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/control_service" />
+        </service>
     </application>
 
 </manifest>

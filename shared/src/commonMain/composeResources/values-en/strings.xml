@@ -72,6 +72,10 @@
     <string name="home_password_hide">Hide</string>
     <string name="home_password_refresh">Refresh</string>
     <string name="home_password_unavailable">This device can’t be controlled right now</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="home_input_off">The other side can view, but not control, this device</string>
+    <string name="home_input_explain">Turn on the GoRC accessibility service to let the other side tap and type. It only carries out their actions during a session and never reads your screen.</string>
+    <string name="home_input_enable">Turn on</string>
     <string name="home_connect_authenticating">Verifying password…</string>
     <string name="home_connect_awaiting_approval">Waiting for the partner to accept…</string>
     <string name="home_connect_cancel">Cancel</string>
@@ -127,6 +131,10 @@
     <string name="controlled_input_permission">The other side can’t control this device yet: allow GoRC in System Settings → Privacy &amp; Security → Accessibility; it takes effect immediately</string>
     <!-- macOS 把授权绑在应用签名上：换过签名的包（重新打包、升级）在设置里看着还开着，实际已不算数 -->
     <string name="controlled_permission_stale">If the switch is already on, remove GoRC from the list and add it again</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="controlled_capture_consent">The other side can’t see your screen yet: allow screen sharing in the system prompt</string>
+    <string name="controlled_capture_again">Share screen</string>
+    <string name="controlled_input_service">The other side can’t control this device yet: turn on the GoRC accessibility service</string>
     <string name="controlled_input_unsupported">Remote control isn’t supported on this device yet; the other side can only view your screen</string>
     <string name="controlled_reconnecting">Connection lost, waiting for the other side to reconnect</string>
     <string name="permission_view">View screen</string>
@@ -162,4 +170,9 @@
     <string name="approval_subtitle_lan">%1$s · LAN %2$s</string>
     <!-- Display switching (docs/04 §7): 1 is the main display, the rest left to right -->
     <string name="remote_displays">Display</string>
+    <!-- Android 被控（ADR-026） -->
+    <string name="remote_capture_consent">Waiting for the other side to allow screen sharing</string>
+    <string name="remote_nav_back">Back</string>
+    <string name="remote_nav_home">Home</string>
+    <string name="remote_nav_recents">Recents</string>
 </resources>
