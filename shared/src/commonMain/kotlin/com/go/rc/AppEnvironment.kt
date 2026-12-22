@@ -56,4 +56,10 @@ data class AppEnvironment(
      * 连接（docs/02 §3.6）。首页据此给出不同的连接提示。
      */
     val securePage: Boolean = false,
+    /**
+     * 网页是否处在浏览器的安全上下文（https 或本机 localhost）；其他平台恒为 true。经 `http://<局域网 IP>` 打开时为 false：
+     * 浏览器不提供 WebCrypto，设备身份无法加密保存；明文网页本身也可能被同网段的人篡改、偷走临时密码，所以不允许发起连接，
+     * 而不是换一种存法绕过去（docs/02 §3.6）。
+     */
+    val secureContext: Boolean = true,
 )

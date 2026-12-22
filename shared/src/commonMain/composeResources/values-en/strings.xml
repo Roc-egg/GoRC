@@ -88,6 +88,7 @@
     <string name="home_connect_remote_hangup">Your partner disconnected.</string>
     <string name="home_connect_unsupported">Encrypted connections aren’t supported on this platform yet.</string>
     <string name="home_connect_webrtc_disabled">WebRTC is turned off in this browser, so it can’t connect. Turn off the extension or setting that blocks WebRTC, then reload the page.</string>
+    <string name="home_connect_insecure_page">Browsers allow encryption only on HTTPS pages or localhost, so this page can’t connect from its current address. Open it over https://, or use the GoRC app.</string>
     <string name="connect_password_title">Connect to %1$s</string>
     <string name="connect_password_label">Partner’s temporary password</string>
     <string name="connect_password_hint">It’s shown on your partner’s home screen under “Allow remote control”.</string>

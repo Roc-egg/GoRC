@@ -88,6 +88,7 @@
     <string name="home_connect_remote_hangup">对方已断开连接</string>
     <string name="home_connect_unsupported">此平台暂不支持发起加密连接</string>
     <string name="home_connect_webrtc_disabled">浏览器的 WebRTC 被禁用，无法连接。请关闭禁用 WebRTC 的扩展或设置，然后刷新页面</string>
+    <string name="home_connect_insecure_page">浏览器只允许 HTTPS 网页或本机 localhost 使用加密功能，用当前地址打开时不能连接。请改用 https:// 地址打开，或使用 Go远程 客户端</string>
     <string name="connect_password_title">连接 %1$s</string>
     <string name="connect_password_label">对方的临时密码</string>
     <string name="connect_password_hint">密码显示在对方首页“允许远程控制本机”中。</string>

@@ -1,5 +1,6 @@
 package com.go.rc.ui.home
 
+import com.go.rc.AppEnvironment
 import com.go.rc.ServerConnection
 import com.go.rc.core.model.DevicePlatform
 import gorc.shared.generated.resources.Res
@@ -14,7 +15,7 @@ class ConnectHintTest {
     @Test
     fun httpPageAsksForLanAddress() {
         ServerConnection.entries.forEach { connection ->
-            assertEquals(Res.string.home_web_hint_lan, connectHint(DevicePlatform.WEB, securePage = false, connection))
+            assertEquals(Res.string.home_web_hint_lan, connectHint(web(securePage = false), connection))
         }
     }
 
@@ -22,17 +23,26 @@ class ConnectHintTest {
     fun httpsPageAsksForServerUntilConfigured() {
         assertEquals(
             Res.string.home_web_hint_server,
-            connectHint(DevicePlatform.WEB, securePage = true, ServerConnection.NOT_CONFIGURED),
+            connectHint(web(securePage = true), ServerConnection.NOT_CONFIGURED),
         )
-        assertEquals(Res.string.home_web_hint_server, connectHint(DevicePlatform.WEB, securePage = true, ServerConnection.LAN_ONLY))
-        assertNull(connectHint(DevicePlatform.WEB, securePage = true, ServerConnection.ONLINE))
-        assertNull(connectHint(DevicePlatform.WEB, securePage = true, ServerConnection.CONNECTING))
+        assertEquals(Res.string.home_web_hint_server, connectHint(web(securePage = true), ServerConnection.LAN_ONLY))
+        assertNull(connectHint(web(securePage = true), ServerConnection.ONLINE))
+        assertNull(connectHint(web(securePage = true), ServerConnection.CONNECTING))
     }
 
     @Test
     fun otherPlatformsShowNothing() {
         DevicePlatform.entries.filter { it != DevicePlatform.WEB }.forEach { platform ->
-            assertNull(connectHint(platform, securePage = false, ServerConnection.NOT_CONFIGURED))
+            assertNull(connectHint(AppEnvironment(platform, directories = null), ServerConnection.NOT_CONFIGURED))
         }
     }
+
+    @Test
+    fun insecurePageDoesNotSuggestAnAddress() {
+        ServerConnection.entries.forEach { connection ->
+            assertNull(connectHint(web(securePage = false).copy(secureContext = false), connection))
+        }
+    }
+
+    private fun web(securePage: Boolean) = AppEnvironment(DevicePlatform.WEB, directories = null, securePage = securePage)
 }

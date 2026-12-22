@@ -129,7 +129,9 @@ fun App(
         val pendingApproval by services.pendingApproval.collectAsState()
         val controlledSession by services.controlledSession.collectAsState()
         val controlledLink by services.controlledLink.collectAsState()
-        var connectStatus by remember { mutableStateOf<ConnectStatus>(ConnectStatus.Idle) }
+        // 没有连接时的状态：不能发起连接的网页一直显示原因，改动输入框也不清掉。
+        val idleStatus = if (environment.secureContext) ConnectStatus.Idle else ConnectStatus.InsecurePage
+        var connectStatus by remember { mutableStateOf(idleStatus) }
         var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
         var connectJob by remember { mutableStateOf<Job?>(null) }
         // 被控端的局域网发现与直连随设置开关（ADR-024）。
@@ -219,6 +221,10 @@ fun App(
         }
         val connect: (ConnectRequest) -> Unit = connect@{ request ->
             if (connectStatus.inProgress) return@connect
+            if (!environment.secureContext) {
+                connectStatus = ConnectStatus.InsecurePage
+                return@connect
+            }
             if (!services.canConnect) {
                 connectStatus = if (services.webRtcDisabled) ConnectStatus.WebRtcDisabled else ConnectStatus.Unsupported
                 return@connect
@@ -348,7 +354,7 @@ fun App(
                                         draft = remoteDraft,
                                         onDraftChange = { draft ->
                                             remoteDraft = draft
-                                            if (!connectStatus.inProgress) connectStatus = ConnectStatus.Idle
+                                            if (!connectStatus.inProgress) connectStatus = idleStatus
                                         },
                                         lanDevices = lanDevices,
                                         recentConnections = recentConnections,
@@ -356,7 +362,7 @@ fun App(
                                         onConnect = connect,
                                         onCancelConnect = cancelConnect,
                                         modifier = contentModifier,
-                                        hint = connectHint(environment.platform, environment.securePage, localStatus.connection),
+                                        hint = connectHint(environment, localStatus.connection),
                                     )
                                 }
 

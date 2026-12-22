@@ -57,6 +57,9 @@ internal sealed interface ConnectStatus {
     /** 浏览器里没有 RTCPeerConnection：多半被防 WebRTC 泄漏的扩展或浏览器设置关掉了，用户自己就能恢复。 */
     data object WebRtcDisabled : ConnectStatus
 
+    /** 网页不在安全上下文里（[AppEnvironment.secureContext]）：一打开就说明，不等用户输完地址和密码才失败。 */
+    data object InsecurePage : ConnectStatus
+
     /** 握手失败，或已建立的会话被对方结束、因篡改中止。 */
     data class Ended(
         val reason: CloseReason,

@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.go.rc.AppEnvironment
 import com.go.rc.ConnectRequest
 import com.go.rc.ConnectStatus
 import com.go.rc.ConnectTarget
@@ -56,6 +57,7 @@ import gorc.shared.generated.resources.home_connect_busy
 import gorc.shared.generated.resources.home_connect_cancel
 import gorc.shared.generated.resources.home_connect_declined
 import gorc.shared.generated.resources.home_connect_failed
+import gorc.shared.generated.resources.home_connect_insecure_page
 import gorc.shared.generated.resources.home_connect_lan_unreachable
 import gorc.shared.generated.resources.home_connect_locked_out
 import gorc.shared.generated.resources.home_connect_network_failed
@@ -108,16 +110,16 @@ private val TwoPaneWidth = 720.dp
 
 /**
  * 首页输入框下的连接提示；null 为不提示。只有浏览器需要：它不能发现局域网设备，不说明的话首页只剩一个空输入框，
- * 看不出该填什么。https 页面连不了局域网地址（[com.go.rc.AppEnvironment.securePage]），这时只能先配置信令服务器；已经配置了就不再提示。
+ * 看不出该填什么。https 页面连不了局域网地址（[AppEnvironment.securePage]），这时只能先配置信令服务器；已经配置了就不再提示。
+ * 不在安全上下文里的网页根本不能连接，由 [ConnectStatus.InsecurePage] 说明，这里不再建议填地址。
  */
 internal fun connectHint(
-    platform: DevicePlatform,
-    securePage: Boolean,
+    environment: AppEnvironment,
     connection: ServerConnection,
 ): StringResource? =
     when {
-        platform != DevicePlatform.WEB -> null
-        !securePage -> Res.string.home_web_hint_lan
+        environment.platform != DevicePlatform.WEB || !environment.secureContext -> null
+        !environment.securePage -> Res.string.home_web_hint_lan
         connection == ServerConnection.NOT_CONFIGURED || connection == ServerConnection.LAN_ONLY -> Res.string.home_web_hint_server
         else -> null
     }
@@ -438,6 +440,7 @@ private fun ConnectStatusText(
             ConnectStatus.Failed -> stringResource(Res.string.home_connect_failed) to true
             ConnectStatus.Unsupported -> stringResource(Res.string.home_connect_unsupported) to true
             ConnectStatus.WebRtcDisabled -> stringResource(Res.string.home_connect_webrtc_disabled) to true
+            ConnectStatus.InsecurePage -> stringResource(Res.string.home_connect_insecure_page) to true
             is ConnectStatus.Ended -> endedText(status) to true
         }
     Text(

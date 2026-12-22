@@ -172,6 +172,7 @@ GoRC/
 
 - 只做主控端（ADR 平台矩阵）。B8 已实现，Spike S6 通过（2026-12-18，无头 Chrome 经局域网直连控制 `ManualControlledPeer`：SPAKE2+、1080p60 出画面、键鼠、剪贴板）。
 - 传输：core:rtc 的 `BrowserRtcPeer`（`RtcEngine.wasmJs.kt`）用 Kotlin/Wasm 的 `js()` 片段调用 `RTCPeerConnection`，约定与原生引擎相同：5 条预协商数据通道（`negotiated: true` 与固定 id）、`addTransceiver('video', recvonly)`，`setCodecPreferences` 把 packetization-mode=1 的 H.264 排在最前（被控端挑 offer 里第一个可用的）。浏览器的 mid 是 `"0"`、`"1"`，被控端按媒体类型认视频轨，不要求 mid 为 `video`。远端描述设置前到达的候选先暂存；统计与链路类型每秒取一次 `getStats()`（异步）缓存给同步接口。
+- 安全上下文：浏览器只在 https 与本机 localhost 页面提供 WebCrypto（设备身份的加密保存要用）。经 `http://<局域网 IP>` 打开时首页直接说明不能连接，不改用明文或内存保存来绕过：明文网页可被同网段的人篡改，临时密码与会话都保不住。开发时要从别的电脑打开开发服务器，可在那台电脑的 Chrome 里把该地址加进 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`，只用于调试。
 - 防 WebRTC 泄漏的扩展会去掉页面里的 `RTCPeerConnection`，此时 `platformRtcEngine()` 为 null、无法连接，首页提示用户关闭相应的扩展或设置。
 - 画面：远端视频轨的 MediaStream 交给 `<video>` 元素（静音自动播放、`object-fit: contain`），经 Compose 的 `HtmlElementView` 放进画面区域，帧不经过 Kotlin；`jitterBufferTarget = 0`。HTML 元素盖在 Compose 画布之上，键鼠监听直接挂在元素上（`KeyboardEvent.code` → HID，换算与桌面相同）；远端光标形状换成元素的 CSS `cursor`（PNG data URL，上限 128 像素）。延迟统计（`requestVideoFrameCallback` 的 captureTime）未接入，统计里不显示延迟。
 - 剪贴板只写（`BrowserClipboard`）：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认，不能用于轮询。

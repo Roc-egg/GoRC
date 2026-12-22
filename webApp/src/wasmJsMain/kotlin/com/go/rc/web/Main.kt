@@ -19,6 +19,10 @@ fun main() {
             directories = null,
             clipboard = BrowserClipboard(),
             securePage = window.location.protocol == "https:",
+            secureContext = isSecureContext(),
         )
     ComposeViewport(requireNotNull(document.body)) { WebApp(environment) }
 }
+
+/** 浏览器是否提供 WebCrypto 等只给安全上下文的接口：https 与本机 localhost 为 true，`http://<局域网 IP>` 为 false。 */
+private fun isSecureContext(): Boolean = js("globalThis.isSecureContext === true")
