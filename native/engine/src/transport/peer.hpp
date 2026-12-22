@@ -16,6 +16,10 @@
 #include "gorc/engine.h"
 #include "video/video_pipeline.hpp"
 
+namespace gorc::rtp {
+class VideoReceiveHandler;
+}
+
 namespace gorc::transport {
 
 class Peer : public std::enable_shared_from_this<Peer> {
@@ -102,6 +106,7 @@ private:
     std::optional<int> reportedPath_;
     bool remoteTypeUnresolved_ = false;
     std::shared_ptr<rtc::Track> videoTrack_;
+    std::shared_ptr<rtp::VideoReceiveHandler> receiveHandler_;  // 只有主控端有
     std::unique_ptr<video::EncodedVideoSource> source_;
     // 当前推流参数：调整时与新值合并后整体交给视频源。
     video::SenderOptions senderOptions_;

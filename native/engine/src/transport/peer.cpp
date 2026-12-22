@@ -19,6 +19,7 @@
 #include <sstream>
 #include <utility>
 
+#include "rtp/video_receive_handler.hpp"
 #include "transport/rtc_logging.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
@@ -41,6 +42,9 @@ constexpr const char *kH264BaselineFmtp = "level-asymmetry-allowed=1;packetizati
 // abs-capture-time（docs/04 §9）：一字节头的扩展 id 只能是 1–14。
 constexpr int kAbsCaptureTimeId = 4;
 constexpr const char *kAbsCaptureTimeUri = "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time";
+
+/** 重传缓存（包数）：27 Mbps 时约 0.7 秒，够往返 200 ms 的链路请求两三次；每包约 1.2 KB。 */
+constexpr size_t kRetransmitPackets = 2048;
 
 thread_local const Peer *dispatchingPeer = nullptr;
 
@@ -199,7 +203,8 @@ public:
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             if (it->first == rtpTimestamp) {
                 const int64_t micros = it->second;
-                entries_.erase(entries_.begin(), it + 1);  // 更早的帧已组完或丢弃
+                // 只删这一条：重传补上的包排在后续帧之后，不能连带删掉还没交出的帧。放弃的帧靠 kMaxEntries 淘汰。
+                entries_.erase(it);
                 return micros;
             }
         }
@@ -276,7 +281,7 @@ private:
         return std::nullopt;
     }
 
-    static constexpr size_t kMaxEntries = 64;
+    static constexpr size_t kMaxEntries = 128;
     const int extensionId_;
     std::mutex mutex_;
     std::vector<std::pair<uint32_t, int64_t>> entries_;
@@ -483,14 +488,16 @@ void Peer::initialize(const rtc::Configuration &configuration, const std::vector
     }
 }
 
-// 主控端：recvonly 的 H.264 轨，组帧后交给渲染器；RtcpReceivingSession 负责接收报告与 PLI。
+// 主控端：recvonly 的 H.264 轨，排序、补包、组帧（rtp/frame_assembler.hpp）后交给渲染器；RtcpReceivingSession 负责接收报告，
+// 以及解码器自己要关键帧时的 PLI。
 void Peer::addReceiveTrack() {
     rtc::Description::Video video(kVideoMid, rtc::Description::Direction::RecvOnly);
     video.addH264Codec(kH264HighPayloadType, std::string(kH264HighFmtp));
     video.addH264Codec(kH264BaselinePayloadType, std::string(kH264BaselineFmtp));
     video.addExtMap(rtc::Description::Entry::ExtMap(kAbsCaptureTimeId, kAbsCaptureTimeUri));
     auto track = pc_->addTrack(video);
-    track->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>(rtc::NalUnit::Separator::LongStartSequence));
+    auto receiveHandler = std::make_shared<rtp::VideoReceiveHandler>();
+    track->setMediaHandler(receiveHandler);
     track->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
     // 接收方向上链尾的处理器最先看到包：在组帧之前读出采集时刻。
     auto captureTimes = std::make_shared<AbsCaptureTimeReader>(kAbsCaptureTimeId);
@@ -502,6 +509,7 @@ void Peer::addReceiveTrack() {
     track->onOpen([] { log::info(kTag, "视频轨已打开（接收）"); });
     std::lock_guard<std::mutex> lock(mutex_);
     videoTrack_ = std::move(track);
+    receiveHandler_ = std::move(receiveHandler);
 }
 
 // 被控端：只保留选中的 H.264 负载类型，声明自己的 SSRC，并挂上发送链。
@@ -553,7 +561,7 @@ void Peer::configureSendTrack() {
     if (absCaptureTimeId) rtpConfig->absCaptureTimeId = *absCaptureTimeId;
     track->setMediaHandler(std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, rtpConfig));
     track->chainMediaHandler(std::make_shared<rtc::RtcpSrReporter>(rtpConfig));
-    track->chainMediaHandler(std::make_shared<rtc::RtcpNackResponder>());
+    track->chainMediaHandler(std::make_shared<rtc::RtcpNackResponder>(kRetransmitPackets));
     std::weak_ptr<Peer> weak = weak_from_this();
     track->chainMediaHandler(std::make_shared<rtc::PliHandler>([weak] {
         if (auto self = weak.lock()) {
@@ -924,13 +932,18 @@ int Peer::startVideoReceiver(void *renderTarget) {
 int Peer::stopVideoReceiver() {
     std::lock_guard<std::mutex> serial(receiverMutex_);
     std::unique_ptr<video::VideoRenderer> renderer;
+    std::shared_ptr<rtp::VideoReceiveHandler> receiveHandler;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         renderer = std::move(renderer_);
+        receiveHandler = receiveHandler_;
     }
     if (renderer) {
         renderer->stop();
-        log::info(kTag, "视频接收已停止（解码 " + std::to_string(receiverCounters_->framesDecoded.load()) + " 帧）");
+        const auto recovery = receiveHandler ? receiveHandler->stats() : rtp::FrameAssembler::Stats{};
+        log::info(kTag, "视频接收已停止（解码 " + std::to_string(receiverCounters_->framesDecoded.load()) + " 帧；请求重传 " +
+                            std::to_string(recovery.requested) + " 个包，补上 " + std::to_string(recovery.recovered) +
+                            " 个，放弃等待 " + std::to_string(recovery.abandoned) + " 次）");
     }
     return GORC_OK;
 }

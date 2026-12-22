@@ -197,7 +197,7 @@ native/engine/
     ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni、EngineCryptoJni（握手原语）、EngineRtcJni（对端连接与视频）
     ├── transport/      libdatachannel 封装：PeerConnection、预协商 DataChannel、H.264 视频轨（peer.cpp）
     ├── video/          平台无关的视频接口（video_pipeline.hpp：编码帧源、解码渲染器）
-    ├── rtp/            H.264/H.265 打包解包、TWCC 序号、abs-capture-time、playout-delay 扩展
+    ├── rtp/            接收端排序、NACK 补包与 H.264 组帧（frame_assembler.hpp）✅；H.265、TWCC 序号、playout-delay 扩展
     ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
     ├── video/send/     采集 → 编码 → 打包 → 节奏发送
     ├── video/recv/     组帧 → NACK/PLI → 解码 → 呈现

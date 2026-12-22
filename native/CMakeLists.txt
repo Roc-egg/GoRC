@@ -56,6 +56,7 @@ target_sources(gorc_engine PRIVATE
     engine/src/api/peer.cpp
     engine/src/api/input.cpp
     engine/src/cursor/cursor.cpp
+    engine/src/rtp/video_receive_handler.cpp
     engine/src/transport/loopback.cpp
     engine/src/transport/peer.cpp
     engine/src/transport/rtc_logging.cpp
@@ -242,6 +243,11 @@ if(GORC_BUILD_TESTS)
     target_include_directories(gorc_sps_test PRIVATE engine/include engine/src)
     add_test(NAME sps COMMAND gorc_sps_test)
 
+    # 接收端的排序、补包与组帧同样只有头文件（docs/04 §6）。
+    add_executable(gorc_frame_assembler_test engine/test/frame_assembler_test.cpp)
+    target_include_directories(gorc_frame_assembler_test PRIVATE engine/include engine/src)
+    add_test(NAME frame_assembler COMMAND gorc_frame_assembler_test)
+
     add_executable(gorc_loopback_test engine/test/loopback_test.c)
     target_link_libraries(gorc_loopback_test PRIVATE gorc_engine)
     add_test(NAME loopback COMMAND gorc_loopback_test)
@@ -254,6 +260,14 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_peer_test engine/test/peer_test.cpp)
     target_link_libraries(gorc_peer_test PRIVATE gorc_engine)
     add_test(NAME peer COMMAND gorc_peer_test)
+
+    # 丢包、乱序下的视频（docs/04 §6）：两端之间插一个本机 UDP 代理。用 POSIX 套接字，只在 macOS 主机上跑。
+    if(NOT WIN32)
+        add_executable(gorc_loss_test engine/test/loss_test.cpp)
+        target_link_libraries(gorc_loss_test PRIVATE gorc_engine)
+        add_test(NAME loss COMMAND gorc_loss_test)
+        set_tests_properties(loss PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     add_executable(gorc_secret_test engine/test/secret_test.c)
     target_link_libraries(gorc_secret_test PRIVATE gorc_engine)
