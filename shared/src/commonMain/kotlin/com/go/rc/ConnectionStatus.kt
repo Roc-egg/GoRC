@@ -51,8 +51,11 @@ internal sealed interface ConnectStatus {
         override val inProgress: Boolean get() = true
     }
 
-    /** 本平台还不能发起加密连接（Web 端握手原语接入前）。 */
+    /** 本机不能发起加密连接：原生引擎、设备身份或握手原语不可用。 */
     data object Unsupported : ConnectStatus
+
+    /** 浏览器里没有 RTCPeerConnection：多半被防 WebRTC 泄漏的扩展或浏览器设置关掉了，用户自己就能恢复。 */
+    data object WebRtcDisabled : ConnectStatus
 
     /** 握手失败，或已建立的会话被对方结束、因篡改中止。 */
     data class Ended(

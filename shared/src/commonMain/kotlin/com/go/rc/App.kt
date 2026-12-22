@@ -45,6 +45,7 @@ import com.go.rc.ui.controlled.ControlledBanner
 import com.go.rc.ui.devices.DevicesScreen
 import com.go.rc.ui.home.HomeScreen
 import com.go.rc.ui.home.RemoteDraft
+import com.go.rc.ui.home.connectHint
 import com.go.rc.ui.remote.RemoteScreen
 import com.go.rc.ui.settings.SettingsScreen
 import com.go.rc.ui.theme.GoRcTheme
@@ -219,7 +220,7 @@ fun App(
         val connect: (ConnectRequest) -> Unit = connect@{ request ->
             if (connectStatus.inProgress) return@connect
             if (!services.canConnect) {
-                connectStatus = ConnectStatus.Unsupported
+                connectStatus = if (services.webRtcDisabled) ConnectStatus.WebRtcDisabled else ConnectStatus.Unsupported
                 return@connect
             }
             // null：经服务器（先查找对方）；否则局域网直连。
@@ -355,6 +356,7 @@ fun App(
                                         onConnect = connect,
                                         onCancelConnect = cancelConnect,
                                         modifier = contentModifier,
+                                        hint = connectHint(environment.platform, environment.securePage, localStatus.connection),
                                     )
                                 }
 

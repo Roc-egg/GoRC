@@ -87,6 +87,7 @@
     <string name="home_connect_network_failed">Network interrupted. Check your network and try again.</string>
     <string name="home_connect_remote_hangup">Your partner disconnected.</string>
     <string name="home_connect_unsupported">Encrypted connections aren’t supported on this platform yet.</string>
+    <string name="home_connect_webrtc_disabled">WebRTC is turned off in this browser, so it can’t connect. Turn off the extension or setting that blocks WebRTC, then reload the page.</string>
     <string name="connect_password_title">Connect to %1$s</string>
     <string name="connect_password_label">Partner’s temporary password</string>
     <string name="connect_password_hint">It’s shown on your partner’s home screen under “Allow remote control”.</string>
@@ -123,6 +124,8 @@
     <string name="controlled_capture_unsupported">Screen sharing isn’t supported on this device yet; the other side can’t see your screen</string>
     <string name="controlled_capture_failed">Screen capture failed; the other side can’t see your screen right now</string>
     <string name="controlled_input_permission">The other side can’t control this device yet: allow GoRC in System Settings → Privacy &amp; Security → Accessibility; it takes effect immediately</string>
+    <!-- macOS 把授权绑在应用签名上：换过签名的包（重新打包、升级）在设置里看着还开着，实际已不算数 -->
+    <string name="controlled_permission_stale">If the switch is already on, remove GoRC from the list and add it again</string>
     <string name="controlled_input_unsupported">Remote control isn’t supported on this device yet; the other side can only view your screen</string>
     <string name="controlled_reconnecting">Connection lost, waiting for the other side to reconnect</string>
     <string name="permission_view">View screen</string>
@@ -142,6 +145,9 @@
     <string name="home_copy_connection">Copy connection info</string>
     <string name="home_copied">Copied</string>
     <string name="home_remote_placeholder">123 456 789 or 192.168.1.20</string>
+    <!-- 浏览器没有局域网设备列表，不说明的话首页只剩一个空输入框（docs/01 §8.1） -->
+    <string name="home_web_hint_lan">Browsers can’t discover devices automatically. Enter the LAN address shown on the other device’s home screen.</string>
+    <string name="home_web_hint_server">Pages opened over HTTPS can’t reach LAN addresses. Add a signaling server in Settings, then enter the other device’s ID.</string>
     <string name="home_paste">Paste</string>
     <string name="home_paste_empty">No device ID or LAN address on the clipboard</string>
     <string name="home_password_filled">Temporary password filled in. Click “Remote control” to connect.</string>

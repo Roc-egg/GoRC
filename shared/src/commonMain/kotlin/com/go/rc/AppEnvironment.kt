@@ -51,4 +51,9 @@ data class AppEnvironment(
      * 权限，这时记在启动它的终端或 IDE 名下，而不是 GoRC：设置里给 GoRC 开了也不生效。被控提示条据此多说明一句。
      */
     val developmentLaunch: Boolean = false,
+    /**
+     * 网页经 https 打开（只有 Web 会为 true）：浏览器按混合内容规则拦截 `ws://` 的局域网地址，只能经 `wss://` 信令服务器
+     * 连接（docs/02 §3.6）。首页据此给出不同的连接提示。
+     */
+    val securePage: Boolean = false,
 )

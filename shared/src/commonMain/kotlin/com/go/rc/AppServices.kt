@@ -12,6 +12,7 @@ import com.go.rc.core.log.ConsoleLogSink
 import com.go.rc.core.log.Log
 import com.go.rc.core.log.LogSink
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
 import com.go.rc.core.protocol.LanMessage
@@ -206,7 +207,7 @@ internal class AppServices(
             null
         }
 
-    /** WebRTC 传输（原生引擎）；Web 尚未实现、或引擎不可用时为 null，此时不能发起或接受连接。 */
+    /** WebRTC 传输；原生引擎不可用、或浏览器的 WebRTC 被禁用时为 null，此时不能发起或接受连接。 */
     private val rtc: RtcEngine? =
         try {
             platformRtcEngine()
@@ -281,8 +282,11 @@ internal class AppServices(
     /** 被控会话的媒体连接（提示条据此提示屏幕录制授权）。 */
     val controlledLink: StateFlow<PeerLink?> = mutableControlledLink.asStateFlow()
 
-    /** 本机能否发起加密连接（Web 端握手原语与传输接入前为 false）。 */
+    /** 本机能否发起加密连接。 */
     val canConnect: Boolean get() = controller != null && rtc != null
+
+    /** 不能连接是因为浏览器的 WebRTC 被禁用：与“平台不支持”分开提示，用户关掉相应的扩展就能用。 */
+    val webRtcDisabled: Boolean get() = environment.platform == DevicePlatform.WEB && rtc == null
 
     /** 本机身份指纹（docs/03 §10）：发现列表据此排除自己。 */
     private val ownFingerprint = MutableStateFlow<String?>(null)

@@ -34,6 +34,7 @@ import com.go.rc.ConnectTarget
 import com.go.rc.LocalDeviceStatus
 import com.go.rc.ServerConnection
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.link.ClipboardAccess
@@ -68,6 +69,7 @@ import gorc.shared.generated.resources.home_connect_resolving
 import gorc.shared.generated.resources.home_connect_security_violation
 import gorc.shared.generated.resources.home_connect_timeout
 import gorc.shared.generated.resources.home_connect_unsupported
+import gorc.shared.generated.resources.home_connect_webrtc_disabled
 import gorc.shared.generated.resources.home_copied
 import gorc.shared.generated.resources.home_copy_connection
 import gorc.shared.generated.resources.home_local_device_id
@@ -91,6 +93,8 @@ import gorc.shared.generated.resources.home_status_lan_only
 import gorc.shared.generated.resources.home_status_not_configured
 import gorc.shared.generated.resources.home_status_offline
 import gorc.shared.generated.resources.home_status_online
+import gorc.shared.generated.resources.home_web_hint_lan
+import gorc.shared.generated.resources.home_web_hint_server
 import gorc.shared.generated.resources.share_device_id
 import gorc.shared.generated.resources.share_lan_address
 import gorc.shared.generated.resources.share_password
@@ -101,6 +105,22 @@ import org.jetbrains.compose.resources.stringResource
 
 /** 首页两栏并排显示的最小宽度。 */
 private val TwoPaneWidth = 720.dp
+
+/**
+ * 首页输入框下的连接提示；null 为不提示。只有浏览器需要：它不能发现局域网设备，不说明的话首页只剩一个空输入框，
+ * 看不出该填什么。https 页面连不了局域网地址（[com.go.rc.AppEnvironment.securePage]），这时只能先配置信令服务器；已经配置了就不再提示。
+ */
+internal fun connectHint(
+    platform: DevicePlatform,
+    securePage: Boolean,
+    connection: ServerConnection,
+): StringResource? =
+    when {
+        platform != DevicePlatform.WEB -> null
+        !securePage -> Res.string.home_web_hint_lan
+        connection == ServerConnection.NOT_CONFIGURED || connection == ServerConnection.LAN_ONLY -> Res.string.home_web_hint_server
+        else -> null
+    }
 
 /** 只有一栏时的最大宽度，宽屏上不把输入框拉得过长。 */
 private val SinglePaneMaxWidth = 560.dp
@@ -165,7 +185,7 @@ internal data class RemoteDraft(
  * 本机不能被控（[canBeControlled] 为 false：Web、V1.0 的鸿蒙（ADR-021），以及 B9 之前的 Android 与 iOS）时只显示右侧栏。
  * [onConnect] 由调用方查找对方、输入密码并握手（[connectStatus] 反映进度与失败原因，进行中可 [onCancelConnect]）。
  * 临时密码默认遮挡，[onRefreshPassword] 立即作废旧密码。[clipboard] 为 null 的平台不显示复制、粘贴按钮，只能写的
- * （鸿蒙）不显示粘贴按钮。
+ * （鸿蒙）不显示粘贴按钮。[hint] 为输入框下的说明（[connectHint]）。
  */
 @Composable
 internal fun HomeScreen(
@@ -182,6 +202,7 @@ internal fun HomeScreen(
     onConnect: (ConnectRequest) -> Unit,
     onCancelConnect: () -> Unit,
     modifier: Modifier = Modifier,
+    hint: StringResource? = null,
 ) {
     val remote: @Composable (Modifier) -> Unit = { cardModifier ->
         RemoteControlCard(
@@ -193,6 +214,7 @@ internal fun HomeScreen(
             connectStatus,
             onConnect,
             onCancelConnect,
+            hint,
             cardModifier,
         )
     }
@@ -329,6 +351,7 @@ private fun RemoteControlCard(
     connectStatus: ConnectStatus,
     onConnect: (ConnectRequest) -> Unit,
     onCancelConnect: () -> Unit,
+    hint: StringResource?,
     modifier: Modifier = Modifier,
 ) {
     var pasteEmpty by remember { mutableStateOf(false) }
@@ -357,6 +380,7 @@ private fun RemoteControlCard(
                         showError -> ({ Text(stringResource(Res.string.home_remote_id_invalid)) })
                         pasteEmpty -> ({ Text(stringResource(Res.string.home_paste_empty)) })
                         draft.password != null -> ({ Text(stringResource(Res.string.home_password_filled)) })
+                        hint != null -> ({ Text(stringResource(hint)) })
                         else -> null
                     },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -413,6 +437,7 @@ private fun ConnectStatusText(
             ConnectStatus.LanUnreachable -> stringResource(Res.string.home_connect_lan_unreachable) to true
             ConnectStatus.Failed -> stringResource(Res.string.home_connect_failed) to true
             ConnectStatus.Unsupported -> stringResource(Res.string.home_connect_unsupported) to true
+            ConnectStatus.WebRtcDisabled -> stringResource(Res.string.home_connect_webrtc_disabled) to true
             is ConnectStatus.Ended -> endedText(status) to true
         }
     Text(
