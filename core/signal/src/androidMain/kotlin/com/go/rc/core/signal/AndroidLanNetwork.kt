@@ -18,6 +18,11 @@ import java.util.ArrayDeque
  */
 class AndroidLanNetwork(
     context: Context,
+    /**
+     * 等到用户答复局域网授权（Android 17 起，由宿主申请），返回是否允许。没有授权就调用 discoverServices，
+     * 系统会改为弹出设备选择窗口，而且只放行选中的那台。
+     */
+    private val awaitAccess: suspend () -> Boolean = { true },
 ) : LanNetwork {
     private val log = Logger("lan")
     private val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -75,6 +80,10 @@ class AndroidLanNetwork(
     override suspend fun stopAdvertising() = Unit
 
     override suspend fun startBrowsing() {
+        if (!awaitAccess()) {
+            log.w { "没有局域网访问权限，不浏览局域网设备" }
+            return
+        }
         synchronized(lock) {
             if (browsing) return
             browsing = true

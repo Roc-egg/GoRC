@@ -126,15 +126,7 @@ class LanPeerTransport(
     /** 主控端：连到 [target] 并读出 `lan-hello`。 */
     suspend fun open(target: LanAddress): LanOpenResult {
         val transport = client ?: return LanOpenResult.Unreachable
-        val connection =
-            try {
-                withTimeoutOrNull(timeouts.connectMillis) { transport.connect(target.endpoint) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log.i { "连不上局域网设备：${e::class.simpleName}" }
-                null
-            } ?: return LanOpenResult.Unreachable
+        val connection = connectWithRetry(transport, target) ?: return LanOpenResult.Unreachable
         val firstFrame = CompletableDeferred<String?>()
         lateinit var address: PeerAddress.Lan
         val reader =
@@ -178,6 +170,29 @@ class LanPeerTransport(
                 LanOpenResult.Opened(address, greeting)
             }
         }
+    }
+
+    /**
+     * 建连，报错时稍等再试。Wi-Fi 上的广播没有重传，几次 ARP 询问恰好都丢了，系统两三秒就报“主机不可达”，而对方其实在线，
+     * 再试一次通常就能连上（2026-12-22 真机遇到）。超时不重试：多半是地址不在本网段，应尽快告诉用户或改经服务器。
+     */
+    private suspend fun connectWithRetry(
+        transport: SignalTransport,
+        target: LanAddress,
+    ): SignalConnection? {
+        repeat(timeouts.connectAttempts) { attempt ->
+            if (attempt > 0) delay(timeouts.retryDelayMillis)
+            try {
+                val connection = withTimeoutOrNull(timeouts.connectMillis) { transport.connect(target.endpoint) }
+                if (connection == null) log.i { "连不上局域网设备：超时" }
+                return connection
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.i { "连不上局域网设备（第 ${attempt + 1} 次）：${e::class.simpleName}" }
+            }
+        }
+        return null
     }
 
     /** 关闭一条连接（主控端握手失败或会话结束时）。 */
@@ -228,9 +243,13 @@ class LanPeerTransport(
     }
 }
 
-/** 局域网直连的超时（docs/03 §10）。 */
+/** 局域网直连的超时与建连重试（docs/03 §10）。 */
 data class LanTimeouts(
+    /** 每次建连的超时。 */
     val connectMillis: Long = 5_000,
+    /** 建连报错时最多尝试几次（含第一次）；超时不重试。 */
+    val connectAttempts: Int = 3,
+    val retryDelayMillis: Long = 500,
     val helloMillis: Long = 5_000,
     val firstMessageMillis: Long = 30_000,
 )

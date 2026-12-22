@@ -4,6 +4,11 @@
     <!-- 信令、P2P 与中继连接。屏幕采集、无障碍注入、前台服务等权限随对应功能批次加入（docs/02-architecture.md §3.1）。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+      Android 17 起（targetSdk 37）访问局域网要运行时授权。没有它，系统只放行用户在“选择要连接的设备”窗口里选过的设备：
+      手动输入或粘贴的局域网地址、WebRTC 的局域网候选都会超时，而且每次启动都弹那个窗口（docs/02 §3.1）。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
         android:allowBackup="false"
