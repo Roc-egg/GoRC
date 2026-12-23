@@ -21,11 +21,10 @@ data class NetworkEstimate(
 )
 
 /**
- * 拥塞控制（B6）接入前按链路类型假定的网络状况（docs/04 §3.6，ADR-023 先走通主路径）。
- * 没有带宽估计就无法随网络自适应，只能取各类链路上通常能稳定承受的值：
+ * 还没有带宽估计时按链路类型假定的网络状况（docs/04 §3.6）：刚连上、对方的反馈还没到，或对方是不回反馈的旧版本。
+ * 取各类链路上通常能稳定承受的值，与引擎估计的起点相同：
  * - 局域网 30 Mbps：5 GHz Wi-Fi 也留有余量，同时让“自动”在局域网保持 2880×1800 这类高分屏的原始分辨率；
  * - P2P 6 Mbps、中继 4 Mbps：与拥塞控制的起始码率相同（docs/04 §4 第 7 条），不超过常见的家庭上行带宽。
- * B6 用引擎的带宽估计替换本对象。
  */
 object AssumedNetwork {
     const val LAN_KBPS = 30_000
@@ -63,7 +62,7 @@ data class EncoderTarget(
  *
  * 每个档位有一条降级阶梯，每级是（相对基准尺寸的缩放, 帧率）。用“每像素比特数”估算一级所需码率，
  * 取预算内能承受的第一级；都承受不了时取最后一级，由编码器在码率预算内提高量化参数。
- * 这里是无状态的纯函数；防抖（降级立即生效、升级需持续富余）由调用方的控制器负责。
+ * 这里是无状态的纯函数；防抖（降级立即生效、升级需持续富余）由 [QualityController] 负责。
  */
 object QualityPolicy {
     /** 任何情况下的码率下限，低于它画面已不可用。 */
@@ -112,12 +111,7 @@ object QualityPolicy {
         val baseWidth = source.width * baseScale
         val baseHeight = source.height * baseScale
 
-        val budgetKbps =
-            listOfNotNull(
-                (network.availableKbps * BANDWIDTH_HEADROOM).toInt(),
-                preset.bitrateCapKbps,
-                limits.maxBitrateKbps,
-            ).min().coerceAtLeast(MIN_BITRATE_KBPS)
+        val budgetKbps = budgetKbps(preset, limits, network)
         val bitsPerPixel = baseBitsPerPixel(codec) * preset.bitsPerPixelFactor
 
         fun requiredKbps(step: Step): Double = baseWidth * step.scale * baseHeight * step.scale * step.fps * bitsPerPixel / 1000
@@ -136,6 +130,43 @@ object QualityPolicy {
             bitrateKbps = bitrate,
         )
     }
+
+    /** 保持 [width]×[height] @ [fps] 不变时应给的码率：预算以内，不超过该级别的饱和码率（画质控制器在防抖期间用）。 */
+    fun bitrateFor(
+        width: Int,
+        height: Int,
+        fps: Int,
+        mode: QualityMode,
+        codec: VideoCodec,
+        limits: QualityLimits,
+        network: NetworkEstimate,
+        path: ConnectionPath,
+    ): Int {
+        val preset = preset(mode, path)
+        val saturated = requiredKbps(width, height, fps, mode, codec, path) * preset.saturation
+        return minOf(budgetKbps(preset, limits, network).toDouble(), saturated).roundToInt().coerceAtLeast(MIN_BITRATE_KBPS)
+    }
+
+    /** 一个级别所需的码率（docs/04 §3.1）。 */
+    fun requiredKbps(
+        width: Int,
+        height: Int,
+        fps: Int,
+        mode: QualityMode,
+        codec: VideoCodec,
+        path: ConnectionPath,
+    ): Double = width.toDouble() * height * fps * baseBitsPerPixel(codec) * preset(mode, path).bitsPerPixelFactor / 1000
+
+    private fun budgetKbps(
+        preset: Preset,
+        limits: QualityLimits,
+        network: NetworkEstimate,
+    ): Int =
+        listOfNotNull(
+            (network.availableKbps * BANDWIDTH_HEADROOM).toInt(),
+            preset.bitrateCapKbps,
+            limits.maxBitrateKbps,
+        ).min().coerceAtLeast(MIN_BITRATE_KBPS)
 
     /** 目标帧率：被控端刷新率、用户上限与主控端刷新率三者取小。 */
     fun targetFps(

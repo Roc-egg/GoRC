@@ -64,6 +64,24 @@ public:
         return out;
     }
 
+    /** 从当前序号跳过 packets 个、时间戳进一帧的发送端：前面那几个包属于被中断的帧。 */
+    Sender renumbered(uint16_t packets) const {
+        Sender next = *this;
+        next.sequence_ = static_cast<uint16_t>(sequence_ + packets);
+        next.timestamp_ += 1500;
+        return next;
+    }
+
+    /** 只有填充的包，时间戳沿用上一帧。 */
+    Bytes padding() {
+        timestamp_ -= 1500;
+        Bytes out = packet(Bytes(200, 0), false);
+        timestamp_ += 1500;
+        out[0] |= 0x20;
+        out.back() = 200;
+        return out;
+    }
+
 private:
     static constexpr size_t kMaxPayload = 1100;
 
@@ -194,6 +212,77 @@ void testGivesUpAndResumesFromKeyframe() {
     expect(receiver.assembler.stats().abandoned == 1, "只放弃一次");
 }
 
+/** Wi-Fi 停住几百毫秒，请求过的重传排在恢复后的头一批里：停住的时间不算等待，否则恢复后的第一个包就会触发放弃。 */
+void testSilenceDoesNotCountAsWaiting() {
+    Sender sender;
+    Receiver receiver;
+    receiver.receive(sender.frame(true, 3000));
+    const TestFrame lost = sender.frame(false, 40);
+    receiver.receive(sender.frame(false, 40));
+    receiver.now += 400000;
+    receiver.receive(sender.frame(false, 40));
+    receiver.now += 5000;
+    receiver.receive(lost);
+    expect(receiver.output.frames.size() == 4 && !receiver.output.requestKeyframe, "停顿之后补上的包照样有用，不要关键帧");
+    // 链路一直有动静、包却补不上，仍然按截止时间放弃；帧率低时也一样。
+    receiver.output.nacks.clear();
+    sender.frame(false, 40);
+    int64_t waited = 0;
+    while (!receiver.output.requestKeyframe && waited < 1000000) {
+        receiver.receive(sender.frame(false, 40));
+        receiver.now += 33000;
+        waited += 33000;
+    }
+    expect(waited <= 500000, "有动静时仍会放弃（实际 " + std::to_string(waited / 1000) + " ms）");
+}
+
+void testCompleteKeyframeSupersedesTheGap() {
+    Sender sender;
+    Receiver receiver;
+    receiver.receive(sender.frame(true, 3000));
+    sender.frame(false, 3000);  // 整帧丢失
+    const TestFrame waiting = sender.frame(false, 3000);
+    receiver.receive(waiting);
+    const TestFrame key = sender.frame(true, 5000);
+    for (size_t i = 0; i + 1 < key.packets.size(); ++i) receiver.receive(key.packets[i]);
+    expect(receiver.output.frames.size() == 1, "关键帧没到齐时还在等缺口");
+    receiver.receive(key.packets.back());
+    expect(receiver.output.frames.size() == 2 && same(receiver.output.frames[1], key), "完整的关键帧到了就直接接上");
+    expect(!receiver.output.requestKeyframe, "已经接上，不再请求关键帧");
+}
+
+/** 发送端中断了发到一半的帧，改发关键帧：序号连续，残帧不能交出。 */
+void testAbortedFrameIsDropped() {
+    Sender sender;
+    Receiver receiver;
+    receiver.receive(sender.frame(true, 3000));
+    Sender aborted = sender;
+    const TestFrame partial = aborted.frame(false, 8000);
+    receiver.receive(partial.packets[0]);
+    receiver.receive(partial.packets[1]);
+    const TestFrame key = sender.renumbered(2).frame(true, 4000);
+    receiver.receive(key);
+    expect(receiver.output.frames.size() == 2 && same(receiver.output.frames[1], key), "丢掉残帧，从关键帧接上");
+    expect(receiver.output.nacks.empty(), "没有缺口，不请求重传");
+}
+
+/** 带宽探测的填充包占着序号、没有内容：不能当成帧，也不能打断后面的画面。 */
+void testPaddingBetweenFrames() {
+    Sender sender;
+    Receiver receiver;
+    const TestFrame key = sender.frame(true, 3000);
+    receiver.receive(key);
+    std::vector<Bytes> padding;
+    for (int i = 0; i < 3; ++i) padding.push_back(sender.padding());
+    const TestFrame next = sender.frame(false, 2500);
+    receiver.receive(padding[0]);
+    receiver.receive(padding[2]);
+    receiver.receive(next);
+    expect(receiver.output.frames.size() == 1 && receiver.output.nacks.size() == 1, "丢了填充包也要先确认它不是画面");
+    receiver.receive(padding[1]);
+    expect(receiver.output.frames.size() == 2 && same(receiver.output.frames[1], next), "填充包之后的画面照常交出");
+}
+
 void testKeyframeItselfIsRepaired() {
     // 开头的 SPS 与中间一个分片丢了：先到的包要留着等重传。
     Receiver fresh;
@@ -312,6 +401,10 @@ int main() {
     testLossIsRepairedByRetransmission();
     testWholeFrameLoss();
     testGivesUpAndResumesFromKeyframe();
+    testSilenceDoesNotCountAsWaiting();
+    testCompleteKeyframeSupersedesTheGap();
+    testAbortedFrameIsDropped();
+    testPaddingBetweenFrames();
     testKeyframeItselfIsRepaired();
     testSequenceWrapsAround();
     testMalformedInput();

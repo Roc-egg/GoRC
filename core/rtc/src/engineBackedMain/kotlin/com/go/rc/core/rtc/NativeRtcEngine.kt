@@ -313,6 +313,18 @@ private class NativeRtcPeer(
         return VideoLatency(latency.samples, latency.p50Micros, latency.p95Micros)
     }
 
+    override fun networkState(): NetworkState? {
+        if (closed.load()) return null
+        return try {
+            peer.networkState()?.let { NetworkState(it.availableKbps, it.rttMs, it.lossPermille / 1000.0) }
+        } catch (_: IllegalStateException) {
+            null
+        } catch (error: EngineException) {
+            log.w(error) { "读取网络状况失败" }
+            null
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         peer.destroy()

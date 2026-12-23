@@ -2,7 +2,10 @@ package com.go.rc.core.session.link
 
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
+import com.go.rc.core.media.AssumedNetwork
 import com.go.rc.core.media.EncoderTarget
+import com.go.rc.core.media.NetworkEstimate
+import com.go.rc.core.media.QualityController
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.QualityMode
@@ -45,6 +48,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.time.TimeSource
 
 /** 媒体连接的状态，界面据此显示“正在连接”、链路类型、重连或结束。 */
 sealed interface LinkState {
@@ -196,6 +201,8 @@ class PeerLink(
     // 以下会话级状态只在事件循环里读写（clockSync 的结果可以从任意线程读）。
     private val clockSync = ClockSync()
 
+    private val started = TimeSource.Monotonic.markNow()
+
     /** 主控端：要发给对方的画质偏好；被控端：对方最近一次发来的。 */
     private var quality: ControlMessage.SetQuality? = null
     private var viewerRefreshRate: Int? = null
@@ -319,6 +326,10 @@ class PeerLink(
         var path: ConnectionPath? = null
         var controlOpen = false
         var appliedTarget: EncoderTarget? = null
+
+        /** 最近一次经 `video-state` 告诉主控端的码率。 */
+        var reportedKbps = 0
+        val quality = QualityController()
         var peerState = PeerState.NEW
 
         /** DTLS 指纹已核对：之后再到 CONNECTED 是从短暂断开中恢复。 */
@@ -388,6 +399,13 @@ class PeerLink(
                                 events.send(Event.QualityRecheck)
                             }
                         }
+                        // 随带宽估计调整画质（docs/04 §3.5）。
+                        launch {
+                            while (true) {
+                                delay(NETWORK_TICK_MILLIS)
+                                events.send(Event.NetworkTick)
+                            }
+                        }
                     }
                 }
                 for (event in events) {
@@ -450,6 +468,10 @@ class PeerLink(
 
             Event.QualityRecheck -> {
                 checkDisplays()
+                applyQuality()
+            }
+
+            Event.NetworkTick -> {
                 applyQuality()
             }
 
@@ -834,8 +856,9 @@ class PeerLink(
     }
 
     /**
-     * 被控端：按档位、链路与推流状态算编码目标，变化时下发引擎并告诉主控端（docs/04 §3）。
-     * 需要三者齐备：主控端的画质偏好、链路类型（建链时即报告）、正在推流。用户切换档位时立即按新档位计算。
+     * 被控端：按档位、链路、推流状态与网络状况算编码目标（docs/04 §3），变化时下发引擎并告诉主控端。
+     * 需要三者齐备：主控端的画质偏好、链路类型（建链时即报告）、正在推流。用户切换档位时立即按新档位计算；
+     * 其余时候每 200 ms 随带宽估计调整，由 [QualityController] 防抖。
      */
     private fun applyQuality() {
         if (role != SessionRole.CONTROLLED || mutableCapture.value != CaptureStatus.STREAMING) return
@@ -843,13 +866,33 @@ class PeerLink(
         val preference = quality ?: return
         val currentPath = current.path ?: return
         val state = current.peer.videoSenderState() ?: return
-        val target = videoTarget(preference, state, viewerRefreshRate, currentPath) ?: return
-        if (target == current.appliedTarget) return
+        val request = qualityRequest(preference, state, viewerRefreshRate, currentPath) ?: return
+        val network =
+            current.peer.networkState()?.let { NetworkEstimate(it.availableKbps, it.rttMs, it.lossRate) }
+                ?: AssumedNetwork.estimate(currentPath)
+        val target = current.quality.update(request, network, started.elapsedNow().inWholeMilliseconds)
+        val applied = current.appliedTarget
+        val levelChanged = applied == null || target.copy(bitrateKbps = 0) != applied.copy(bitrateKbps = 0)
+        // 码率与引擎此刻实际用的比较：估计下降时引擎会自己先压低，不能以为还是上次下发的值。微小的波动不下发。
+        if (!levelChanged && !differs(target.bitrateKbps, state.bitrateKbps, BITRATE_TOLERANCE)) return
         if (!current.peer.setVideoSenderTarget(maxOf(target.width, target.height), target.fps, target.bitrateKbps)) return
         current.appliedTarget = target
-        log.i { "画质 ${preference.mode}（$currentPath）：${target.width}×${target.height}，${target.fps} fps，${target.bitrateKbps} kbps" }
+        if (!levelChanged && !differs(target.bitrateKbps, current.reportedKbps, REPORT_TOLERANCE)) return
+        current.reportedKbps = target.bitrateKbps
+        if (levelChanged) {
+            log.i {
+                "画质 ${preference.mode}（$currentPath，可用 ${network.availableKbps} kbps）：" +
+                    "${target.width}×${target.height}，${target.fps} fps，${target.bitrateKbps} kbps"
+            }
+        }
         current.control.send(ControlMessage.VideoState(VideoCodec.H264, target.width, target.height, target.fps, target.bitrateKbps))
     }
+
+    private fun differs(
+        a: Int,
+        b: Int,
+        tolerance: Double,
+    ): Boolean = abs(a - b) > maxOf(a, b) * tolerance
 
     /**
      * 轮询本机剪贴板（桌面系统没有跨平台的变化通知）：读到与上次不同的文本就交给事件循环，由 [ClipboardSync] 判断是否发送。
@@ -1037,6 +1080,8 @@ class PeerLink(
 
         data object QualityRecheck : Event
 
+        data object NetworkTick : Event
+
         class ClipboardBaseline(
             val text: String?,
         ) : Event
@@ -1074,6 +1119,13 @@ private const val FINGERPRINT_ATTRIBUTE = "a=fingerprint:"
 
 /** 等待用户在系统设置里授权时的复查间隔。 */
 private const val PERMISSION_POLL_MILLIS = 2_000L
+
+/** 画质控制器的更新间隔（docs/04 §3.5）。 */
+private const val NETWORK_TICK_MILLIS = 200L
+
+/** 码率变化不到这个比例就不下发给编码器；不到 [REPORT_TOLERANCE] 就不告诉主控端（统计里只是参考）。 */
+private const val BITRATE_TOLERANCE = 0.05
+private const val REPORT_TOLERANCE = 0.15
 
 /** 等用户允许共享屏幕时的复查间隔：允许后应尽快出画面。 */
 private const val CAPTURE_POLL_MILLIS = 500L

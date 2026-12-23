@@ -1,4 +1,4 @@
-// 丢包与乱序下的视频（docs/04 §6、§12.2）：两个对端之间插一个本机 UDP 代理，按固定的随机序列丢弃、延后被控端发往主控端的
+// 丢包、乱序与带宽受限下的视频（docs/04 §4、§6、§12.2）：两个对端之间插一个本机 UDP 代理，按固定的随机序列丢弃、延后被控端发往主控端的
 // 视频包，检查主控端靠重传补齐，而不是每丢一个包就停下来等关键帧。
 //
 // 代理给两端各一个套接字：把对方的候选端口换成代理的端口，ICE 照常连通，两端都以为在直连。
@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <queue>
 #include <random>
@@ -36,6 +37,13 @@ struct Impairment {
     int reorderDelayMs = 25;    // 超过一帧的间隔：合成画面多数帧只有一个包，要跨帧才算乱序
     int burstEveryMs = 0;       // 每隔多久连续丢 burstMs 毫秒；0 为不丢
     int burstMs = 0;
+    std::function<int(double)> kbps;  // 瓶颈带宽随时间（秒）变化；空为不限
+    int queueMs = 300;                // 瓶颈处的队列能排多久，超出丢弃
+    int stallMs = 0;                  // 信道繁忙的 Wi-Fi：隔一会儿停一下（最长这么久），攒着的包随后一起放出来；0 为不停
+    int stallGapMs = 60;              // 两次停顿之间最长隔多久
+    int pauseEveryMs = 0;             // 固定每隔多久整条链路停住 pauseMs，随后放出攒着的包；0 为不停
+    int pauseMs = 0;
+    int queueBytes = 0;               // 瓶颈处的队列最多放多少字节，超出丢弃：手机的系统发送缓冲区就是这样；0 为只按 queueMs
 };
 
 /** SRTP 只加密负载：包头里版本为 2、负载类型在动态范围（96–127）的是视频包，不是 RTCP、DTLS、STUN。 */
@@ -110,6 +118,36 @@ private:
                 }
                 forwarded_.fetch_add(1);
                 if (chance(impairment_.reorder)) at += std::chrono::milliseconds(impairment_.reorderDelayMs);
+                if (impairment_.kbps) {
+                    // 瓶颈：前一个包发完才轮到下一个；排队太久的丢弃（路由器队列满）。
+                    const double elapsed = std::chrono::duration<double>(now - enabledAt_).count();
+                    if (impairment_.stallMs > 0 && now >= nextStall_) {
+                        linkFree_ = std::max(now, linkFree_) + std::chrono::microseconds(static_cast<int64_t>(share() * impairment_.stallMs * 1000));
+                        nextStall_ = linkFree_ + std::chrono::microseconds(static_cast<int64_t>(share() * impairment_.stallGapMs * 1000));
+                    }
+                    if (impairment_.pauseEveryMs > 0) {
+                        const auto phase = std::chrono::duration_cast<std::chrono::milliseconds>(now - enabledAt_).count() % impairment_.pauseEveryMs;
+                        const auto left = phase - (impairment_.pauseEveryMs - impairment_.pauseMs);
+                        if (left >= 0) linkFree_ = std::max(linkFree_, now + std::chrono::milliseconds(impairment_.pauseMs - left));
+                    }
+                    while (!queued_.empty() && queued_.front().first <= now) {
+                        queuedBytes_ -= queued_.front().second;
+                        queued_.pop();
+                    }
+                    if (impairment_.queueBytes > 0 && queuedBytes_ + size > impairment_.queueBytes) {
+                        dropped_.fetch_add(1);
+                        continue;
+                    }
+                    const auto start = std::max(now, linkFree_);
+                    if (start - now > std::chrono::milliseconds(impairment_.queueMs)) {
+                        dropped_.fetch_add(1);
+                        continue;
+                    }
+                    linkFree_ = start + std::chrono::microseconds(static_cast<int64_t>((size + 28) * 8000.0 / impairment_.kbps(elapsed)));
+                    at = linkFree_ + std::chrono::milliseconds(impairment_.delayMs);
+                    queued_.emplace(linkFree_, size);
+                    queuedBytes_ += size;
+                }
             }
             pending_.push(Pending{at, ++order_, toController, std::vector<char>(buffer, buffer + size)});
         }
@@ -122,6 +160,8 @@ private:
     }
 
     bool chance(double probability) { return std::uniform_real_distribution<double>(0, 1)(random_) < probability; }
+
+    double share() { return std::uniform_real_distribution<double>(0.1, 1)(random_); }
 
     void run() {
         pollfd fds[2] = {{controllerSide_, POLLIN, 0}, {controlledSide_, POLLIN, 0}};
@@ -155,6 +195,10 @@ private:
     std::atomic<int> dropped_{0};
     std::atomic<int> forwarded_{0};
     Clock::time_point enabledAt_{};
+    Clock::time_point linkFree_{};
+    Clock::time_point nextStall_{};
+    std::queue<std::pair<Clock::time_point, ssize_t>> queued_;  // 还没离开瓶颈的包：离开的时刻与大小
+    ssize_t queuedBytes_ = 0;
     std::priority_queue<Pending> pending_;
     uint64_t order_ = 0;
     std::mt19937 random_{20261222};
@@ -245,6 +289,232 @@ struct Outcome {
     int forwarded = 0;
     double p95Ms = 0;
 };
+
+/** 一段时间里的平均估计带宽、编码码率与端到端延迟。 */
+struct Phase {
+    double from;
+    double to;
+    double availableKbps = 0;
+    double p95Ms = 0;
+    double worstP95Ms = 0;
+    uint64_t decoded = 0;
+};
+
+/**
+ * 带宽受限的闭环：噪点画面让编码器用满目标码率，测试代替画质控制器，每 200 ms 把码率设为估计带宽的九成（封顶 capKbps），
+ * 带宽低时降分辨率与帧率。
+ */
+bool runBandwidth(const Impairment &impairment, double seconds, int capKbps, std::vector<Phase> &phases, uint64_t &keyframes, int *dropped = nullptr) {
+    LossyProxy proxy(impairment);
+    Side controller;
+    Side controlled;
+    controller.controller = true;
+    controller.other = &controlled;
+    controlled.other = &controller;
+    controller.proxy = &proxy;
+    controlled.proxy = &proxy;
+    if (!create(controller, GORC_PEER_ROLE_CONTROLLER) || !create(controlled, GORC_PEER_ROLE_CONTROLLED)) return false;
+    char *offer = nullptr;
+    char *answer = nullptr;
+    bool ok = gorc_peer_create_offer(controller.peer, &offer) == GORC_OK &&
+              gorc_peer_create_answer(controlled.peer, withoutCandidates(offer).c_str(), &answer) == GORC_OK &&
+              gorc_peer_set_remote_answer(controller.peer, withoutCandidates(answer).c_str()) == GORC_OK;
+    if (ok && std::string(answer).find("transport-cc") == std::string::npos) {
+        std::fprintf(stderr, "answer 里没有协商传输层反馈\n");
+        ok = false;
+    }
+    gorc_free(offer);
+    gorc_free(answer);
+    ok = ok && waitConnected(controller) && waitConnected(controlled);
+    gorc_video_sender_config config{};
+    config.source = GORC_VIDEO_SOURCE_TEST_NOISE;
+    config.max_long_side = 1280;
+    config.fps = 60;
+    config.bitrate_kbps = 12000;
+    ok = ok && gorc_video_receiver_start(controller.peer, nullptr) == GORC_OK && gorc_video_sender_start(controlled.peer, &config) == GORC_OK;
+    if (ok) {
+        proxy.enable();
+        const auto begin = Clock::now();
+        std::vector<int> samples(phases.size(), 0);
+        std::vector<uint64_t> first(phases.size(), 0);
+        for (double t = 0; t < seconds; t = std::chrono::duration<double>(Clock::now() - begin).count()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            gorc_network_state network{};
+            if (gorc_peer_get_network(controlled.peer, &network) == GORC_OK) {
+                const bool narrow = network.available_kbps < 8000;
+                gorc_video_sender_set_target(controlled.peer, narrow ? 640 : 1280, narrow ? 30 : 60,
+                                             std::min(capKbps, network.available_kbps * 9 / 10));
+            }
+            gorc_video_latency latency{};
+            gorc_video_get_latency(controller.peer, &latency);
+            gorc_video_stats received{};
+            gorc_video_get_stats(controller.peer, &received);
+            for (size_t i = 0; i < phases.size(); ++i) {
+                if (t < phases[i].from || t >= phases[i].to) continue;
+                if (samples[i]++ == 0) first[i] = received.frames_decoded;
+                phases[i].decoded = received.frames_decoded - first[i];
+                phases[i].availableKbps += network.available_kbps;
+                phases[i].p95Ms += latency.p95_us / 1000.0;
+                phases[i].worstP95Ms = std::max(phases[i].worstP95Ms, latency.p95_us / 1000.0);
+            }
+            if (std::getenv("GORC_TEST_VERBOSE") != nullptr) {
+                gorc_video_stats sent{};
+                gorc_video_get_stats(controlled.peer, &sent);
+                std::printf("  %.1f s：可用 %d kbps，往返 %d ms，丢包 %d‰，延迟 P95 %.0f ms；发 %llu（关键帧 %llu）解 %llu；代理转发 %d 丢 %d\n", t,
+                            network.available_kbps, network.rtt_ms, network.loss_permille, latency.p95_us / 1000.0,
+                            static_cast<unsigned long long>(sent.frames_sent), static_cast<unsigned long long>(sent.keyframes_sent),
+                            static_cast<unsigned long long>(received.frames_decoded), proxy.forwarded(), proxy.dropped());
+            }
+        }
+        for (size_t i = 0; i < phases.size(); ++i) {
+            phases[i].availableKbps /= std::max(1, samples[i]);
+            phases[i].p95Ms /= std::max(1, samples[i]);
+        }
+        gorc_video_stats sent{};
+        gorc_video_get_stats(controlled.peer, &sent);
+        keyframes = sent.keyframes_sent;
+        if (dropped != nullptr) *dropped = proxy.dropped();
+    }
+    gorc_peer_destroy(controller.peer);
+    gorc_peer_destroy(controlled.peer);
+    return ok;
+}
+
+/** 带宽骤降再恢复（docs/04 §12.2）：40 → 5 → 40 Mbps。 */
+bool checkBandwidth() {
+    Impairment impairment;
+    impairment.kbps = [](double t) { return t < 5 || t >= 13 ? 40000 : 5000; };
+    // 延迟统计是最近 2 秒的分位数，稳定阶段从骤降后近 5 秒算起，不把过渡期算进去。
+    std::vector<Phase> phases{{2, 5}, {6.2, 7.2}, {9.8, 13}, {22, 26}};
+    uint64_t keyframes = 0;
+    if (!runBandwidth(impairment, 26, 20000, phases, keyframes)) {
+        std::fprintf(stderr, "带宽骤降：没有跑起来\n");
+        return false;
+    }
+    const char *names[] = {"40 Mbps", "骤降后第 2 秒", "5 Mbps 稳定", "恢复 40 Mbps"};
+    for (size_t i = 0; i < phases.size(); ++i) {
+        std::printf("%s：估计 %.1f Mbps，延迟 P95 平均 %.0f ms、最差 %.0f ms，解码 %.0f fps\n", names[i], phases[i].availableKbps / 1000,
+                    phases[i].p95Ms, phases[i].worstP95Ms, static_cast<double>(phases[i].decoded) / (phases[i].to - phases[i].from));
+    }
+    std::printf("关键帧共 %llu 个\n", static_cast<unsigned long long>(keyframes));
+    bool passed = true;
+    const auto require = [&](bool condition, const char *message) {
+        if (condition) return;
+        std::fprintf(stderr, "带宽骤降：%s\n", message);
+        passed = false;
+    };
+    require(phases[0].availableKbps > 15000, "带宽充足时应能用上");
+    require(phases[1].availableKbps < 7000, "骤降后应在 1 秒多内降到瓶颈附近");
+    require(phases[2].availableKbps > 2000 && phases[2].availableKbps < 6000, "应稳定在瓶颈附近");
+    require(phases[2].p95Ms < 250, "降速之后不应留下累积延迟");
+    require(phases[2].decoded > 30, "降速之后画面应继续更新");
+    require(phases[3].availableKbps > 12000, "带宽恢复后应能升回来");
+    return passed;
+}
+
+/**
+ * 信道繁忙的 Wi-Fi：带宽断崖几秒把估计压到底，之后带宽充足，但包一阵一阵地到。真机上遇到过估计困在几百 kbps 几分钟回不来（2026-12-23）。
+ */
+bool checkBusyWifi() {
+    Impairment impairment;
+    impairment.kbps = [](double t) { return t < 3 ? 800 : 150000; };
+    impairment.delayMs = 3;
+    impairment.stallMs = 100;
+    std::vector<Phase> phases{{2, 3}, {13, 23}};
+    uint64_t keyframes = 0;
+    if (!runBandwidth(impairment, 23, 20000, phases, keyframes)) {
+        std::fprintf(stderr, "繁忙的 Wi-Fi：没有跑起来\n");
+        return false;
+    }
+    std::printf("繁忙的 Wi-Fi：断崖时估计 %.1f Mbps，恢复 10 秒后 %.1f Mbps，延迟 P95 平均 %.0f ms，解码 %.0f fps，关键帧 %llu 个\n",
+                phases[0].availableKbps / 1000, phases[1].availableKbps / 1000, phases[1].p95Ms,
+                static_cast<double>(phases[1].decoded) / (phases[1].to - phases[1].from), static_cast<unsigned long long>(keyframes));
+    // 停顿占了六成时间，恢复快慢看运气：几十轮里偶尔有一轮的探测次次撞上停顿，只能每秒 8% 地爬，这时约 1.3 Mbps、13 fps、关键帧仍只有几个。
+    // 要防的是困在低速、反复丢帧要关键帧（修复前每秒只剩 2 帧、关键帧 35 个以上），门槛定在两者之间。
+    if (phases[1].availableKbps > 1000 && phases[1].decoded > 70 && keyframes <= 25) return true;
+    std::fprintf(stderr, "繁忙的 Wi-Fi：带宽恢复后没有升回来，或画面卡住\n");
+    return false;
+}
+
+/**
+ * 受干扰的 Wi-Fi：每次停几百毫秒，还丢包，带宽本身够用。真机上遇到过估计掉到 300 kbps 后，因为延迟一直偏高而不再探测，
+ * 几分钟都是最低画质（2026-12-23）。
+ */
+bool checkInterferedWifi() {
+    Impairment impairment;
+    impairment.kbps = [](double t) { return t < 3 ? 800 : 100000; };
+    impairment.delayMs = 3;
+    impairment.stallMs = 600;
+    impairment.queueMs = 2500;  // 同一个 Wi-Fi 上实测往返到 1.9 秒也没有丢
+    impairment.loss = 0.02;
+    std::vector<Phase> phases{{2, 3}, {13, 23}};
+    uint64_t keyframes = 0;
+    if (!runBandwidth(impairment, 23, 20000, phases, keyframes)) {
+        std::fprintf(stderr, "受干扰的 Wi-Fi：没有跑起来\n");
+        return false;
+    }
+    std::printf("受干扰的 Wi-Fi：断崖时估计 %.1f Mbps，恢复 10 秒后 %.1f Mbps，解码 %.0f fps，关键帧 %llu 个\n", phases[0].availableKbps / 1000,
+                phases[1].availableKbps / 1000, static_cast<double>(phases[1].decoded) / (phases[1].to - phases[1].from),
+                static_cast<unsigned long long>(keyframes));
+    // 经过代理时链路按 P2P 的保守规则估计，恢复到多少看运气（0.6–20 Mbps），画面更新得够不够更稳定：修复前每秒 3–7 帧，修复后 12–17 帧。
+    if (phases[1].decoded > 85) return true;
+    std::fprintf(stderr, "受干扰的 Wi-Fi：困在低速，画面几乎不动\n");
+    return false;
+}
+
+/**
+ * Wi-Fi 每隔几秒整个停住几百毫秒：反馈也停了，发送端若照发不误，会灌满手机的系统发送缓冲区（约 1.1 MB），之后的包在本机就被丢掉，
+ * 要靠重传补，缓冲区里又全是旧画面。真机上一小时丢过 1.6 万个包（2026-12-23）。
+ */
+bool checkPausingWifi() {
+    Impairment impairment;
+    impairment.kbps = [](double) { return 150000; };
+    impairment.delayMs = 5;
+    impairment.queueMs = 5000;
+    impairment.queueBytes = 1100000;
+    impairment.pauseEveryMs = 3000;
+    impairment.pauseMs = 600;
+    std::vector<Phase> phases{{2, 14}};
+    uint64_t keyframes = 0;
+    int dropped = 0;
+    if (!runBandwidth(impairment, 14, 50000, phases, keyframes, &dropped)) {
+        std::fprintf(stderr, "Wi-Fi 停顿：没有跑起来\n");
+        return false;
+    }
+    std::printf("Wi-Fi 停顿：估计 %.1f Mbps，延迟 P95 平均 %.0f ms，解码 %.0f fps，关键帧 %llu 个，缓冲区满丢掉 %d 个包\n",
+                phases[0].availableKbps / 1000, phases[0].p95Ms, static_cast<double>(phases[0].decoded) / (phases[0].to - phases[0].from),
+                static_cast<unsigned long long>(keyframes), dropped);
+    if (dropped <= 50 && phases[0].availableKbps > 10000 && phases[0].decoded > 240) return true;
+    std::fprintf(stderr, "Wi-Fi 停顿：停顿期间仍在往里灌，或停顿之后没有恢复\n");
+    return false;
+}
+
+/**
+ * Wi-Fi 一边零星丢包、一边停顿：请求了重传之后链路停住几百毫秒，重传的包就排在恢复后的头一批里。停住的时间不能算进等待的截止时间，
+ * 否则恢复后的第一个包就会触发“超时”，白白多要一个关键帧。真机上 67 分钟里放弃过 662 次（2026-12-23）。
+ */
+bool checkLossyWifi() {
+    Impairment impairment;
+    impairment.kbps = [](double) { return 150000; };
+    impairment.delayMs = 5;
+    impairment.queueMs = 5000;
+    impairment.loss = 0.01;
+    impairment.stallMs = 400;
+    impairment.stallGapMs = 1000;
+    std::vector<Phase> phases{{2, 14}};
+    uint64_t keyframes = 0;
+    if (!runBandwidth(impairment, 14, 30000, phases, keyframes)) {
+        std::fprintf(stderr, "丢包加停顿：没有跑起来\n");
+        return false;
+    }
+    std::printf("丢包加停顿：估计 %.1f Mbps，延迟 P95 平均 %.0f ms，解码 %.0f fps，关键帧 %llu 个\n", phases[0].availableKbps / 1000, phases[0].p95Ms,
+                static_cast<double>(phases[0].decoded) / (phases[0].to - phases[0].from), static_cast<unsigned long long>(keyframes));
+    // 起步时重建编码器就有 3 个关键帧。修复前共 5–8 个、修复后 4–5 个，差别受停顿时机影响，精确的规则由 frame_assembler_test 锁定，
+    // 这里只防明显变差。
+    if (phases[0].decoded > 360 && keyframes <= 10) return true;
+    std::fprintf(stderr, "丢包加停顿：画面卡住，或反复请求关键帧\n");
+    return false;
+}
 
 /** 连上后先稳定 1 秒，再在损伤下跑 [seconds] 秒。 */
 Outcome runScenario(const Impairment &impairment, int seconds) {
@@ -341,9 +611,20 @@ bool check(const char *name, const Outcome &o, int maxMissing, uint64_t maxKeyfr
     return false;
 }
 
+void onLog(int, const char *tag, const char *message, void *) { std::printf("[%s] %s\n", tag, message); }
+
 }  // namespace
 
 int main() {
+    // GORC_TEST_VERBOSE=1 打印引擎日志，GORC_TEST_ONLY=bandwidth / wifi / interfered / pause / lossy 只跑带宽骤降 / 繁忙 Wi-Fi /
+    // 受干扰的 Wi-Fi / Wi-Fi 停顿 / 丢包加停顿，排查用。
+    if (std::getenv("GORC_TEST_VERBOSE") != nullptr) gorc_set_log_callback(onLog, nullptr, GORC_LOG_INFO);
+    const char *only = std::getenv("GORC_TEST_ONLY");
+    if (only != nullptr && std::string(only) == "bandwidth") return checkBandwidth() ? 0 : 1;
+    if (only != nullptr && std::string(only) == "wifi") return checkBusyWifi() ? 0 : 1;
+    if (only != nullptr && std::string(only) == "interfered") return checkInterferedWifi() ? 0 : 1;
+    if (only != nullptr && std::string(only) == "pause") return checkPausingWifi() ? 0 : 1;
+    if (only != nullptr && std::string(only) == "lossy") return checkLossyWifi() ? 0 : 1;
     Impairment clean;
     const Outcome baseline = runScenario(clean, 2);
     if (!baseline.supported) {
@@ -366,5 +647,10 @@ int main() {
     burst.burstEveryMs = 2000;
     burst.burstMs = 200;
     passed = check("突发丢包", runScenario(burst, 7), 3, 6, 1000) && passed;
+    passed = checkBandwidth() && passed;
+    passed = checkBusyWifi() && passed;
+    passed = checkInterferedWifi() && passed;
+    passed = checkPausingWifi() && passed;
+    passed = checkLossyWifi() && passed;
     return passed ? 0 : 1;
 }

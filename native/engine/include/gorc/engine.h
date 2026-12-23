@@ -370,6 +370,8 @@ GORC_API int gorc_channel_buffered_amount(gorc_peer *peer, int channel_id, size_
 /** 视频源：主显示器，或合成测试画面（不需要屏幕录制权限，用于自检与测试）。 */
 #define GORC_VIDEO_SOURCE_SCREEN 0
 #define GORC_VIDEO_SOURCE_TEST_PATTERN 1
+/** 四分之一是噪点的合成画面：几乎不可压缩，编码器会用满目标码率，用于测试带宽自适应（只有 macOS 实现）。 */
+#define GORC_VIDEO_SOURCE_TEST_NOISE 2
 
 typedef struct gorc_video_sender_config {
     int source;        /* GORC_VIDEO_SOURCE_* */
@@ -585,6 +587,22 @@ typedef struct gorc_video_latency {
 
 /** 主控端：最近 2 秒的“呈现 − 采集”分位数。 */
 GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out);
+
+/* ==================================================================================================
+ * 网络状况（被控端，docs/04 §4）
+ *
+ * 主控端逐包回报到达时刻（传输层反馈），引擎据此估计可用带宽，并按它匀速发送。估计下降时引擎立即压低编码码率，
+ * 尺寸与帧率由调用方按 gorc_peer_get_network 的结果决定（core:media 的画质控制器，约每 200 ms 一次）。
+ * ================================================================================================== */
+
+typedef struct gorc_network_state {
+    int available_kbps; /* 估计的可用带宽（含重传与包头），编码码率应留出约一成余量 */
+    int rtt_ms;         /* 近几秒的最小往返；反馈有最多 50 ms 的攒批延迟，略偏大 */
+    int loss_permille;  /* 丢包率（千分比，重传之前） */
+} gorc_network_state;
+
+/** 被控端：读取网络状况。对端还没有回反馈（刚连上，或不支持的旧版本）返回 GORC_ERR_NOT_FOUND，此时按链路类型假定。 */
+GORC_API int gorc_peer_get_network(gorc_peer *peer, gorc_network_state *out);
 
 #ifdef __cplusplus
 }

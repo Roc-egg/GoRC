@@ -31,16 +31,23 @@ rtc::message_ptr makePli(uint32_t ssrc) {
 void VideoReceiveHandler::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {
     FrameAssembler::Output output;
     uint32_t ssrc = 0;
+    std::vector<uint8_t> feedback;
+    bool hasFeedback = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const int64_t now = clock::nowMicros();
         for (const auto &message : messages) {
             if (!message || message->type != rtc::Message::Binary || message->size() < sizeof(rtc::RtpHeader)) continue;
-            ssrc_ = reinterpret_cast<const rtc::RtpHeader *>(message->data())->ssrc();
-            assembler_.insert(reinterpret_cast<const uint8_t *>(message->data()), message->size(), now, output);
+            const auto *data = reinterpret_cast<const uint8_t *>(message->data());
+            ssrc_ = reinterpret_cast<const rtc::RtpHeader *>(data)->ssrc();
+            if (const auto offset = findRtpExtension(data, message->size(), twccId_, 2)) {
+                recorder_.record(static_cast<uint16_t>((data[*offset] << 8) | data[*offset + 1]), now);
+            }
+            assembler_.insert(data, message->size(), now, output);
         }
         assembler_.poll(now, output);
         ssrc = ssrc_;
+        hasFeedback = recorder_.poll(ssrc, now, feedback);
     }
     messages.erase(std::remove_if(messages.begin(), messages.end(),
                                   [](const rtc::message_ptr &message) { return !message || message->type == rtc::Message::Binary; }),
@@ -52,6 +59,10 @@ void VideoReceiveHandler::incoming(rtc::message_vector &messages, const rtc::mes
     }
     if (!output.nacks.empty()) send(makeNack(ssrc, output.nacks));
     if (output.requestKeyframe) send(makePli(ssrc));
+    if (hasFeedback) {
+        const auto *bytes = reinterpret_cast<const std::byte *>(feedback.data());
+        send(rtc::make_message(bytes, bytes + feedback.size(), rtc::Message::Control));
+    }
 }
 
 }  // namespace gorc::rtp

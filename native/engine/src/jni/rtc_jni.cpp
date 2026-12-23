@@ -312,6 +312,17 @@ jint videoLatency(JNIEnv *env, jclass, jlong handle, jlongArray out) {
     return GORC_OK;
 }
 
+// 网络状况（docs/04 §4）：out = available_kbps, rtt_ms, loss_permille。
+jint networkState(JNIEnv *env, jclass, jlong handle, jintArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 3) return GORC_ERR_INVALID_ARGUMENT;
+    gorc_network_state state{};
+    const int result = gorc_peer_get_network(fromHandle(handle)->peer, &state);
+    if (result != GORC_OK) return result;
+    const jint values[] = {state.available_kbps, state.rtt_ms, state.loss_permille};
+    env->SetIntArrayRegion(out, 0, 3, values);
+    return GORC_OK;
+}
+
 jlong clockNowMicros(JNIEnv *, jclass) { return static_cast<jlong>(gorc_clock_now_us()); }
 
 jint videoSenderSetTarget(JNIEnv *, jclass, jlong handle, jint maxLongSide, jint fps, jint bitrateKbps) {
@@ -443,6 +454,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoReceiverStop, "(J)I"),
     GORC_NATIVE(videoStats, "(J[J)I"),
     GORC_NATIVE(videoLatency, "(J[J)I"),
+    GORC_NATIVE(networkState, "(J[I)I"),
     GORC_NATIVE(clockNowMicros, "()J"),
     GORC_NATIVE(videoSenderSetTarget, "(JIII)I"),
     GORC_NATIVE(videoSenderState, "(J[I)I"),

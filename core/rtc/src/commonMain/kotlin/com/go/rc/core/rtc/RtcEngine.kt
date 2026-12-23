@@ -258,6 +258,12 @@ interface RtcPeer {
      */
     fun videoLatency(): VideoLatency?
 
+    /**
+     * 被控端：引擎由主控端的逐包反馈估计的网络状况（docs/04 §4）。对端还没有回反馈（刚连上、不支持的旧版本）、
+     * 本端是主控端或连接已关闭时为 null，此时按链路类型假定带宽。
+     */
+    fun networkState(): NetworkState?
+
     /** 关闭连接并停止视频；之后不再有任何回调。可以重复调用。 */
     fun close()
 }
@@ -363,6 +369,14 @@ data class VideoSenderState(
     val height: Int,
     val fps: Int,
     val bitrateKbps: Int,
+)
+
+/** 被控端看到的网络状况；[availableKbps] 含重传与包头，编码码率要留余量。 */
+data class NetworkState(
+    val availableKbps: Int,
+    val rttMs: Int,
+    /** 0–1，重传之前的丢包率。 */
+    val lossRate: Double,
 )
 
 /** “呈现 − 采集”的分位数（微秒，未加时钟偏差）与样本数。 */

@@ -197,8 +197,8 @@ native/engine/
     ├── jni/            JNI 胶水（Android、桌面），RegisterNatives 注册到 Kotlin 的 EngineJni、EngineCryptoJni（握手原语）、EngineRtcJni（对端连接与视频）
     ├── transport/      libdatachannel 封装：PeerConnection、预协商 DataChannel、H.264 视频轨（peer.cpp）
     ├── video/          平台无关的视频接口（video_pipeline.hpp：编码帧源、解码渲染器）
-    ├── rtp/            接收端排序、NACK 补包与 H.264 组帧（frame_assembler.hpp）✅；H.265、TWCC 序号、playout-delay 扩展
-    ├── cc/             TWCC 反馈收发、延迟梯度 + 丢包带宽估计、Pacer
+    ├── rtp/            接收端排序、NACK 补包与 H.264 组帧、传输层反馈、发送端匀速发送与重传 ✅；H.265、playout-delay 扩展
+    ├── cc/             延迟梯度 + 丢包的带宽估计 ✅（纯逻辑，仿真测试）
     ├── video/send/     采集 → 编码 → 打包 → 节奏发送
     ├── video/recv/     组帧 → NACK/PLI → 解码 → 呈现
     ├── platform/       android/ apple/ ohos/ windows/：采集、编解码、渲染、输入注入；B1 起含桌面与鸿蒙的安全存储；
@@ -221,7 +221,7 @@ native/engine/
 | 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |
 | 视频发送 | `gorc_video_sender_start(peer, config)`（主显示器或合成测试画面）、`gorc_video_sender_stop`、`gorc_video_sender_request_keyframe`、`gorc_screen_capture_permission` ✅（macOS，ADR-023 P2；Windows，P4）；`gorc_video_sender_set_target(peer, max_long_side, fps, kbps)`（推流中调整，≤ 0 保持不变；以长边上限而非宽高表达，显示器分辨率变化时引擎按原宽高比重新适配）、`gorc_video_sender_get_state(peer, out)`（显示器原始尺寸与刷新率、当前编码参数）✅（画质档位，docs/04 §3.6）；`gorc_video_sender_select_display(peer, id)` ✅（推流中换显示器，docs/04 §7） | 被控端 |
 | 视频接收 | `gorc_video_receiver_start(peer, render_target)`（已开始时只更换渲染目标；NULL 只解码）、`gorc_video_receiver_stop` ✅（macOS CALayer*，ADR-023 P2；Windows HWND，P4）；其他平台的 ANativeWindow* / OHNativeWindow*、`gorc_video_receiver_set_scale_mode` | 主控端 |
-| 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_stats(out)`、回调 `on_bandwidth_estimate(kbps, rtt_ms, loss)` | 全部 |
+| 统计与估计 | `gorc_video_get_stats(peer, out)`（帧计数与尺寸）✅、回调 `on_path_changed(path)` ✅；`gorc_peer_get_network(peer, out)` ✅（被控端：可用带宽、往返、丢包率，约每 200 ms 读一次） | 全部 |
 | 输入注入 | `gorc_input_permission(request)`、`gorc_input_pointer(x, y, buttons)`（按钮位图与上次比较，变化的发按下/抬起，按住时移动即拖动）、`gorc_input_wheel(dx, dy)`、`gorc_input_key(usage, pressed, modifiers)`、`gorc_input_text(utf8)`、`gorc_input_reset()` ✅（macOS CGEvent，ADR-023 P3；Windows SendInput，P4；其他平台返回 `GORC_ERR_NOT_SUPPORTED`）；`gorc_input_set_display(id)` ✅（坐标映射到所看的显示器）；`gorc_keyboard_grab(enable)` | 被控端（桌面） |
 | 密码学 | `gorc_random` ✅、`gorc_sha256` ✅、`gorc_ed25519_generate/public_key/sign/verify` ✅（B2，RFC 8032 已知答案测试）；`gorc_hmac_sha256` ✅、`gorc_hkdf_sha256` ✅、`gorc_aes_gcm_seal/open` ✅（认证失败返回 `GORC_ERR_AUTH_FAILED`）、`gorc_argon2id` ✅、`gorc_p256_scalar_reduce/scalar_random/mul_base/mul/add/sub/point_check` ✅（B3，RFC 4231/5869/9383、GCM 规范与 Argon2id 已知答案测试；SPAKE2+ 流程在 core:crypto 里用这些原语编排） | 原生端 `CryptoProvider`、`IdentityKeyStore` |
 

@@ -228,6 +228,9 @@ interface EnginePeer {
     /** 主控端：最近 2 秒的“呈现 − 采集”分位数（engine.h 的 `gorc_video_get_latency`，未加时钟偏差）。 */
     fun videoLatency(): EngineVideoLatency
 
+    /** 被控端：引擎估计的网络状况（engine.h 的 `gorc_peer_get_network`）；对端还没有回反馈时为 null。 */
+    fun networkState(): EngineNetworkState?
+
     /** 关闭并释放；返回后（在途调用结束后）不再有回调。可以重复调用。 */
     fun destroy()
 }
@@ -251,6 +254,13 @@ data class EngineVideoSenderState(
     val height: Int,
     val fps: Int,
     val bitrateKbps: Int,
+)
+
+/** engine.h 的 `gorc_network_state`。 */
+data class EngineNetworkState(
+    val availableKbps: Int,
+    val rttMs: Int,
+    val lossPermille: Int,
 )
 
 /** engine.h 的 `gorc_video_latency`（微秒）。 */

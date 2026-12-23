@@ -194,7 +194,7 @@ build_engine() {
       # 与本机同架构时顺带编译并运行引擎单元测试（脱敏规则、数据通道回环）。
       if [ "$platform" = "macos-$(uname -m)" ]; then
         args+=(-DGORC_BUILD_TESTS=ON)
-        targets+=(gorc_redact_test gorc_sps_test gorc_frame_assembler_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
+        targets+=(gorc_redact_test gorc_sps_test gorc_frame_assembler_test gorc_congestion_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
           gorc_loss_test)
         run_tests=1
       fi

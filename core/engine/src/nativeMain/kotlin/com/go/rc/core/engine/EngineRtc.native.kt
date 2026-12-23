@@ -19,6 +19,7 @@ import com.go.rc.core.engine.cinterop.gorc_input_reset
 import com.go.rc.core.engine.cinterop.gorc_input_set_display
 import com.go.rc.core.engine.cinterop.gorc_input_text
 import com.go.rc.core.engine.cinterop.gorc_input_wheel
+import com.go.rc.core.engine.cinterop.gorc_network_state
 import com.go.rc.core.engine.cinterop.gorc_peer_add_remote_candidate
 import com.go.rc.core.engine.cinterop.gorc_peer_callbacks
 import com.go.rc.core.engine.cinterop.gorc_peer_config
@@ -26,6 +27,7 @@ import com.go.rc.core.engine.cinterop.gorc_peer_create
 import com.go.rc.core.engine.cinterop.gorc_peer_create_answer
 import com.go.rc.core.engine.cinterop.gorc_peer_create_offer
 import com.go.rc.core.engine.cinterop.gorc_peer_destroy
+import com.go.rc.core.engine.cinterop.gorc_peer_get_network
 import com.go.rc.core.engine.cinterop.gorc_peer_remote_fingerprint
 import com.go.rc.core.engine.cinterop.gorc_peer_set_remote_answer
 import com.go.rc.core.engine.cinterop.gorc_screen_capture_permission
@@ -328,6 +330,17 @@ private class CinteropEnginePeer(
                 val latency = alloc<gorc_video_latency>()
                 checkRtcResult(gorc_video_get_latency(peer, latency.ptr), "读取延迟统计")
                 EngineVideoLatency(latency.samples, latency.p50_us, latency.p95_us)
+            }
+        }
+
+    override fun networkState(): EngineNetworkState? =
+        guard.use {
+            memScoped {
+                val network = alloc<gorc_network_state>()
+                val result = gorc_peer_get_network(peer, network.ptr)
+                if (result == GORC_ERR_NOT_FOUND || result == GORC_ERR_INVALID_STATE) return@memScoped null
+                checkRtcResult(result, "读取网络状况")
+                EngineNetworkState(network.available_kbps, network.rtt_ms, network.loss_permille)
             }
         }
 

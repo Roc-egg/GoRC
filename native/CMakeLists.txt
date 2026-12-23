@@ -57,6 +57,7 @@ target_sources(gorc_engine PRIVATE
     engine/src/api/input.cpp
     engine/src/cursor/cursor.cpp
     engine/src/rtp/video_receive_handler.cpp
+    engine/src/rtp/video_send_handler.cpp
     engine/src/transport/loopback.cpp
     engine/src/transport/peer.cpp
     engine/src/transport/rtc_logging.cpp
@@ -247,6 +248,11 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_frame_assembler_test engine/test/frame_assembler_test.cpp)
     target_include_directories(gorc_frame_assembler_test PRIVATE engine/include engine/src)
     add_test(NAME frame_assembler COMMAND gorc_frame_assembler_test)
+
+    # 传输层反馈的编解码与带宽估计的闭环仿真（docs/04 §4）。
+    add_executable(gorc_congestion_test engine/test/congestion_test.cpp)
+    target_include_directories(gorc_congestion_test PRIVATE engine/include engine/src)
+    add_test(NAME congestion COMMAND gorc_congestion_test)
 
     add_executable(gorc_loopback_test engine/test/loopback_test.c)
     target_link_libraries(gorc_loopback_test PRIVATE gorc_engine)

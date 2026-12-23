@@ -732,6 +732,7 @@ int startVideoSource(const SenderOptions &options, EncodedFrameSink sink, std::u
         out = std::move(source);
         return GORC_OK;
     }
+    if (options.source != GORC_VIDEO_SOURCE_SCREEN) return GORC_ERR_NOT_SUPPORTED;  // 噪点画面只在 macOS 实现
     auto source = std::make_unique<windows::ScreenSource>(options, std::move(sink));
     const int result = source->start();
     if (result != GORC_OK) return result;

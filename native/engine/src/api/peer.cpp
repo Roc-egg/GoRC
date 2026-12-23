@@ -144,7 +144,7 @@ GORC_API int gorc_channel_buffered_amount(gorc_peer *peer, int channel_id, size_
 
 GORC_API int gorc_video_sender_start(gorc_peer *peer, const gorc_video_sender_config *config) {
     if (peer == nullptr || config == nullptr) return GORC_ERR_INVALID_ARGUMENT;
-    if (config->source != GORC_VIDEO_SOURCE_SCREEN && config->source != GORC_VIDEO_SOURCE_TEST_PATTERN) {
+    if (config->source < GORC_VIDEO_SOURCE_SCREEN || config->source > GORC_VIDEO_SOURCE_TEST_NOISE) {
         return GORC_ERR_INVALID_ARGUMENT;
     }
     gorc::video::SenderOptions options;
@@ -206,6 +206,16 @@ GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out) {
         peer->peer->videoLatency(latency);
         *out = latency;
         return GORC_OK;
+    });
+}
+
+GORC_API int gorc_peer_get_network(gorc_peer *peer, gorc_network_state *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取网络状况", [&] {
+        gorc_network_state state{};
+        const int result = peer->peer->networkState(state);
+        if (result == GORC_OK) *out = state;
+        return result;
     });
 }
 

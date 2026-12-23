@@ -137,6 +137,16 @@ class ManualControlledPeer {
                         )
                     scope.launch { link.state.collect { log("连接状态 $it") } }
                     scope.launch { link.capture.collect { log("采集 $it") } }
+                    // 主控端（原生或浏览器）回传输层反馈后才有带宽估计。
+                    scope.launch {
+                        while (link.state.value != LinkState.Closed) {
+                            delay(1_000)
+                            val target = link.peer.videoSenderState()
+                            log(
+                                "网络 ${link.peer.networkState()}，编码 ${target?.width}×${target?.height}@${target?.fps} ${target?.bitrateKbps} kbps",
+                            )
+                        }
+                    }
                 }
             }
             delay(seconds * 1000)

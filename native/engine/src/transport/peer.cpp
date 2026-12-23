@@ -19,7 +19,9 @@
 #include <sstream>
 #include <utility>
 
+#include "rtp/twcc.hpp"
 #include "rtp/video_receive_handler.hpp"
+#include "rtp/video_send_handler.hpp"
 #include "transport/rtc_logging.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
@@ -43,8 +45,23 @@ constexpr const char *kH264BaselineFmtp = "level-asymmetry-allowed=1;packetizati
 constexpr int kAbsCaptureTimeId = 4;
 constexpr const char *kAbsCaptureTimeUri = "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time";
 
-/** 重传缓存（包数）：27 Mbps 时约 0.7 秒，够往返 200 ms 的链路请求两三次；每包约 1.2 KB。 */
-constexpr size_t kRetransmitPackets = 2048;
+// 传输层反馈（docs/04 §4）：每个包带传输序号，接收端逐包回报到达时刻，发送端据此估计带宽。
+constexpr int kTwccId = 5;
+constexpr const char *kTwccFeedback = "transport-cc";
+
+/**
+ * 带宽估计的起点与上限（docs/04 §4 第 7 条）：起点取各类链路通常能稳定承受的值，与 core:media 的 AssumedNetwork 一致；
+ * 上限为画质档位码率上限除以 0.9 的余量，再高也用不上。
+ */
+struct LinkBandwidth {
+    int startKbps;
+    int maxKbps;
+};
+constexpr LinkBandwidth kLanBandwidth{30000, 90000};
+constexpr LinkBandwidth kP2pBandwidth{6000, 45000};
+constexpr LinkBandwidth kRelayBandwidth{4000, 45000};
+/** 编码码率占估计带宽的比例，与 QualityPolicy.BANDWIDTH_HEADROOM 相同。 */
+constexpr double kBandwidthHeadroom = 0.9;
 
 thread_local const Peer *dispatchingPeer = nullptr;
 
@@ -495,8 +512,10 @@ void Peer::addReceiveTrack() {
     video.addH264Codec(kH264HighPayloadType, std::string(kH264HighFmtp));
     video.addH264Codec(kH264BaselinePayloadType, std::string(kH264BaselineFmtp));
     video.addExtMap(rtc::Description::Entry::ExtMap(kAbsCaptureTimeId, kAbsCaptureTimeUri));
+    video.addExtMap(rtc::Description::Entry::ExtMap(kTwccId, rtp::kTwccUri));
+    for (const int payloadType : {kH264HighPayloadType, kH264BaselinePayloadType}) video.rtpMap(payloadType)->addFeedback(kTwccFeedback);
     auto track = pc_->addTrack(video);
-    auto receiveHandler = std::make_shared<rtp::VideoReceiveHandler>();
+    auto receiveHandler = std::make_shared<rtp::VideoReceiveHandler>(kTwccId);
     track->setMediaHandler(receiveHandler);
     track->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
     // 接收方向上链尾的处理器最先看到包：在组帧之前读出采集时刻。
@@ -547,9 +566,14 @@ void Peer::configureSendTrack() {
     }
     // 主控端 offer 里有 abs-capture-time 才写（旧版本没有）；answer 沿用 offer 的扩展 id。
     std::optional<uint8_t> absCaptureTimeId;
+    std::optional<uint8_t> twccId;
     for (int id : media.extIds()) {
-        if (id >= 1 && id <= 255 && media.extMap(id)->uri == kAbsCaptureTimeUri) absCaptureTimeId = static_cast<uint8_t>(id);
+        if (id < 1 || id > 14) continue;
+        if (media.extMap(id)->uri == kAbsCaptureTimeUri) absCaptureTimeId = static_cast<uint8_t>(id);
+        if (media.extMap(id)->uri == rtp::kTwccUri) twccId = static_cast<uint8_t>(id);
     }
+    // 两者缺一都不能用：只有扩展没有反馈，等于白占带宽。
+    if (!media.rtpMap(*chosen)->hasFeedback(kTwccFeedback)) twccId.reset();
     const uint32_t ssrc = randomSsrc();
     const std::string cname = "gorc";
     media.addSSRC(ssrc, cname, std::string("gorc-stream"), std::string("gorc-video"));
@@ -561,21 +585,29 @@ void Peer::configureSendTrack() {
     if (absCaptureTimeId) rtpConfig->absCaptureTimeId = *absCaptureTimeId;
     track->setMediaHandler(std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, rtpConfig));
     track->chainMediaHandler(std::make_shared<rtc::RtcpSrReporter>(rtpConfig));
-    track->chainMediaHandler(std::make_shared<rtc::RtcpNackResponder>(kRetransmitPackets));
     std::weak_ptr<Peer> weak = weak_from_this();
-    track->chainMediaHandler(std::make_shared<rtc::PliHandler>([weak] {
-        if (auto self = weak.lock()) {
-            log::debug(kTag, "收到关键帧请求（PLI/FIR）");
-            self->requestSourceKeyframe();
-        }
-    }));
+    // 链尾：打包好的包在这里排队，匀速发出；NACK、关键帧请求与传输层反馈也由它处理。
+    auto sendHandler = std::make_shared<rtp::VideoSendHandler>(
+        twccId, rtp::VideoSendHandler::Callbacks{[weak](int kbps) {
+                                                     if (auto self = weak.lock()) self->limitSourceBitrate(kbps);
+                                                 },
+                                                 [weak] {
+                                                     if (auto self = weak.lock()) self->requestSourceKeyframe();
+                                                 }});
+    track->chainMediaHandler(sendHandler);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sendHandler_ = sendHandler;
+        sendHandler_->setTarget(senderOptions_.bitrateKbps);
+    }
     // 视频源可能早于轨道打开就开始编码，那之前的帧都被丢掉了：打开时立即补一个关键帧。
     track->onOpen([weak] {
         log::info(kTag, "视频轨已打开（发送）");
         if (auto self = weak.lock()) self->requestSourceKeyframe();
     });
     log::info(kTag, "视频发送：H.264，负载类型 " + std::to_string(*chosen) +
-                        (rtpConfig->absCaptureTimeId > 0 ? "，带采集时刻" : "，对端不收采集时刻"));
+                        (rtpConfig->absCaptureTimeId > 0 ? "，带采集时刻" : "，对端不收采集时刻") +
+                        (twccId ? "，带宽自适应" : "，对端不回传输反馈，按链路类型假定带宽"));
 }
 
 // ---- 信令 ----------------------------------------------------------------------------------------
@@ -707,13 +739,21 @@ void Peer::reportPath() {
     const rtc::Candidate::Type remoteType =
         remoteDescription ? resolveCandidateType(remote, remoteDescription->candidates()) : remote.type();
     const int path = pathOf(localType, remoteType);
+    int initialLimit = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_) return;
         remoteTypeUnresolved_ = remoteType == rtc::Candidate::Type::PeerReflexive;
         if (reportedPath_ == path) return;
         reportedPath_ = path;
+        if (sendHandler_) {
+            const LinkBandwidth &bandwidth =
+                path == GORC_PATH_LAN_DIRECT ? kLanBandwidth : path == GORC_PATH_P2P ? kP2pBandwidth : kRelayBandwidth;
+            sendHandler_->setLink(path == GORC_PATH_LAN_DIRECT, bandwidth.startKbps, bandwidth.maxKbps);
+            initialLimit = bandwidth.startKbps;
+        }
     }
+    if (initialLimit > 0) limitSourceBitrate(initialLimit);
     log::info(kTag, std::string("选中候选对：") + candidateTypeName(localType) + " / " + candidateTypeName(remoteType));
     if (callbacks_.on_path_changed != nullptr) callbacks_.on_path_changed(user_, path);
 }
@@ -743,11 +783,17 @@ int Peer::bufferedAmount(int channelId, size_t &out) {
 
 // ---- 视频发送 ------------------------------------------------------------------------------------
 
-int Peer::startVideoSender(const video::SenderOptions &options) {
+int Peer::startVideoSender(const video::SenderOptions &requested) {
+    video::SenderOptions options = requested;
     if (role_ != GORC_PEER_ROLE_CONTROLLED) return GORC_ERR_INVALID_STATE;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (source_) return GORC_ERR_INVALID_STATE;
+    }
+    // 会话中途才开始推流（用户晚一步允许共享屏幕、切换显示器）：起始码率就不超过已知的带宽。
+    gorc_network_state network{};
+    if (networkState(network) == GORC_OK) {
+        options.bitrateKbps = std::min(options.bitrateKbps, static_cast<int>(network.available_kbps * kBandwidthHeadroom));
     }
     std::weak_ptr<Peer> weak = weak_from_this();
     std::unique_ptr<video::EncodedVideoSource> source;
@@ -797,16 +843,20 @@ int Peer::requestKeyframe() {
 
 int Peer::setVideoSenderTarget(int maxLongSide, int fps, int bitrateKbps) {
     video::SenderOptions options;
+    bool levelChanged = false;
     {
         // 视频源的 configure 只记下参数、不阻塞，可以在锁内调用；这样与 stopVideoSender 不会交错。
         std::lock_guard<std::mutex> lock(mutex_);
         if (!source_) return GORC_ERR_INVALID_STATE;
+        levelChanged = (maxLongSide > 0 && maxLongSide != senderOptions_.maxLongSide) || (fps > 0 && fps != senderOptions_.fps);
         if (maxLongSide > 0) senderOptions_.maxLongSide = maxLongSide;
         if (fps > 0) senderOptions_.fps = fps;
         if (bitrateKbps > 0) senderOptions_.bitrateKbps = bitrateKbps;
         options = senderOptions_;
         source_->configure(options);
+        if (sendHandler_) sendHandler_->setTarget(options.bitrateKbps);
     }
+    if (!levelChanged) return GORC_OK;  // 码率随带宽估计每秒可能调好几次，不逐次记
     log::info(kTag, "视频发送目标：长边 ≤ " + std::to_string(options.maxLongSide) + "，" + std::to_string(options.fps) +
                         " fps，" + std::to_string(options.bitrateKbps) + " kbps");
     return GORC_OK;
@@ -851,6 +901,32 @@ int Peer::videoSenderState(gorc_video_sender_state &out) {
     out.height = state.height;
     out.fps = state.fps;
     out.bitrate_kbps = state.bitrateKbps;
+    return GORC_OK;
+}
+
+// 估计带宽下降时立即压低编码码率：画质控制器（Kotlin）最多要等 200 ms 才算出新的尺寸与帧率，这期间多编出来的都会排队变成延迟。
+// 只降不升，升由画质控制器决定。
+void Peer::limitSourceBitrate(int availableKbps) {
+    const int limit = static_cast<int>(availableKbps * kBandwidthHeadroom);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!source_ || senderOptions_.bitrateKbps <= limit) return;
+    senderOptions_.bitrateKbps = limit;
+    source_->configure(senderOptions_);
+    if (sendHandler_) sendHandler_->setTarget(limit);
+}
+
+int Peer::networkState(gorc_network_state &out) {
+    std::shared_ptr<rtp::VideoSendHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handler = sendHandler_;
+    }
+    if (!handler) return GORC_ERR_INVALID_STATE;
+    const rtp::VideoSendHandler::Network network = handler->network();
+    if (!network.valid) return GORC_ERR_NOT_FOUND;
+    out.available_kbps = network.availableKbps;
+    out.rtt_ms = network.rttMs;
+    out.loss_permille = static_cast<int>(network.lossRate * 1000 + 0.5);
     return GORC_OK;
 }
 
@@ -990,10 +1066,13 @@ void Peer::destroy() {
     stopVideoReceiver();
     for (auto &entry : channels_) entry.second->resetCallbacks();
     std::shared_ptr<rtc::Track> track;
+    std::shared_ptr<rtp::VideoSendHandler> sendHandler;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         track.swap(videoTrack_);
+        sendHandler.swap(sendHandler_);
     }
+    if (sendHandler) sendHandler->stop();  // 不持 mutex_：发送线程的回调要进它
     if (track) track->resetCallbacks();
     pc_->resetCallbacks();
     pc_->close();

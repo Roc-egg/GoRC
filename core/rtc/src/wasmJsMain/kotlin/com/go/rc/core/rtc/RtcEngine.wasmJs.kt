@@ -159,6 +159,9 @@ class BrowserRtcPeer internal constructor(
     /** 浏览器的采集时刻换算（requestVideoFrameCallback 的 captureTime）还没有接入，统计里不显示延迟。 */
     override fun videoLatency(): VideoLatency? = null
 
+    /** 浏览器只做主控端：由它回传输层反馈，估计在被控端做。 */
+    override fun networkState(): NetworkState? = null
+
     /** 把远端画面交给 `<video>` 元素；null 为摘下。画面组件出现、消失时调用。 */
     fun attachVideo(element: JsAny?) {
         videoElement?.let { if (it != element) jsSetSource(it, null) }

@@ -1,9 +1,7 @@
 package com.go.rc.core.session.link
 
-import com.go.rc.core.media.AssumedNetwork
-import com.go.rc.core.media.EncoderTarget
 import com.go.rc.core.media.QualityLimits
-import com.go.rc.core.media.QualityPolicy
+import com.go.rc.core.media.QualityRequest
 import com.go.rc.core.media.VideoSourceInfo
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
@@ -183,17 +181,17 @@ internal fun mergeDisplayNames(
     }
 
 /**
- * 被控端按主控端选的档位算编码目标（docs/04 §3）。引擎目前只实现 H.264，编码偏好暂不生效（H.265 随 Spike S2/S5 接入）；
- * 带宽估计（B6）接入前按链路类型取 [AssumedNetwork]。推流状态不完整时返回 null。
+ * 被控端按主控端选的档位得出画质条件（docs/04 §3），交给 [com.go.rc.core.media.QualityController] 按网络状况算编码目标。
+ * 引擎目前只实现 H.264，编码偏好暂不生效（H.265 随 Spike S2/S5 接入）。推流状态不完整时返回 null。
  */
-internal fun videoTarget(
+internal fun qualityRequest(
     quality: ControlMessage.SetQuality,
     state: VideoSenderState,
     viewerRefreshRate: Int?,
     path: ConnectionPath,
-): EncoderTarget? {
+): QualityRequest? {
     if (state.sourceWidth <= 0 || state.sourceHeight <= 0) return null
-    return QualityPolicy.decide(
+    return QualityRequest(
         mode = quality.mode,
         codec = VideoCodec.H264,
         source = VideoSourceInfo(state.sourceWidth, state.sourceHeight, state.refreshRate.coerceAtLeast(1)),
@@ -203,7 +201,6 @@ internal fun videoTarget(
                 maxFps = quality.maxFps.takeIf { it >= 0 } ?: FrameRateLimit.DEFAULT,
                 viewerRefreshRate = viewerRefreshRate?.takeIf { it > 0 },
             ),
-        network = AssumedNetwork.estimate(path),
         path = path,
     )
 }

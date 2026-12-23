@@ -523,6 +523,16 @@ private:
         state_.bitrateKbps = options_.bitrateKbps;
     }
 
+    /** xorshift64：每帧都不同的噪点，帧间预测无从下手，编码器只能用满码率。 */
+    void fillNoise(uint8_t *row, size_t size) {
+        for (size_t x = 0; x < size; x += sizeof(noise_)) {
+            noise_ ^= noise_ << 13;
+            noise_ ^= noise_ >> 7;
+            noise_ ^= noise_ << 17;
+            std::memcpy(row + x, &noise_, std::min(sizeof(noise_), size - x));
+        }
+    }
+
     // 亮度是随帧移动的斜条纹，色度固定：每帧都不同，编码器不会因为静止画面而省略内容。
     void onTick() {
         if (stopped_.load() || pool_ == nullptr || !encoder_) return;
@@ -533,6 +543,11 @@ private:
         const size_t lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
         for (int y = 0; y < height_; ++y) {
             uint8_t *row = luma + static_cast<size_t>(y) * lumaStride;
+            // 只铺上面四分之一：整屏噪点的关键帧超过 1 MB，真实画面不会这么大。
+            if (options_.source == GORC_VIDEO_SOURCE_TEST_NOISE && y < height_ / 4) {
+                fillNoise(row, static_cast<size_t>(width_));
+                continue;
+            }
             for (int x = 0; x < width_; ++x) {
                 row[x] = static_cast<uint8_t>(16 + ((x + y + static_cast<int>(frameIndex_ * 4)) / 8 % 2) * 200);
             }
@@ -555,6 +570,7 @@ private:
     int width_ = 0;
     int height_ = 0;
     uint64_t frameIndex_ = 0;
+    uint64_t noise_ = 0x9E3779B97F4A7C15;
     std::atomic<bool> keyframeRequested_{true};
     std::atomic<bool> stopped_{false};
     std::mutex stateMutex_;
@@ -591,7 +607,7 @@ namespace gorc::video {
 
 int startVideoSource(const SenderOptions &options, EncodedFrameSink sink, std::unique_ptr<EncodedVideoSource> &out) {
     @autoreleasepool {
-        if (options.source == GORC_VIDEO_SOURCE_TEST_PATTERN) {
+        if (options.source == GORC_VIDEO_SOURCE_TEST_PATTERN || options.source == GORC_VIDEO_SOURCE_TEST_NOISE) {
             auto source = std::make_unique<apple::TestPatternSource>(options, std::move(sink));
             const int result = source->start();
             if (result != GORC_OK) return result;

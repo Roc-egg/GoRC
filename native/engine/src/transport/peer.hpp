@@ -18,6 +18,7 @@
 
 namespace gorc::rtp {
 class VideoReceiveHandler;
+class VideoSendHandler;
 }
 
 namespace gorc::transport {
@@ -61,6 +62,8 @@ public:
     int stopVideoReceiver();
     void videoStats(gorc_video_stats &out);
     void videoLatency(gorc_video_latency &out);
+    /** 被控端：带宽估计；对端还没回反馈（或不支持）返回 GORC_ERR_NOT_FOUND。 */
+    int networkState(gorc_network_state &out);
 
     /** 关闭连接、停止视频并等待在途回调结束（回调线程上调用时不等自己）；之后不再有回调。 */
     void destroy();
@@ -76,6 +79,7 @@ private:
     void onVideoFrame(rtc::binary &&frame, int64_t captureMicros);
     void sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe);
     void requestSourceKeyframe();
+    void limitSourceBitrate(int availableKbps);
 
     // 回调闸门：gorc_peer_destroy 之后不得再回调调用方，又不能持锁回调（docs/05 §5）。
     // 用在途计数代替锁：destroy 关闸后等计数归零。
@@ -107,6 +111,7 @@ private:
     bool remoteTypeUnresolved_ = false;
     std::shared_ptr<rtc::Track> videoTrack_;
     std::shared_ptr<rtp::VideoReceiveHandler> receiveHandler_;  // 只有主控端有
+    std::shared_ptr<rtp::VideoSendHandler> sendHandler_;        // 只有被控端有，协商到 H.264 之后
     std::unique_ptr<video::EncodedVideoSource> source_;
     // 当前推流参数：调整时与新值合并后整体交给视频源。
     video::SenderOptions senderOptions_;

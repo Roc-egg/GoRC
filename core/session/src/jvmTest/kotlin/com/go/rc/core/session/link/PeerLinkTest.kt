@@ -1,6 +1,8 @@
 package com.go.rc.core.session.link
 
 import com.go.rc.core.media.AssumedNetwork
+import com.go.rc.core.media.QualityController
+import com.go.rc.core.media.QualityRequest
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
@@ -17,6 +19,7 @@ import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.InputInjector
+import com.go.rc.core.rtc.NetworkState
 import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
 import com.go.rc.core.rtc.RtcEngine
@@ -126,6 +129,10 @@ class PeerLinkTest {
                         "延迟 $latency",
                     )
                     assertNull(controlledLink.latency(), "被控端没有延迟统计")
+                    // 带宽估计（docs/04 §4）：主控端逐包回反馈，被控端据此估计；本机回环上不应低于起始值太多。
+                    val network = withTimeout(5_000) { awaitNetwork(controlledLink) }
+                    assertTrue(network.availableKbps > 5_000 && network.lossRate < 0.05, "带宽估计 $network")
+                    assertNull(controllerLink.peer.networkState(), "主控端不估计带宽")
                 }
 
                 CaptureStatus.UNSUPPORTED -> {
@@ -340,17 +347,22 @@ class PeerLinkTest {
     }
 
     @Test
-    fun videoTargetFollowsModeViewerRefreshAndPath() {
+    fun qualityRequestFollowsModeViewerRefreshAndPath() {
         val retina = VideoSenderState(2880, 1800, 120, 1920, 1200, 60, 12_000)
         val auto = ControlMessage.SetQuality(QualityMode.AUTO, FrameRateLimit.FOLLOW_DISPLAY, CodecPreference.AUTO)
-        // 跟随屏幕时帧率取被控端与主控端刷新率中较小的一个。
-        val lan = assertNotNull(videoTarget(auto, retina, viewerRefreshRate = 60, ConnectionPath.LAN_DIRECT))
+
+        fun target(
+            request: QualityRequest?,
+            path: ConnectionPath,
+        ) = QualityController().update(assertNotNull(request), AssumedNetwork.estimate(path), nowMillis = 0)
+        // 跟随屏幕时帧率取被控端与主控端刷新率中较小的一个；还没有带宽估计时按链路类型假定。
+        val lan = target(qualityRequest(auto, retina, viewerRefreshRate = 60, ConnectionPath.LAN_DIRECT), ConnectionPath.LAN_DIRECT)
         assertEquals(listOf(2880, 1800, 60, AssumedNetwork.LAN_KBPS * 9 / 10), listOf(lan.width, lan.height, lan.fps, lan.bitrateKbps))
         // 对端发来的负数帧率上限按默认值处理；公网按假定带宽降级。
         val hostile = auto.copy(maxFps = -5)
-        val p2p = assertNotNull(videoTarget(hostile, retina, viewerRefreshRate = null, ConnectionPath.P2P))
+        val p2p = target(qualityRequest(hostile, retina, viewerRefreshRate = null, ConnectionPath.P2P), ConnectionPath.P2P)
         assertTrue(p2p.fps in 1..FrameRateLimit.DEFAULT && p2p.width < 2880, "公网应降级：$p2p")
-        assertNull(videoTarget(auto, retina.copy(sourceWidth = 0), 60, ConnectionPath.LAN_DIRECT))
+        assertNull(qualityRequest(auto, retina.copy(sourceWidth = 0), 60, ConnectionPath.LAN_DIRECT))
     }
 
     @Test
@@ -515,5 +527,12 @@ private class ConsentEngine(
     ) : RtcPeer by peer {
         override fun startVideoSender(config: VideoSenderConfig): VideoStartResult =
             if (granted) peer.startVideoSender(config) else VideoStartResult.PERMISSION_DENIED
+    }
+}
+
+private suspend fun awaitNetwork(link: PeerLink): NetworkState {
+    while (true) {
+        link.peer.networkState()?.let { return it }
+        delay(50)
     }
 }

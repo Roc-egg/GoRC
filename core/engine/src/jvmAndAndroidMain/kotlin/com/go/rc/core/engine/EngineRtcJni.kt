@@ -95,6 +95,12 @@ internal object EngineRtcJni {
         out: LongArray,
     ): Int
 
+    /** out：availableKbps、rttMs、lossPermille。 */
+    @JvmStatic external fun networkState(
+        handle: Long,
+        out: IntArray,
+    ): Int
+
     @JvmStatic external fun clockNowMicros(): Long
 
     @JvmStatic external fun videoSenderSetTarget(
@@ -443,6 +449,15 @@ private class JniEnginePeer(
             val out = LongArray(3)
             checkRtcResult(EngineRtcJni.videoLatency(handle, out), "读取延迟统计")
             EngineVideoLatency(out[0].toInt(), out[1], out[2])
+        }
+
+    override fun networkState(): EngineNetworkState? =
+        guard.use {
+            val out = IntArray(3)
+            val result = EngineRtcJni.networkState(handle, out)
+            if (result == GORC_ERR_NOT_FOUND || result == GORC_ERR_INVALID_STATE) return@use null
+            checkRtcResult(result, "读取网络状况")
+            EngineNetworkState(out[0], out[1], out[2])
         }
 
     override fun destroy() = guard.close()
