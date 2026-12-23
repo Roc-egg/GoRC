@@ -2,7 +2,7 @@ name: 发布
 
 # 推送 v<版本> 标签时构建各平台安装包并创建 GitHub Release（docs/05 §9）。标签必须与 gradle/libs.versions.toml 的
 # app-versionName 一致。鸿蒙 HAP 需要 DevEco Studio，不在这里构建（tools/harmony/）。
-# 0.x 版本与带“-”后缀的版本（如 v1.0.0-rc.1）标为预发布：签名、公证与里程碑验收完成前不作为“最新正式版”。
+# 只有带“-”后缀的版本（如 v1.0.0-rc.1）标为预发布，其余作为“最新版本”（docs/05 §9）。
 on:
   push:
     tags:
@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
           prerelease=false
-          if [[ "$tag" == *-* || "$version" == 0.* ]]; then prerelease=true; fi
+          if [[ "$tag" == *-* ]]; then prerelease=true; fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
