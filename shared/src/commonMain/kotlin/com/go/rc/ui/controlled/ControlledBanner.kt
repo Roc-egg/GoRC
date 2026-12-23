@@ -50,7 +50,7 @@ import org.jetbrains.compose.resources.stringResource
  * 缺权限时再说明一句开关开着却不生效的原因：开发运行（[developmentLaunch]）时权限记在启动它的终端或 IDE 名下；否则多半是
  * macOS 的授权还绑在旧签名上（重新打包、升级之后），要移除再添加。
  * [host] 不为 null（Android）时授权方式不同：共享屏幕要在系统弹窗里允许，操控要开启无障碍服务，提示条带上相应的按钮。
- * 应用之外的浮条由 [host] 显示；桌面的系统级置顶浮条随 B7 补上。
+ * 应用窗口之外的浮条由宿主显示（[com.go.rc.controlled.ControlledIndicator]），这里只管应用里的。
  */
 @Composable
 internal fun ControlledBanner(

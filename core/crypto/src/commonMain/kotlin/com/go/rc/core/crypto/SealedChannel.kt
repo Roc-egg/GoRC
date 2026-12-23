@@ -121,7 +121,7 @@ class SealedChannelException(
 
 /**
  * identity-proof（docs/03 §6.3）：SPAKE2+ 只证明对方知道口令，这里再证明对方持有所声明的 Ed25519 身份私钥。
- * 签名内容 `"GoRC-identity-v1" ‖ 0x00 ‖ SHA-256(TT)`；SHA-256(TT) 即 [Spake2PlusResult.transcriptHash]。
+ * 签名内容 `"GoRC-identity-v1" ‖ 0x00 ‖ 转录哈希`；转录哈希即 [SharedSecrets.transcriptHash]。
  */
 object IdentityProof {
     private val PREFIX = "GoRC-identity-v1".encodeToByteArray()

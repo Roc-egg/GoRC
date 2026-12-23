@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
@@ -39,6 +40,7 @@ import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
+import com.go.rc.data.TrustedHost
 import com.go.rc.ui.connect.PasswordDialog
 import com.go.rc.ui.controlled.ApprovalDialog
 import com.go.rc.ui.controlled.ControlledBanner
@@ -140,7 +142,12 @@ fun App(
         LaunchedEffect(services, settings.lanDirect, settingsLoaded) {
             if (settingsLoaded) services.applyLanSettings(settings)
         }
+        // “被控时需要我确认”（docs/03 §8）；设置读完之前按“需要确认”处理。
+        LaunchedEffect(services, settings.requireApproval, settingsLoaded) {
+            if (settingsLoaded) services.applySecuritySettings(settings)
+        }
         val lanDevices by services.lanDevices.collectAsState()
+        val trustedDevices by services.trustedDevices.collectAsState()
         var remoteDraft by remember { mutableStateOf(RemoteDraft()) }
         val scope = rememberCoroutineScope()
         // 握手在后台线程回调进度，切回界面协程再改状态。
@@ -167,8 +174,18 @@ fun App(
                 }
             }
         }
-        // 经服务器（docs/01 §7.2）：查找对方 → 输入临时密码（粘贴过就不再问）→ SPAKE2+ 握手 → 等待对方接受。
-        val resolveRelay: suspend (ConnectRequest, DeviceId) -> ConnectStatus = { request, deviceId ->
+        // 免密连接的结果：对方已经取消了信任（或装的是不支持免密的旧版本）时改问密码，其余与口令连接相同。
+        val finishTrusted: (ConnectRequest, Route, HandshakeOutcome) -> ConnectStatus = { request, route, outcome ->
+            val refused = (outcome as? HandshakeOutcome.Failed)?.rejectReason
+            if (refused == RejectReason.NOT_TRUSTED || refused == RejectReason.NOT_ALLOWED) {
+                passwordPrompt = PasswordPrompt(request, route, trustRefused = true)
+                ConnectStatus.Idle
+            } else {
+                finish(request, outcome)
+            }
+        }
+        // 经服务器（docs/01 §7.2）：查找对方 → 输入临时密码（粘贴过、或对方信任本机时不问）→ 握手 → 等待对方接受。
+        val resolveRelay: suspend (ConnectRequest, DeviceId, TrustedHost?) -> ConnectStatus = { request, deviceId, trustedHost ->
             when (val result = services.lookup(deviceId)) {
                 is LookupResult.Online -> {
                     val publicKey = result.publicKey
@@ -180,7 +197,19 @@ fun App(
 
                         password != null -> {
                             connectStatus = ConnectStatus.Authenticating
-                            finish(request, services.connect(deviceId, publicKey, password, request.viewOnly, onStage))
+                            finish(
+                                request,
+                                services.connect(deviceId, publicKey, Credential.Password(password), request.viewOnly, onStage),
+                            )
+                        }
+
+                        trustedHost != null -> {
+                            connectStatus = ConnectStatus.Authenticating
+                            finishTrusted(
+                                request,
+                                Route.Relay(deviceId, publicKey),
+                                services.connect(deviceId, publicKey, Credential.Trusted(trustedHost), request.viewOnly, onStage),
+                            )
                         }
 
                         else -> {
@@ -205,7 +234,8 @@ fun App(
         }
         // 局域网直连（docs/03 §10）：连不上且还知道设备码时改经服务器。
         val runLan: suspend (ConnectRequest, Route.Lan, String) -> ConnectStatus = { request, route, password ->
-            when (val result = services.connectLan(route.address, route.fingerprint, password, request.viewOnly, onStage)) {
+            val credential = Credential.Password(password)
+            when (val result = services.connectLan(route.address, route.fingerprint, credential, request.viewOnly, onStage)) {
                 is LanConnectResult.Done -> {
                     finish(request, result.outcome)
                 }
@@ -216,8 +246,31 @@ fun App(
                         ConnectStatus.LanUnreachable
                     } else {
                         connectStatus = ConnectStatus.Resolving
-                        resolveRelay(request.copy(password = password), fallback)
+                        resolveRelay(request.copy(password = password), fallback, null)
                     }
+                }
+            }
+        }
+        // 信任了本机的设备（docs/01 §7.3）：先直连，连不上再经服务器。没连服务器时不去查找，直接说明局域网里连不上。
+        val connectTrusted: suspend (ConnectRequest, TrustedHost) -> ConnectStatus = { request, host ->
+            val deviceId = host.deviceId?.takeIf { localStatus.connection == ServerConnection.ONLINE }
+            val direct =
+                host.lanAddresses(lanDevices).firstNotNullOfOrNull { address ->
+                    val result = services.connectLan(address, host.fingerprint, Credential.Trusted(host), request.viewOnly, onStage)
+                    (result as? LanConnectResult.Done)?.let { Route.Lan(address, host.fingerprint, fallback = deviceId) to it.outcome }
+                }
+            when {
+                direct != null -> {
+                    finishTrusted(request, direct.first, direct.second)
+                }
+
+                deviceId != null -> {
+                    connectStatus = ConnectStatus.Resolving
+                    resolveRelay(request, deviceId, host)
+                }
+
+                else -> {
+                    ConnectStatus.LanUnreachable
                 }
             }
         }
@@ -231,9 +284,15 @@ fun App(
                 connectStatus = if (services.webRtcDisabled) ConnectStatus.WebRtcDisabled else ConnectStatus.Unsupported
                 return@connect
             }
+            // 粘贴的连接信息带着密码时按密码连，否则对方信任本机就免密。
+            val trustedHost = if (request.password == null) trustedHostFor(request.target, trustedDevices.hosts, lanDevices) else null
             // null：经服务器（先查找对方）；否则局域网直连。
             val route: Route.Lan? =
                 when (val target = request.target) {
+                    is ConnectTarget.Trusted -> {
+                        null
+                    }
+
                     is ConnectTarget.Lan -> {
                         Route.Lan(target.address, target.fingerprint, fallback = null)
                     }
@@ -254,8 +313,12 @@ fun App(
                 scope.launch {
                     connectStatus =
                         when {
+                            trustedHost != null -> {
+                                connectTrusted(request, trustedHost)
+                            }
+
                             route == null -> {
-                                resolveRelay(request, (request.target as ConnectTarget.Device).deviceId)
+                                resolveRelay(request, (request.target as ConnectTarget.Device).deviceId, null)
                             }
 
                             password != null -> {
@@ -288,9 +351,10 @@ fun App(
                     connectStatus =
                         when (val route = prompt.route) {
                             is Route.Relay -> {
+                                val credential = Credential.Password(password)
                                 finish(
                                     prompt.request,
-                                    services.connect(route.deviceId, route.publicKey, password, prompt.request.viewOnly, onStage),
+                                    services.connect(route.deviceId, route.publicKey, credential, prompt.request.viewOnly, onStage),
                                 )
                             }
 
@@ -361,6 +425,7 @@ fun App(
                                             if (!connectStatus.inProgress) connectStatus = idleStatus
                                         },
                                         lanDevices = lanDevices,
+                                        trustedHosts = trustedDevices.hosts,
                                         recentConnections = recentConnections,
                                         connectStatus = connectStatus,
                                         onConnect = connect,
@@ -374,7 +439,14 @@ fun App(
                                 Destination.DEVICES -> {
                                     DevicesScreen(
                                         lanDevices = lanDevices,
+                                        trustedHosts = trustedDevices.hosts,
                                         recentConnections = recentConnections,
+                                        // 直接发起连接，进度与失败原因显示在首页。
+                                        onConnectTrusted = { host, viewOnly ->
+                                            destination = Destination.HOME
+                                            connect(ConnectRequest(ConnectTarget.Trusted(host), viewOnly))
+                                        },
+                                        onForgetTrusted = services::forgetHost,
                                         // 选中后回首页填好，由用户选“远程控制”或“仅查看”。
                                         onSelectLanDevice = { device ->
                                             remoteDraft = RemoteDraft.forDevice(device)
@@ -390,6 +462,10 @@ fun App(
                                         services.engine,
                                         onRunSelfTest = services::runConnectionSelfTest,
                                         onChange = { settings = it },
+                                        // 不能被控的平台没有需要确认的连接，不显示“安全”分组。
+                                        trustedControllers = trustedDevices.controllers.takeIf { canBeControlled },
+                                        onRevokeController = { services.revokeController(it.publicKey) },
+                                        systemAsksForScreen = controlledHost != null,
                                         modifier = contentModifier,
                                     )
                                 }
@@ -403,6 +479,7 @@ fun App(
         passwordPrompt?.let { prompt ->
             PasswordDialog(
                 deviceIdText = prompt.request.target.label,
+                trustRefused = prompt.trustRefused,
                 onSubmit = { password -> authenticate(prompt, password) },
                 onDismiss = { passwordPrompt = null },
             )
@@ -426,10 +503,11 @@ private sealed interface Route {
     ) : Route
 }
 
-/** 等待输入密码的连接。 */
+/** 等待输入密码的连接；[trustRefused] 为 true 表示先试过免密连接，对方没有信任本机（或已取消）。 */
 private class PasswordPrompt(
     val request: ConnectRequest,
     val route: Route,
+    val trustRefused: Boolean = false,
 )
 
 /** 主控端已建立的加密会话与其上的媒体连接（本机没有传输实现时 [link] 为 null）。 */

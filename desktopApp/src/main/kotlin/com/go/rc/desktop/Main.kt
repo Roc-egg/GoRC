@@ -10,6 +10,8 @@ import com.go.rc.AwtClipboard
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
+import com.go.rc.ui.controlled.ControlledFloatingBar
+import com.go.rc.ui.controlled.DesktopControlledIndicator
 import java.awt.DisplayMode
 import java.awt.GraphicsEnvironment
 import java.io.File
@@ -20,6 +22,7 @@ fun main() {
     // Windows：远程画面由引擎在画面组件（重量级 Canvas）的 HWND 上直接呈现；禁止 AWT 用 GDI 擦背景，
     // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
     System.setProperty("sun.awt.noerasebackground", "true")
+    val indicator = DesktopControlledIndicator()
     val environment =
         desktopEnvironment(desktopProfile()).copy(
             // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。
@@ -32,6 +35,7 @@ fun main() {
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
+            controlledIndicator = indicator,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
@@ -43,6 +47,7 @@ fun main() {
         ) {
             App(environment)
         }
+        ControlledFloatingBar(indicator)
     }
 }
 

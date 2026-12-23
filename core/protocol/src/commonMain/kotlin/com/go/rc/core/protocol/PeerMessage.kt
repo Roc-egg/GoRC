@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
  * 主控端与被控端之间的握手消息，经信令服务器 [SignalMessage.Relay] 或局域网直连 WebSocket 传递
  * （docs/03-protocol-and-security.md §6）。
  *
- * 口令认证阶段（connect → pake-*）按 SPAKE2+ 设计可在不可信通道上明文传输；
+ * 认证阶段（connect → pake-*，或信任设备的 connect → trust-*）按设计可在不可信通道上明文传输；
  * 认证完成后的一切内容（SDP、ICE 候选、授权结果）都放进 [Sealed] 用会话密钥加密。
  */
 @Serializable
@@ -27,6 +27,8 @@ sealed interface PeerMessage {
         val controller: PeerIdentity,
         val method: AuthMethod,
         val requested: Set<SessionPermission>,
+        /** [AuthMethod.TRUSTED_DEVICE] 时主控端的临时 P-256 公钥（docs/03 §6.4）；口令连接没有。 */
+        val ephemeral: String? = null,
     ) : PeerMessage
 
     /** 被控端返回口令派生参数；同一口令的参数不变，主控端可以缓存以省一次往返。 */
@@ -62,6 +64,24 @@ sealed interface PeerMessage {
     data class PakeConfirm(
         override val sessionId: String,
         val confirmP: String,
+    ) : PeerMessage
+
+    /** 信任设备免密连接（docs/03 §6.4）：被控端的身份、临时公钥与对转录的签名。 */
+    @Serializable
+    @SerialName("trust-reply")
+    data class TrustReply(
+        override val sessionId: String,
+        val controlled: PeerIdentity,
+        val ephemeral: String,
+        val signature: String,
+    ) : PeerMessage
+
+    /** 主控端对同一转录的签名；被控端校验通过后双方得到同一会话密钥。 */
+    @Serializable
+    @SerialName("trust-confirm")
+    data class TrustConfirm(
+        override val sessionId: String,
+        val signature: String,
     ) : PeerMessage
 
     /** 任一方拒绝或中止本次连接。 */
@@ -100,7 +120,7 @@ enum class AuthMethod {
     @SerialName("password")
     PASSWORD,
 
-    /** 已互相信任的设备凭身份密钥签名认证（V1.x，见协议文档 §6.4）。 */
+    /** 被控端信任过的设备凭身份密钥签名认证，不用口令（docs/03 §6.4）。 */
     @SerialName("trusted")
     TRUSTED_DEVICE,
 }
@@ -137,6 +157,10 @@ enum class RejectReason {
 
     @SerialName("timeout")
     TIMEOUT,
+
+    /** 被控端没有信任这台设备（或已取消）；只用来答复 [AuthMethod.TRUSTED_DEVICE]，主控端改为询问口令。 */
+    @SerialName("not_trusted")
+    NOT_TRUSTED,
 }
 
 /** [PeerMessage.Sealed] 解密后的内容。 */
@@ -154,11 +178,13 @@ sealed interface SealedBody {
         val signature: String,
     ) : SealedBody
 
-    /** 被控端用户（或无人值守策略）批准连接，并告知最终授予的权限。 */
+    /** 被控端用户批准连接（信任的设备可按设置直接批准），并告知最终授予的权限。 */
     @Serializable
     @SerialName("accepted")
     data class Accepted(
         val granted: Set<SessionPermission>,
+        /** 被控端信任主控端：以后可以用 [AuthMethod.TRUSTED_DEVICE] 免密连接（docs/03 §6.4）。 */
+        val trusted: Boolean = false,
     ) : SealedBody
 
     /**

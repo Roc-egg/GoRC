@@ -5,6 +5,7 @@ import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.signal.LanAddress
+import com.go.rc.data.TrustedHost
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -34,6 +35,7 @@ data class AppSettings(
     /** 被控端在局域网内发布本机并监听直连（docs/03 §10，ADR-024）；关闭后只能经服务器连接本机。 */
     val lanDirect: Boolean = true,
     val forceRelay: Boolean = false,
+    /** 被控时弹出确认窗口；关闭后只有信任的设备直接接受，用临时密码连接的仍要确认（docs/01 §7.3、docs/03 §8）。 */
     val requireApproval: Boolean = true,
 )
 
@@ -57,6 +59,13 @@ sealed interface ConnectTarget {
         val fingerprint: String? = null,
     ) : ConnectTarget {
         override val label: String get() = name?.takeIf { it.isNotBlank() }?.let { "$it（$address）" } ?: address.toString()
+    }
+
+    /** 从“信任的设备”里选的：不用地址和密码，怎么找到对方由连接时决定（docs/01 §7.3）。 */
+    data class Trusted(
+        val host: TrustedHost,
+    ) : ConnectTarget {
+        override val label: String get() = host.name
     }
 }
 

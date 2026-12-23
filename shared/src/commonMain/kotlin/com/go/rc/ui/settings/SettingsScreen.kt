@@ -20,6 +20,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +38,11 @@ import com.go.rc.EngineStatus
 import com.go.rc.SelfTestResult
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
+import com.go.rc.data.TrustedController
 import com.go.rc.ui.components.QualityModeSelector
 import com.go.rc.ui.components.SectionCard
+import com.go.rc.ui.components.formatLocalTime
+import com.go.rc.ui.components.label
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.settings_about_title
 import gorc.shared.generated.resources.settings_codec
@@ -64,6 +68,8 @@ import gorc.shared.generated.resources.settings_relay_server_hint
 import gorc.shared.generated.resources.settings_relay_server_hint_own
 import gorc.shared.generated.resources.settings_relay_username
 import gorc.shared.generated.resources.settings_require_approval
+import gorc.shared.generated.resources.settings_require_approval_hint
+import gorc.shared.generated.resources.settings_require_approval_hint_screen
 import gorc.shared.generated.resources.settings_security_title
 import gorc.shared.generated.resources.settings_selftest_action
 import gorc.shared.generated.resources.settings_selftest_failed
@@ -73,17 +79,28 @@ import gorc.shared.generated.resources.settings_selftest_running
 import gorc.shared.generated.resources.settings_signal_server
 import gorc.shared.generated.resources.settings_signal_server_hint
 import gorc.shared.generated.resources.settings_signal_server_hint_required
+import gorc.shared.generated.resources.settings_trusted_add_needs_approval
+import gorc.shared.generated.resources.settings_trusted_empty
+import gorc.shared.generated.resources.settings_trusted_last
+import gorc.shared.generated.resources.settings_trusted_revoke
+import gorc.shared.generated.resources.settings_trusted_title
 import gorc.shared.generated.resources.settings_version
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
-/** 设置页（docs/01-product-design.md §8.5）。 */
+/**
+ * 设置页（docs/01-product-design.md §8.5）。[trustedControllers] 为可以免密连接本机的设备，本机不能被控时为 null，不显示“安全”分组。
+ * [systemAsksForScreen]：系统每次都会另外弹窗询问是否共享屏幕（Android），在开关下说明，免得以为关掉确认就什么都不用点。
+ */
 @Composable
 internal fun SettingsScreen(
     settings: AppSettings,
     engine: EngineStatus,
     onRunSelfTest: suspend () -> SelfTestResult,
     onChange: (AppSettings) -> Unit,
+    trustedControllers: List<TrustedController>?,
+    onRevokeController: (TrustedController) -> Unit,
+    systemAsksForScreen: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -92,13 +109,8 @@ internal fun SettingsScreen(
     ) {
         QualitySection(settings, onChange)
         NetworkSection(settings, onChange)
-        SectionCard(title = stringResource(Res.string.settings_security_title)) {
-            SwitchRow(
-                title = stringResource(Res.string.settings_require_approval),
-                hint = null,
-                checked = settings.requireApproval,
-                onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
-            )
+        if (trustedControllers != null) {
+            SecuritySection(settings, onChange, trustedControllers, onRevokeController, systemAsksForScreen)
         }
         SectionCard(title = stringResource(Res.string.settings_about_title)) {
             Text(stringResource(Res.string.settings_version, BuildInfo.VERSION_NAME))
@@ -117,6 +129,42 @@ internal fun SettingsScreen(
                 }
             }
             Text(stringResource(Res.string.settings_license), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SecuritySection(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+    trustedControllers: List<TrustedController>,
+    onRevoke: (TrustedController) -> Unit,
+    systemAsksForScreen: Boolean,
+) {
+    SectionCard(title = stringResource(Res.string.settings_security_title)) {
+        SwitchRow(
+            title = stringResource(Res.string.settings_require_approval),
+            hint = stringResource(Res.string.settings_require_approval_hint),
+            checked = settings.requireApproval,
+            onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
+        )
+        if (systemAsksForScreen) Hint(stringResource(Res.string.settings_require_approval_hint_screen))
+        Text(stringResource(Res.string.settings_trusted_title), style = MaterialTheme.typography.labelLarge)
+        // 信任只能在确认窗口里建立，关闭确认后没有这个窗口，要说明怎么添加（docs/01 §7.3）。
+        if (!settings.requireApproval) {
+            Hint(stringResource(Res.string.settings_trusted_add_needs_approval))
+        } else if (trustedControllers.isEmpty()) {
+            Hint(stringResource(Res.string.settings_trusted_empty))
+        }
+        trustedControllers.forEach { controller ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(controller.name, style = MaterialTheme.typography.bodyLarge)
+                    val platform = stringResource(controller.platform.label)
+                    Hint(stringResource(Res.string.settings_trusted_last, platform, formatLocalTime(controller.lastConnectedAtMillis)))
+                }
+                TextButton(onClick = { onRevoke(controller) }) { Text(stringResource(Res.string.settings_trusted_revoke)) }
+            }
         }
     }
 }

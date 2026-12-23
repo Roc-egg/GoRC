@@ -19,11 +19,13 @@ import com.go.rc.core.rtc.VideoSenderConfig
 import com.go.rc.core.rtc.VideoSource
 import com.go.rc.core.rtc.VideoStartResult
 import com.go.rc.core.rtc.platformRtcEngine
+import com.go.rc.core.session.handshake.Approval
 import com.go.rc.core.session.handshake.Base64Url
 import com.go.rc.core.session.handshake.ControlledEndpoint
 import com.go.rc.core.session.handshake.LanPeerTransport
 import com.go.rc.core.session.handshake.LocalDevice
 import com.go.rc.core.session.handshake.MemorySecretStore
+import com.go.rc.core.session.handshake.MemoryTrust
 import com.go.rc.core.session.handshake.MultiPeerTransport
 import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerEnvelope
@@ -106,9 +108,11 @@ class ManualControlledPeer {
                     scope = scope,
                     passwordVerifier = { record },
                     approval = { request ->
-                        log("自动接受：${request.requested}")
-                        request.requested
+                        // 第一次用密码连上就信任对方：之后可以试主控端的“信任的设备”。只在内存里，重启后失效。
+                        log("自动接受：${request.requested}${if (request.canTrust) "，并信任对方" else ""}")
+                        Approval(request.requested, trustDevice = request.canTrust)
                     },
+                    trust = MemoryTrust(),
                 )
             endpoint.start()
             val port = network.startServer(System.getenv("GORC_MANUAL_CONTROLLED_PORT")?.toIntOrNull() ?: PORT) { lan.accept(it) }

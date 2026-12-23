@@ -1,6 +1,7 @@
 package com.go.rc
 
 import com.go.rc.controlled.ControlledHost
+import com.go.rc.controlled.ControlledIndicator
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.session.link.ClipboardAccess
 import com.go.rc.core.signal.LanNetwork
@@ -43,6 +44,8 @@ data class AppEnvironment(
     val lanNetwork: LanNetwork? = null,
     /** 宿主提供的被控能力（Android）；为 null 时用原生引擎的实现（桌面），或本机不能被控。 */
     val controlledHost: ControlledHost? = null,
+    /** 应用窗口之外的被控提示：Android 就是 [controlledHost]，桌面单独提供；不能被控的平台为 null。 */
+    val controlledIndicator: ControlledIndicator? = controlledHost,
     /**
      * 开发联调：启动后按这段连接信息（与首页“粘贴”的格式相同）自动发起连接，省得在模拟器里手动输入。
      * 只由开发时的启动参数提供（iOS 为启动环境变量 GORC_DEBUG_CONNECT，普通用户无法设置），正式使用为 null。

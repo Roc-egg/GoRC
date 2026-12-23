@@ -43,9 +43,11 @@ import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LanDevice
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
+import com.go.rc.data.TrustedHost
 import com.go.rc.ui.components.LanDeviceList
 import com.go.rc.ui.components.RecentConnectionList
 import com.go.rc.ui.components.SectionCard
+import com.go.rc.ui.components.TrustedHostList
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.devices_lan_title
 import gorc.shared.generated.resources.home_action_control
@@ -104,6 +106,7 @@ import gorc.shared.generated.resources.share_device_id
 import gorc.shared.generated.resources.share_lan_address
 import gorc.shared.generated.resources.share_password
 import gorc.shared.generated.resources.share_title
+import gorc.shared.generated.resources.trusted_hosts_title
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -203,6 +206,7 @@ internal fun HomeScreen(
     draft: RemoteDraft,
     onDraftChange: (RemoteDraft) -> Unit,
     lanDevices: List<LanDevice>,
+    trustedHosts: List<TrustedHost>,
     recentConnections: List<RecentConnection>,
     connectStatus: ConnectStatus,
     onConnect: (ConnectRequest) -> Unit,
@@ -217,6 +221,7 @@ internal fun HomeScreen(
             onDraftChange,
             clipboard,
             lanDevices,
+            trustedHosts,
             recentConnections,
             connectStatus,
             onConnect,
@@ -362,7 +367,7 @@ private fun LabeledValue(
 
 /**
  * 输入对方设备码或局域网地址；纯数字输满 9 位后按 Luhn 校验位即时提示抄错。“粘贴”（或直接把复制的连接信息粘贴进输入框）
- * 一次填好对方与临时密码。点局域网设备或最近连接的条目把它填入输入框。
+ * 一次填好对方与临时密码。点局域网设备或最近连接的条目把它填入输入框；信任了本机的设备不用填，点按钮直接连接。
  */
 @Composable
 private fun RemoteControlCard(
@@ -370,6 +375,7 @@ private fun RemoteControlCard(
     onDraftChange: (RemoteDraft) -> Unit,
     clipboard: ClipboardAccess?,
     lanDevices: List<LanDevice>,
+    trustedHosts: List<TrustedHost>,
     recentConnections: List<RecentConnection>,
     connectStatus: ConnectStatus,
     onConnect: (ConnectRequest) -> Unit,
@@ -434,6 +440,15 @@ private fun RemoteControlCard(
                 TextButton(onClick = onCancelConnect) { Text(stringResource(Res.string.home_connect_cancel)) }
             }
         }
+        if (trustedHosts.isNotEmpty()) {
+            Text(stringResource(Res.string.trusted_hosts_title), style = MaterialTheme.typography.titleSmall)
+            TrustedHostList(
+                trustedHosts,
+                lanDevices,
+                enabled = !connectStatus.inProgress,
+                onConnect = { host, viewOnly -> onConnect(ConnectRequest(ConnectTarget.Trusted(host), viewOnly)) },
+            )
+        }
         if (lanDevices.isNotEmpty()) {
             Text(stringResource(Res.string.devices_lan_title), style = MaterialTheme.typography.titleSmall)
             LanDeviceList(lanDevices, onSelect = { onDraftChange(RemoteDraft.forDevice(it)) })
@@ -484,11 +499,17 @@ private fun endedText(status: ConnectStatus.Ended): String {
             CloseReason.REJECTED -> {
                 when (status.rejectReason) {
                     RejectReason.BAD_PASSWORD -> Res.string.home_connect_bad_password
+
                     RejectReason.USER_DECLINED -> Res.string.home_connect_declined
+
                     RejectReason.BUSY -> Res.string.home_connect_busy
+
                     RejectReason.TIMEOUT -> Res.string.home_connect_no_response
+
                     RejectReason.PROTOCOL_UNSUPPORTED -> Res.string.home_connect_protocol_unsupported
-                    RejectReason.NOT_ALLOWED, RejectReason.LOCKED_OUT, null -> Res.string.home_connect_not_allowed
+
+                    // 免密连接被拒（NOT_TRUSTED）时 App 会改问密码，走不到这里。
+                    RejectReason.NOT_ALLOWED, RejectReason.LOCKED_OUT, RejectReason.NOT_TRUSTED, null -> Res.string.home_connect_not_allowed
                 }
             }
 

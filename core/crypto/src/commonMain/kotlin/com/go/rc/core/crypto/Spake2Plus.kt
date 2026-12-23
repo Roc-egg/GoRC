@@ -207,10 +207,10 @@ class ProverSecrets internal constructor(
 }
 
 /**
- * 认证成功后双方共有的秘密：[sharedKey] 即 K_shared（派生 Sealed 方向密钥），[transcriptHash] 为 SHA-256(TT)
- * （identity-proof 的签名内容，docs/03 §6.3）。用完 [destroy]。
+ * 认证成功后双方共有的秘密，口令认证与信任设备的免密连接（[TrustKeyExchange]）都得到它：[sharedKey] 即 K_shared
+ * （派生 Sealed 方向密钥），[transcriptHash] 为转录的 SHA-256（identity-proof 的签名内容，docs/03 §6.3）。用完 [destroy]。
  */
-class Spake2PlusResult internal constructor(
+class SharedSecrets internal constructor(
     val sharedKey: ByteArray,
     val transcriptHash: ByteArray,
 ) {
@@ -223,7 +223,7 @@ class Spake2PlusResult internal constructor(
 /** 证明方确认成功：把 [confirmP] 发给验证方，自己持有 [result]。 */
 class Spake2PlusProverFinish internal constructor(
     val confirmP: ByteArray,
-    val result: Spake2PlusResult,
+    val result: SharedSecrets,
 )
 
 /** 验证方对 shareP 的回应：[shareV] 与 [confirmV] 一起发回证明方。 */
@@ -277,7 +277,7 @@ class Spake2PlusProver internal constructor(
             val expected = crypto.hmacSha256(keys.confirmV, shareP)
             if (!constantTimeEquals(expected, confirmV)) return null
             val confirmP = crypto.hmacSha256(keys.confirmP, shareV)
-            return Spake2PlusProverFinish(confirmP, Spake2PlusResult(keys.shared.copyOf(), keys.main.copyOf()))
+            return Spake2PlusProverFinish(confirmP, SharedSecrets(keys.shared.copyOf(), keys.main.copyOf()))
         } finally {
             keys.destroy()
         }
@@ -341,12 +341,12 @@ class Spake2PlusVerifier internal constructor(
     }
 
     /** 校验证明方的 confirmP；口令错误或被篡改返回 null。 */
-    fun finish(confirmP: ByteArray): Spake2PlusResult? {
+    fun finish(confirmP: ByteArray): SharedSecrets? {
         val keys = checkNotNull(pending) { "先调用 respond" }
         val share = checkNotNull(shareV)
         val expected = crypto.hmacSha256(keys.confirmP, share)
         if (!constantTimeEquals(expected, confirmP)) return null
-        return Spake2PlusResult(keys.shared.copyOf(), keys.main.copyOf())
+        return SharedSecrets(keys.shared.copyOf(), keys.main.copyOf())
     }
 
     fun destroy() {

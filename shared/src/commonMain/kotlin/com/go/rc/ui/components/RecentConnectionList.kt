@@ -79,7 +79,7 @@ private val ConnectionPath.color: Color
 
 /** 本地时区的 `yyyy-MM-dd HH:mm`。 */
 @OptIn(ExperimentalTime::class)
-private fun formatLocalTime(epochMillis: Long): String {
+internal fun formatLocalTime(epochMillis: Long): String {
     val time = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(TimeZone.currentSystemDefault())
 
     fun Int.pad() = toString().padStart(2, '0')

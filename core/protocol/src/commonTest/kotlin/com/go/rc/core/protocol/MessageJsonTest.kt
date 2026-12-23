@@ -57,6 +57,9 @@ class MessageJsonTest {
                 PeerMessage.PakeParams("s1", "salt", KdfParams(memoryKiB = 19456, iterations = 2, parallelism = 1)),
                 PeerMessage.Reject("s1", RejectReason.LOCKED_OUT, retryAfterSeconds = 60),
                 PeerMessage.Sealed("s1", seq = 3, ciphertext = "xyz"),
+                PeerMessage.Connect("s1", 1, identity, AuthMethod.TRUSTED_DEVICE, SessionPermission.ATTENDED_DEFAULT, ephemeral = "eC"),
+                PeerMessage.TrustReply("s1", identity, ephemeral = "eS", signature = "sig"),
+                PeerMessage.TrustConfirm("s1", signature = "sig"),
             )
         for (message in messages) {
             val text = ProtocolJson.encodeToString(PeerMessage.serializer(), message)
@@ -82,6 +85,20 @@ class MessageJsonTest {
             """{"type":"identity-proof","signature":"sig"}""",
             ProtocolJson.encodeToString(SealedBody.serializer(), bodies.first()),
         )
+    }
+
+    /** 信任设备（docs/03 §6.4）只追加字段：旧版本发来的消息没有它们时按“没有信任”处理，口令连接也不带多余的字段。 */
+    @Test
+    fun trustFieldsAreOptional() {
+        assertEquals(
+            SealedBody.Accepted(setOf(SessionPermission.VIEW_SCREEN), trusted = false),
+            ProtocolJson.decodeFromString(SealedBody.serializer(), """{"type":"accepted","granted":["view"]}"""),
+        )
+        val identity = PeerIdentity(device, "pk", "办公室电脑", DevicePlatform.MACOS)
+        val connect = PeerMessage.Connect("s1", 1, identity, AuthMethod.PASSWORD, setOf(SessionPermission.VIEW_SCREEN))
+        val json = Json.parseToJsonElement(ProtocolJson.encodeToString(PeerMessage.serializer(), connect)).jsonObject
+        assertEquals(false, "ephemeral" in json)
+        assertEquals("password", json["method"]?.jsonPrimitive?.content)
     }
 
     @Test

@@ -6,9 +6,11 @@ import com.go.rc.core.crypto.IdentityProof
 import com.go.rc.core.crypto.LockoutTracker
 import com.go.rc.core.crypto.PasswordVerifier
 import com.go.rc.core.crypto.SealedChannel
+import com.go.rc.core.crypto.SharedSecrets
 import com.go.rc.core.crypto.Spake2Plus
-import com.go.rc.core.crypto.Spake2PlusResult
 import com.go.rc.core.crypto.Spake2PlusVerifier
+import com.go.rc.core.crypto.TrustKeyExchange
+import com.go.rc.core.crypto.TrustRole
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
 import com.go.rc.core.model.SessionPermission
@@ -41,12 +43,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 被控端（SPAKE2+ 验证方）：接收连接请求并完成握手（docs/03 §6.1），同一时间只服务一个主控端（docs/03 §8，其余回 busy）。
+ * 被控端：接收连接请求并完成握手（docs/03 §6.1），同一时间只服务一个主控端（docs/03 §8，其余回 busy）。口令认证时是
+ * SPAKE2+ 验证方，信任的设备用身份密钥免密认证（docs/03 §6.4）。
  *
  * - 口令验证值由 [passwordVerifier] 提供（当前临时密码，只在内存）；没有时回 `not_allowed`。
  * - 按主控端身份公钥计失败次数并锁定（[LockoutTracker]）：发出 pake-reply 即记一次失败，确认成功才清零。
  *   这样对方拿到 confirmV 后自行判断口令对错、却不发 pake-confirm 的猜测方式同样会被计数。
- * - 认证与 identity-proof 都通过后才调用 [approval] 弹出确认窗口，避免陌生人用错误密码骚扰用户。
+ * - 认证与 identity-proof 都通过后才调用 [approval] 弹出确认窗口，避免陌生人用错误密码骚扰用户。用户关闭了“被控时需要我确认”
+ *   （[skipApproval]）时不弹，通过认证就接受（docs/03 §8）。
  */
 class ControlledEndpoint(
     private val hub: PeerHub,
@@ -55,6 +59,10 @@ class ControlledEndpoint(
     private val scope: CoroutineScope,
     private val passwordVerifier: () -> PasswordVerifier?,
     private val approval: ApprovalPrompt,
+    /** 信任的主控端（docs/03 §6.4）；为 null 时不提供信任设备，只接受口令连接。 */
+    private val trust: TrustedControllers? = null,
+    /** 用户关闭了“被控时需要我确认”；每次连接时读取，改了设置立即生效。 */
+    private val skipApproval: () -> Boolean = { false },
     private val lockout: LockoutTracker = LockoutTracker(),
     private val timeouts: HandshakeTimeouts = HandshakeTimeouts(),
 ) {
@@ -125,71 +133,26 @@ class ControlledEndpoint(
         val connect = incoming.connect
         val channel = incoming.channel
         val sessionId = connect.sessionId
-        var record: PasswordVerifier? = null
-        var verifier: Spake2PlusVerifier? = null
-        var result: Spake2PlusResult? = null
+        var secrets: SharedSecrets? = null
         var sealed: SealedChannel? = null
         var session: SecureSession? = null
 
-        suspend fun reject(
-            reason: RejectReason,
-            retryAfterSeconds: Int? = null,
-        ): SecureSession? {
-            channel.send(PeerMessage.Reject(sessionId, reason, retryAfterSeconds))
-            log.i { "拒绝 ${channel.peer} 的连接（会话 ${Redact.sessionId(sessionId)}）：$reason" }
-            return null
-        }
-
         try {
-            if (connect.protocol != ProtocolVersion.CURRENT) return reject(RejectReason.PROTOCOL_UNSUPPORTED)
-            if (connect.method != AuthMethod.PASSWORD) return reject(RejectReason.NOT_ALLOWED)
+            if (connect.protocol != ProtocolVersion.CURRENT) return channel.refuse(RejectReason.PROTOCOL_UNSUPPORTED)
             val sessionIdBytes =
                 Base64Url.decode(sessionId)?.takeIf { it.size == Spake2Plus.SESSION_ID_SIZE }
-                    ?: return reject(RejectReason.NOT_ALLOWED)
+                    ?: return channel.refuse(RejectReason.NOT_ALLOWED)
             val controllerKey =
                 Base64Url.decode(connect.controller.publicKey)?.takeIf { it.size == PUBLIC_KEY_SIZE }
-                    ?: return reject(RejectReason.NOT_ALLOWED)
-            val locked = lockout.remainingLockSeconds(controllerKey)
-            if (locked > 0) return reject(RejectReason.LOCKED_OUT, locked)
-            val currentRecord = passwordVerifier()?.copy() ?: return reject(RejectReason.NOT_ALLOWED)
-            record = currentRecord
+                    ?: return channel.refuse(RejectReason.NOT_ALLOWED)
             val myKey = local.identity.publicKey()
             val me = PeerIdentity(local.deviceId(), Base64Url.encode(myKey), local.name, local.platform)
-
-            val kdf =
-                KdfParams(
-                    algorithm = Argon2Params.ALGORITHM,
-                    memoryKiB = currentRecord.params.memoryKiB,
-                    iterations = currentRecord.params.iterations,
-                    parallelism = currentRecord.params.parallelism,
-                )
-            if (!channel.send(PeerMessage.PakeParams(sessionId, Base64Url.encode(currentRecord.salt), kdf))) return null
-            val share =
-                when (val message = channel.receive(timeouts.stepMillis)) {
-                    null -> return reject(RejectReason.TIMEOUT)
-                    is PeerMessage.Reject -> return null
-                    is PeerMessage.PakeShare -> message
-                    else -> return reject(RejectReason.NOT_ALLOWED)
-                }
-            val shareP = Base64Url.decode(share.shareP) ?: return reject(RejectReason.NOT_ALLOWED)
-            val spake = Spake2PlusVerifier.start(crypto, Spake2Plus.context(sessionIdBytes), controllerKey, myKey, currentRecord)
-            verifier = spake
-            val reply = spake.respond(shareP) ?: return reject(RejectReason.NOT_ALLOWED)
-            lockout.recordFailure(controllerKey)
-            val pakeReply = PeerMessage.PakeReply(sessionId, me, Base64Url.encode(reply.shareV), Base64Url.encode(reply.confirmV))
-            if (!channel.send(pakeReply)) return null
-
-            val confirm =
-                when (val message = channel.receive(timeouts.stepMillis)) {
-                    null -> return reject(RejectReason.TIMEOUT)
-                    is PeerMessage.Reject -> return null
-                    is PeerMessage.PakeConfirm -> message
-                    else -> return reject(RejectReason.NOT_ALLOWED)
-                }
-            val confirmP = Base64Url.decode(confirm.confirmP) ?: return reject(RejectReason.BAD_PASSWORD)
-            val authenticated = spake.finish(confirmP) ?: return reject(RejectReason.BAD_PASSWORD)
-            result = authenticated
-            lockout.recordSuccess(controllerKey)
+            val authenticated =
+                when (connect.method) {
+                    AuthMethod.PASSWORD -> authenticateWithPassword(channel, sessionIdBytes, controllerKey, myKey, me)
+                    AuthMethod.TRUSTED_DEVICE -> authenticateTrusted(channel, connect, sessionIdBytes, controllerKey, myKey, me)
+                } ?: return null
+            secrets = authenticated
 
             val channelKeys = SealedChannel.forControlled(crypto, authenticated.sharedKey, sessionIdBytes)
             sealed = channelKeys
@@ -198,17 +161,20 @@ class ControlledEndpoint(
                 when (val received = io.receive(timeouts.stepMillis)) {
                     is SealedIo.Received.Body -> received.body as? SealedBody.IdentityProof
                     is SealedIo.Received.Rejected -> return null
-                    SealedIo.Received.Timeout -> return reject(RejectReason.TIMEOUT)
+                    SealedIo.Received.Timeout -> return channel.refuse(RejectReason.TIMEOUT)
                     SealedIo.Received.Invalid -> null
                 }
             val signature = proof?.let { Base64Url.decode(it.signature) }
             if (signature == null || !IdentityProof.verify(crypto, controllerKey, authenticated.transcriptHash, signature)) {
                 log.w { "主控端的 identity-proof 无效，按安全违规中止" }
-                return reject(RejectReason.NOT_ALLOWED)
+                return channel.refuse(RejectReason.NOT_ALLOWED)
             }
             val myProof = IdentityProof.sign(local.identity, authenticated.transcriptHash)
             if (!io.send(SealedBody.IdentityProof(Base64Url.encode(myProof)))) return null
 
+            // 对方已证明持有这个身份私钥，才能按它查信任关系。免密认证期间用户可能刚取消信任，所以重新查一次。
+            val existing = trust?.find(controllerKey)
+            if (existing == null && connect.method == AuthMethod.TRUSTED_DEVICE) return channel.refuse(RejectReason.NOT_TRUSTED)
             val supported = connect.requested.withView().filterTo(mutableSetOf()) { it.isSupportedLocally() }
             val request =
                 ApprovalRequest(
@@ -218,16 +184,37 @@ class ControlledEndpoint(
                     peer = channel.peer,
                     safetyNumber = safetyNumber(crypto, controllerKey, myKey),
                     requested = supported,
+                    canTrust = trust != null && existing == null,
                 )
-            val granted =
-                when (val decision = awaitDecision(channel, request)) {
-                    is Decision.Granted -> (decision.permissions intersect supported) + SessionPermission.VIEW_SCREEN
-                    Decision.Declined -> return reject(RejectReason.USER_DECLINED)
-                    Decision.TimedOut -> return reject(RejectReason.TIMEOUT)
-                    Decision.Withdrawn -> return null
+            val unattended = skipApproval()
+            val approval =
+                if (unattended) {
+                    // 用户当面拒绝过的权限不能因为不弹窗就给出去；也不借此信任对方（docs/03 §6.4、§8）。
+                    log.i { "“被控时需要我确认”已关闭，直接接受 ${channel.peer}" }
+                    Approval(supported - existing?.declined.orEmpty())
+                } else {
+                    when (val decision = awaitDecision(channel, request)) {
+                        is Decision.Granted -> decision.approval
+                        Decision.Declined -> return channel.refuse(RejectReason.USER_DECLINED)
+                        Decision.TimedOut -> return channel.refuse(RejectReason.TIMEOUT)
+                        Decision.Withdrawn -> return null
+                    }
                 }
-            if (!io.send(SealedBody.Accepted(granted))) return null
+            val granted = (approval.permissions intersect supported) + SessionPermission.VIEW_SCREEN
             val peer = VerifiedPeer(channel.peer, controllerKey, connect.controller.name, connect.controller.platform)
+            val grant =
+                when {
+                    // 没有问过用户，授权范围保持原样，只更新名称与连接时间。
+                    unattended -> existing
+
+                    existing != null -> existing.updated(supported, granted)
+
+                    approval.trustDevice && request.canTrust -> TrustGrant(supported, granted)
+
+                    else -> null
+                }
+            val trusted = grant != null && rememberTrust(peer, grant, alreadyTrusted = existing != null)
+            if (!io.send(SealedBody.Accepted(granted, trusted))) return null
             val established =
                 SecureSession(
                     sessionId = sessionId,
@@ -244,15 +231,130 @@ class ControlledEndpoint(
             return established
         } finally {
             withContext(NonCancellable) {
-                verifier?.destroy()
-                result?.destroy()
-                record?.destroy()
+                secrets?.destroy()
                 if (session == null) {
                     sealed?.destroy()
                     channel.close()
                 }
             }
         }
+    }
+
+    /** SPAKE2+ 口令认证（docs/03 §6.2）；没有通过时已答复对方，返回 null。 */
+    private suspend fun authenticateWithPassword(
+        channel: PeerChannel,
+        sessionIdBytes: ByteArray,
+        controllerKey: ByteArray,
+        myKey: ByteArray,
+        me: PeerIdentity,
+    ): SharedSecrets? {
+        val sessionId = channel.sessionId
+        val locked = lockout.remainingLockSeconds(controllerKey)
+        if (locked > 0) return channel.refuse(RejectReason.LOCKED_OUT, locked)
+        val record = passwordVerifier()?.copy() ?: return channel.refuse(RejectReason.NOT_ALLOWED)
+        var verifier: Spake2PlusVerifier? = null
+        try {
+            val kdf =
+                KdfParams(
+                    algorithm = Argon2Params.ALGORITHM,
+                    memoryKiB = record.params.memoryKiB,
+                    iterations = record.params.iterations,
+                    parallelism = record.params.parallelism,
+                )
+            if (!channel.send(PeerMessage.PakeParams(sessionId, Base64Url.encode(record.salt), kdf))) return null
+            val share =
+                when (val message = channel.receive(timeouts.stepMillis)) {
+                    null -> return channel.refuse(RejectReason.TIMEOUT)
+                    is PeerMessage.Reject -> return null
+                    is PeerMessage.PakeShare -> message
+                    else -> return channel.refuse(RejectReason.NOT_ALLOWED)
+                }
+            val shareP = Base64Url.decode(share.shareP) ?: return channel.refuse(RejectReason.NOT_ALLOWED)
+            val spake = Spake2PlusVerifier.start(crypto, Spake2Plus.context(sessionIdBytes), controllerKey, myKey, record)
+            verifier = spake
+            val reply = spake.respond(shareP) ?: return channel.refuse(RejectReason.NOT_ALLOWED)
+            lockout.recordFailure(controllerKey)
+            val pakeReply = PeerMessage.PakeReply(sessionId, me, Base64Url.encode(reply.shareV), Base64Url.encode(reply.confirmV))
+            if (!channel.send(pakeReply)) return null
+
+            val confirm =
+                when (val message = channel.receive(timeouts.stepMillis)) {
+                    null -> return channel.refuse(RejectReason.TIMEOUT)
+                    is PeerMessage.Reject -> return null
+                    is PeerMessage.PakeConfirm -> message
+                    else -> return channel.refuse(RejectReason.NOT_ALLOWED)
+                }
+            val confirmP = Base64Url.decode(confirm.confirmP) ?: return channel.refuse(RejectReason.BAD_PASSWORD)
+            val secrets = spake.finish(confirmP) ?: return channel.refuse(RejectReason.BAD_PASSWORD)
+            lockout.recordSuccess(controllerKey)
+            return secrets
+        } finally {
+            verifier?.destroy()
+            record.destroy()
+        }
+    }
+
+    /**
+     * 信任设备的免密认证（docs/03 §6.4）；没有通过时已答复对方，返回 null。不涉及口令，所以不看也不计口令失败次数。
+     */
+    private suspend fun authenticateTrusted(
+        channel: PeerChannel,
+        connect: PeerMessage.Connect,
+        sessionIdBytes: ByteArray,
+        controllerKey: ByteArray,
+        myKey: ByteArray,
+        me: PeerIdentity,
+    ): SharedSecrets? {
+        if (trust?.find(controllerKey) == null) return channel.refuse(RejectReason.NOT_TRUSTED)
+        val exchange = TrustKeyExchange.start(crypto, TrustRole.CONTROLLED, sessionIdBytes, controllerKey, myKey)
+        var secrets: SharedSecrets? = null
+        var verified = false
+        try {
+            val agreed =
+                connect.ephemeral?.let(Base64Url::decode)?.let(exchange::agree)
+                    ?: return channel.refuse(RejectReason.NOT_ALLOWED)
+            secrets = agreed
+            val signature = Base64Url.encode(exchange.sign(local.identity, agreed))
+            val reply = PeerMessage.TrustReply(channel.sessionId, me, Base64Url.encode(exchange.ephemeral), signature)
+            if (!channel.send(reply)) return null
+            val confirm =
+                when (val message = channel.receive(timeouts.stepMillis)) {
+                    null -> return channel.refuse(RejectReason.TIMEOUT)
+                    is PeerMessage.Reject -> return null
+                    is PeerMessage.TrustConfirm -> message
+                    else -> return channel.refuse(RejectReason.NOT_ALLOWED)
+                }
+            val theirs = Base64Url.decode(confirm.signature)
+            if (theirs == null || !exchange.verifyPeer(agreed, theirs)) {
+                log.w { "${channel.peer} 冒用信任设备的身份公钥，拒绝" }
+                return channel.refuse(RejectReason.NOT_ALLOWED)
+            }
+            verified = true
+            return agreed
+        } finally {
+            exchange.destroy()
+            if (!verified) secrets?.destroy()
+        }
+    }
+
+    /**
+     * 保存信任关系，返回要告诉主控端的结果。已经信任的设备每次都更新：名称可能变了，确认窗口里也可能改了授权。新信任的设备
+     * 没能写入存储时不能告诉对方已被信任，否则它下次免密连接会被拒绝；[alreadyTrusted] 的设备更新失败时旧记录还在，仍算信任。
+     */
+    private suspend fun rememberTrust(
+        peer: VerifiedPeer,
+        grant: TrustGrant,
+        alreadyTrusted: Boolean,
+    ): Boolean = trust?.remember(peer, grant) == true || alreadyTrusted
+
+    /** 答复拒绝原因；返回 null 便于在握手步骤里直接 `return`。 */
+    private suspend fun PeerChannel.refuse(
+        reason: RejectReason,
+        retryAfterSeconds: Int? = null,
+    ): Nothing? {
+        send(PeerMessage.Reject(sessionId, reason, retryAfterSeconds))
+        log.i { "拒绝 $peer 的连接（会话 ${Redact.sessionId(sessionId)}）：$reason" }
+        return null
     }
 
     /**
@@ -268,8 +370,8 @@ class ControlledEndpoint(
                     val answer = withTimeoutOrNull(timeouts.approvalMillis) { Answer(approval.requestApproval(request)) }
                     when {
                         answer == null -> Decision.TimedOut
-                        answer.permissions == null -> Decision.Declined
-                        else -> Decision.Granted(answer.permissions)
+                        answer.approval == null -> Decision.Declined
+                        else -> Decision.Granted(answer.approval)
                     }
                 }
             val withdrawn =
@@ -297,12 +399,12 @@ class ControlledEndpoint(
 
     /** 区分“用户拒绝（null）”与“超时”：withTimeoutOrNull 的 null 只表示超时。 */
     private class Answer(
-        val permissions: Set<SessionPermission>?,
+        val approval: Approval?,
     )
 
     private sealed interface Decision {
         class Granted(
-            val permissions: Set<SessionPermission>,
+            val approval: Approval,
         ) : Decision
 
         data object Declined : Decision

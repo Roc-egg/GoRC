@@ -78,7 +78,7 @@ class LanHandshakeTest {
                             passwordVerifier = { record },
                             approval = { request ->
                                 approvals += request
-                                request.requested
+                                Approval(request.requested)
                             },
                         )
                     endpoint.start()

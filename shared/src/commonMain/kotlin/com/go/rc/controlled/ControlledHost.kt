@@ -5,10 +5,22 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 宿主提供的被控能力（Android，ADR-026）：系统只给应用层开放接口的部分——共享屏幕的授权、无障碍注入、应用外的会话浮条。
- * 桌面由原生引擎直接完成，不需要它。
+ * 应用窗口之外的被控提示（docs/01 §7.4 的会话浮条）：Android 是无障碍服务的悬浮窗，桌面是置顶小窗口。
+ * 信任的设备可以免确认连接（ADR-027），应用窗口又可能最小化着，这时它是本机用户唯一能看到的提示。
  */
-interface ControlledHost {
+interface ControlledIndicator {
+    /** 被控会话开始时为对方名称，结束时为 null：显示、移除浮条。可以从任意线程调用。 */
+    fun onSessionChanged(peerName: String?)
+
+    /** 用户在浮条（或 Android 的通知）上点了“断开”，或在系统里停止了共享。 */
+    val disconnectRequests: Flow<Unit>
+}
+
+/**
+ * 宿主提供的被控能力（Android，ADR-026）：系统只给应用层开放接口的部分——共享屏幕的授权、无障碍注入、应用外的会话浮条。
+ * 桌面由原生引擎直接完成，不需要它。会话结束时（[onSessionChanged] 为 null）还要停止共享屏幕。
+ */
+interface ControlledHost : ControlledIndicator {
     /** 注入对方的键鼠；用户没有开启相应的系统服务时 [InputInjector.hasPermission] 为 false。 */
     val inputInjector: InputInjector
 
@@ -20,10 +32,4 @@ interface ControlledHost {
 
     /** 重新弹出系统的共享屏幕授权（用户上次点了取消）。 */
     fun requestScreenCapture()
-
-    /** 用户在应用之外要求结束会话：点了浮条或通知上的“断开”，或在系统里停止了共享。 */
-    val disconnectRequests: Flow<Unit>
-
-    /** 被控会话开始时为对方名称，结束时为 null：显示、移除浮条，结束时停止共享屏幕。可以从任意线程调用。 */
-    fun onSessionChanged(peerName: String?)
 }

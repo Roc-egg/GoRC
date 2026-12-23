@@ -36,9 +36,13 @@ enum class HandshakeStage {
 
 /** 握手结果。 */
 sealed interface HandshakeOutcome {
-    /** 双方完成 SPAKE2+、identity-proof 与被控端确认，得到可收发 Sealed 消息的会话。 */
+    /**
+     * 双方完成认证、identity-proof 与被控端确认，得到可收发 Sealed 消息的会话。
+     * [trusted] 为被控端是否信任本机：为 true 时以后可以免密连接（docs/03 §6.4）。
+     */
     class Established(
         val session: SecureSession,
+        val trusted: Boolean = false,
     ) : HandshakeOutcome
 
     /**
@@ -64,14 +68,49 @@ data class ApprovalRequest(
     val safetyNumber: String,
     /** 对方申请的权限；不含本机平台不支持的部分。 */
     val requested: Set<SessionPermission>,
+    /** 可以在确认窗口里选择“信任此设备”；已经信任的设备、或本机不保存信任关系时为 false。 */
+    val canTrust: Boolean = false,
+)
+
+/** 被控端用户同意了连接：授予的 [permissions]，以及是否信任对方、以后免密连接（docs/03 §6.4）。 */
+data class Approval(
+    val permissions: Set<SessionPermission>,
+    val trustDevice: Boolean = false,
 )
 
 /**
- * 被控端用户的确认：返回同意授予的权限，拒绝返回 null。超过 [HandshakeTimeouts.approvalMillis] 时调用会被取消，
- * 实现方应在取消时关闭窗口。只有在口令认证与 identity-proof 都通过后才会被调用（docs/03 §6.1）。
+ * 被控端用户的确认：拒绝返回 null。超过 [HandshakeTimeouts.approvalMillis] 时调用会被取消，实现方应在取消时关闭窗口。
+ * 只有在认证与 identity-proof 都通过后才会被调用（docs/03 §6.1）。
  */
 fun interface ApprovalPrompt {
-    suspend fun requestApproval(request: ApprovalRequest): Set<SessionPermission>?
+    suspend fun requestApproval(request: ApprovalRequest): Approval?
+}
+
+/** 被控端对一台信任设备的授权：[reviewed] 是用户在确认窗口里看过的权限，[granted] 是其中同意的（docs/03 §6.4）。 */
+data class TrustGrant(
+    val reviewed: Set<SessionPermission>,
+    val granted: Set<SessionPermission>,
+) {
+    /** 用户看过但没有同意的权限：不弹确认窗口时也不授予。 */
+    val declined: Set<SessionPermission> get() = reviewed - granted
+
+    /** 用户又确认了一次：这次看过的以这次的选择为准，没涉及的保持原样。 */
+    fun updated(
+        requested: Set<SessionPermission>,
+        allowed: Set<SessionPermission>,
+    ): TrustGrant = TrustGrant(reviewed + requested, (granted - requested) + (allowed intersect requested))
+}
+
+/** 被控端信任的主控端（docs/03 §6.4），由应用持久化。对端一律按身份公钥认定，不看它自报的名称与设备码。 */
+interface TrustedControllers {
+    /** 没有信任这个身份公钥时返回 null。 */
+    suspend fun find(publicKey: ByteArray): TrustGrant?
+
+    /** 保存（或更新）对 [peer] 的信任；没能保存时返回 false，此时不能告诉对方已被信任。 */
+    suspend fun remember(
+        peer: VerifiedPeer,
+        grant: TrustGrant,
+    ): Boolean
 }
 
 /** 协议里二进制字段一律 base64url 无填充（docs/03 §3）；解码时容忍误带的填充，非法输入返回 null。 */

@@ -67,7 +67,7 @@ class Spake2PlusTest {
         val record = Spake2Plus.register(crypto, "k7m2p9qx".encodeToByteArray())
         val context = Spake2Plus.context(crypto.randomBytes(16))
 
-        fun attempt(password: String): Pair<Spake2PlusResult?, Spake2PlusResult?> {
+        fun attempt(password: String): Pair<SharedSecrets?, SharedSecrets?> {
             val secrets = Spake2Plus.deriveProverSecrets(crypto, password.encodeToByteArray(), record.salt, record.params)
             val prover = Spake2PlusProver.start(crypto, context, ID_PROVER, ID_VERIFIER, secrets)
             val verifier = Spake2PlusVerifier.start(crypto, context, ID_PROVER, ID_VERIFIER, record)

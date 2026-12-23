@@ -26,14 +26,17 @@ import gorc.shared.generated.resources.connect_password_hint
 import gorc.shared.generated.resources.connect_password_label
 import gorc.shared.generated.resources.connect_password_submit
 import gorc.shared.generated.resources.connect_password_title
+import gorc.shared.generated.resources.connect_password_trust_refused
 import org.jetbrains.compose.resources.stringResource
 
 /**
  * 主控端输入对方临时密码（docs/01 §7.2）。密码只交给握手（SPAKE2+），不保存、不写日志。
+ * [trustRefused]：原本要免密连接、但对方没有信任本机，说明为什么又要输入密码。
  */
 @Composable
 internal fun PasswordDialog(
     deviceIdText: String,
+    trustRefused: Boolean,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -44,6 +47,7 @@ internal fun PasswordDialog(
         title = { Text(stringResource(Res.string.connect_password_title, deviceIdText)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (trustRefused) Text(stringResource(Res.string.connect_password_trust_refused))
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it.take(MAX_PASSWORD_LENGTH) },

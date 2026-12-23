@@ -53,7 +53,7 @@
     <string name="settings_relay_credential">中继密码</string>
     <string name="settings_relay_server_hint_own">可只自建中继，继续使用官方信令服务器。</string>
     <string name="settings_lan_only">仅局域网</string>
-    <string name="settings_lan_only_hint">不连接任何服务器，只与同一局域网内的设备互连；连接仍需临时密码。</string>
+    <string name="settings_lan_only_hint">不连接任何服务器，只与同一局域网内的设备互连；除信任的设备外，连接仍需临时密码。</string>
     <string name="settings_force_relay">强制中继</string>
     <string name="settings_force_relay_hint">向对方隐藏本机 IP 地址，延迟会增加。</string>
     <string name="settings_security_title">安全</string>
@@ -76,7 +76,7 @@
     <string name="home_input_off">对方只能查看，还不能操控本机</string>
     <string name="home_input_explain">开启“Go远程”无障碍服务后，对方才能点按和输入。服务只在被控会话中执行对方的操作，不读取屏幕内容。</string>
     <string name="home_input_enable">去开启</string>
-    <string name="home_connect_authenticating">正在验证密码…</string>
+    <string name="home_connect_authenticating">正在验证身份…</string>
     <string name="home_connect_awaiting_approval">等待对方接受…</string>
     <string name="home_connect_cancel">取消</string>
     <string name="home_connect_bad_password">密码错误，请向对方确认</string>
@@ -166,7 +166,7 @@
     <string name="share_lan_address">局域网地址：%1$s</string>
     <string name="share_password">临时密码：%1$s</string>
     <string name="settings_lan_direct">允许局域网发现与直连</string>
-    <string name="settings_lan_direct_hint">同一局域网内的设备可以发现本机并直接连接，不经过服务器；连接仍需临时密码。</string>
+    <string name="settings_lan_direct_hint">同一局域网内的设备可以发现本机并直接连接，不经过服务器；除信任的设备外，连接仍需临时密码。</string>
     <string name="approval_subtitle_lan">%1$s · 局域网 %2$s</string>
     <!-- 多显示器切换（docs/04 §7）：1 为主显示器，其余按桌面上从左到右 -->
     <string name="remote_displays">显示器</string>
@@ -175,4 +175,18 @@
     <string name="remote_nav_back">返回</string>
     <string name="remote_nav_home">主页</string>
     <string name="remote_nav_recents">最近任务</string>
+    <!-- 信任设备（docs/01 §7.3，ADR-027）。开关下的说明必须写清只对信任的设备生效，否则像是没有作用 -->
+    <string name="trusted_hosts_title">信任的设备</string>
+    <string name="trusted_nearby">在局域网内</string>
+    <string name="trusted_remove">移除</string>
+    <string name="connect_password_trust_refused">对方没有信任本机，或已取消信任，需要输入密码。</string>
+    <string name="approval_trust">信任此设备</string>
+    <string name="approval_trust_hint">以后它连接本机时不再需要密码，仍会先问你。</string>
+    <string name="settings_require_approval_hint">关闭后不再询问：有临时密码的人和信任的设备都能直接连接。不要把密码告诉陌生人。</string>
+    <string name="settings_require_approval_hint_screen">系统每次都会另外询问是否共享屏幕，应用无法跳过。</string>
+    <string name="settings_trusted_title">可以免密连接本机的设备</string>
+    <string name="settings_trusted_empty">还没有。对方用密码连接时，在确认窗口里勾选“信任此设备”即可添加。</string>
+    <string name="settings_trusted_add_needs_approval">要添加新设备，先打开“被控时需要我确认”，对方用密码连接时在确认窗口里勾选“信任此设备”。</string>
+    <string name="settings_trusted_last">%1$s · 上次连接 %2$s</string>
+    <string name="settings_trusted_revoke">取消信任</string>
 </resources>

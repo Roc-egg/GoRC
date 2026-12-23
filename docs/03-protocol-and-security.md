@@ -1,8 +1,8 @@
 # 协议与安全设计
 
 文档状态：协议 v1 草案（B0），B3 完成跨平台测试向量后冻结
-更新日期：2026-12-16
-关键决策：ADR-007（身份模型）、ADR-008（E2EE）、ADR-011（数据通道）、ADR-017（密码学实现）
+更新日期：2026-12-23
+关键决策：ADR-007（身份模型）、ADR-008（E2EE）、ADR-011（数据通道）、ADR-017（密码学实现）、ADR-027（信任设备）
 代码：`core/protocol`（消息定义与编解码）、`core/crypto`（口令规则、安全码、原语接口）
 
 ## 1. 安全目标与威胁模型
@@ -219,18 +219,33 @@ ciphertext = AES-256-GCM(k_方向, nonce, UTF-8(JSON(SealedBody)), AAD)
 - 认证后的第一条 Sealed 消息必须是 `identity-proof`：签名内容 `"GoRC-identity-v1" ‖ 0x00 ‖ SHA-256(TT)`，用各自的 Ed25519 身份私钥签名，对方用 `idProver` / `idVerifier` 验证。SPAKE2+ 只证明对方知道口令，这一步证明对方确实持有所声明的身份密钥。
 - 会话结束后立即清零 K_main、K_shared 与方向密钥。
 
-### 6.4 信任设备（V1.x）
+### 6.4 信任设备（ADR-027）
 
-一次口令会话成功且双方完成 `identity-proof` 后，被控端用户可选择“信任此设备”，双方保存对方公钥。之后可用 `method = trusted` 免密连接：
+**建立**：口令认证与双方的 `identity-proof` 都通过后，被控端用户可以在确认窗口里勾选“信任此设备”。被控端保存主控端的身份公钥与授权范围，并在 `accepted` 里回 `trusted = true`；主控端据此保存被控端的身份公钥、设备码与局域网地址。`accepted` 是加密的，网络上的攻击者无法伪造或撤销信任关系。
+
+**信任是单向的**：B 信任 A 控制自己，不代表 B 可以免密控制 A；反过来要在 A 上再确认一次。
+
+**免密连接**（`method = trusted`）：
 
 ```text
-C → S: connect {method=trusted, controller, ephemeral = eC（X25519 公钥）, nonceC}
-S → C: trust-reply {controlled, ephemeral = eS, sigS = Sign_S("GoRC-trust-v1" ‖ 转录)}
-C → S: trust-confirm {sigC = Sign_C("GoRC-trust-v1" ‖ 转录)}
-K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 trusted", 32)
+C → S: connect {method=trusted, controller, requested, ephemeral = eC}
+S → C: trust-reply {controlled, ephemeral = eS, signature = Sign_S("GoRC-trust-v1 controlled" ‖ 0x00 ‖ H)}
+C → S: trust-confirm {signature = Sign_C("GoRC-trust-v1 controller" ‖ 0x00 ‖ H)}
+
+转录 = "GoRC-trust-v1" ‖ sessionId（16 字节）‖ 主控端身份公钥（32）‖ 被控端身份公钥（32）‖ eC（65）‖ eS（65）
+H = SHA-256(转录)
+K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info = "GoRC-v1 trusted", 32)
 ```
 
-转录 = sessionId ‖ 双方身份公钥 ‖ eC ‖ eS ‖ nonceC。之后与 §6.3 相同。消息类型 `trust-reply`、`trust-confirm` 在实现该功能时加入 `PeerMessage`。
+- eC、eS 是每次连接新生成的 P-256 公钥，用完即清零（前向保密）；它们也保证两边的签名都不能重放，不需要另外的随机数。转录各项长度固定，拼接没有歧义。
+- 两边的签名用不同的标签，一方的签名不能反射回去当作另一方的。
+- 主控端先按**自己保存的**被控端公钥验证 `trust-reply`，通过后才签名；`lan-hello`、`presence` 给出的公钥与保存的不一致时不走免密连接。验签失败、临时公钥无效按 `SECURITY_VIOLATION` 处理。
+- 被控端没有信任该公钥时回 `reject {not_trusted}`，主控端改为询问临时密码。这条拒绝没有经过认证，主控端不因此删除保存的信任；只有口令连接成功、`accepted` 里 `trusted = false` 时才删除。
+- 之后与 §6.3 相同：转录哈希 H 代替 SHA-256(TT)，双方仍要交换 `identity-proof`（同时确认会话密钥一致）。
+- 不涉及口令，所以不计入 §7 的口令失败次数，口令锁定期间信任的设备仍可连接。
+- 任何人拿着某台设备的公钥都能从 `not_trusted` 看出它是否被信任，但冒充不了它；身份公钥只经信令服务器与局域网 `lan-hello` 出现，这一点接受。
+
+**授权范围**：被控端记住用户看过的权限（申请过的）与其中同意的。“被控时需要我确认”已关闭时（§8）不弹窗口，用户看过但没有同意的权限仍不授予；这样的连接没有经过用户，不改动记住的授权范围。关闭确认期间也不会建立新的信任：临时密码只用一次，不能因此换来以后一直免密。
 
 ### 6.5 安全码
 
@@ -267,6 +282,7 @@ K_shared = HKDF(ikm = X25519(eC, eS), salt = SHA-256(转录), info = "GoRC-v1 tr
 ## 8. 权限模型与被控端确认
 
 - 权限（`SessionPermission`）：`view`（必选）、`control`、`clipboard`、`file`、`audio`、`system`。主控端在 `connect.requested` 中申请，被控端在确认窗口中勾选，最终结果在 `accepted.granted` 中返回；会话中可经 `permissions` 控制消息收回。
+- **确认**：默认每次连接都要被控端用户点击接受。设置“被控时需要我确认”关闭后，通过认证（临时密码或信任的设备，§6.2、§6.4）与 `identity-proof` 的连接直接接受，授予申请的权限，信任的设备除去用户当时没有同意的（ADR-027）。此时临时密码是唯一的门槛，靠 §7 的长度、每次会话后更换与限速保证猜不中，但防不住用户把它告诉骗子，所以默认开启，设置页写明后果。跳过确认不影响被控浮条与一键断开。
 - **授权只在被控端执行**：被控端收到未授权的输入帧、剪贴板或文件数据时直接丢弃，不依赖主控端自觉。
 - 平台能力不支持的权限（如 iOS 被控的 `control`）在 `accepted` 中自动剔除，主控端据此显示“仅查看”。
 - 同一时间只允许一个主控端控制（V1）；第二个请求收到 `reject {busy}`。
@@ -387,7 +403,7 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
   ```
 
   之后双方每帧一条 `PeerMessage`，握手与 §6 完全相同。主控端以 `lan-hello.publicKey` 作为 SPAKE2+ 的 idVerifier；从发现列表发起时还要核对它的指纹与 TXT `fp` 一致，不一致说明这个地址上已不是所选设备，中止连接。
-- 信任：mDNS 记录与 `lan-hello` 都未经认证，局域网内的攻击者可以伪造或做中间人，但没有密码无法完成 SPAKE2+；identity-proof 与安全码的保证与经服务器时相同。对方声称的设备码未经服务器认证，被控端确认窗口显示主控端的局域网 IP 而不是设备码。
+- 信任：mDNS 记录与 `lan-hello` 都未经认证，局域网内的攻击者可以伪造或做中间人，但没有密码无法完成 SPAKE2+，冒充信任的设备也通不过验签（§6.4）；identity-proof 与安全码的保证与经服务器时相同。对方声称的设备码未经服务器认证，被控端确认窗口显示主控端的局域网 IP 而不是设备码。
 - 被控端限制：只接受私有网段、回环、链路本地来源（与 §5.1 明文 `ws://` 的地址规则相同）；同一 IP 每分钟最多 10 次新连接、同时最多 8 条；连接后 30 秒内没有收到 `connect` 即断开；单帧上限 64 KiB；口令锁定（§7）与经服务器的连接共用。每 15 秒 ping 一次，对方掉线时及时释放连接。
 - 主控端：每次连接尝试新开一条 WebSocket（建连与等待 `lan-hello` 各 5 秒超时；建连报错时隔 0.5 秒再试，最多 3 次，超时不重试——Wi-Fi 丢掉几个 ARP 广播就会让在线的设备瞬时“主机不可达”），握手失败或会话结束时关闭。输入设备码且发现列表里有同一设备码的设备时，优先走局域网直连；粘贴的连接信息同时含设备码与局域网地址时先试局域网，连不上再经服务器。
 - 会话层把对端地址抽象为 `PeerAddress`：经服务器 relay 时是服务器按已认证身份填写的设备码，局域网直连时是那一条 WebSocket 连接；`PeerHub` 按（地址, sessionId）分发。

@@ -53,7 +53,7 @@
     <string name="settings_relay_credential">Relay password</string>
     <string name="settings_relay_server_hint_own">You can host only your own relay and keep using the official signaling server.</string>
     <string name="settings_lan_only">LAN only</string>
-    <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect, still with the temporary password.</string>
+    <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect. Except for trusted devices, the temporary password is still required.</string>
     <string name="settings_force_relay">Always relay</string>
     <string name="settings_force_relay_hint">Hides your IP address from the partner. Adds latency.</string>
     <string name="settings_security_title">Security</string>
@@ -76,7 +76,7 @@
     <string name="home_input_off">The other side can view, but not control, this device</string>
     <string name="home_input_explain">Turn on the GoRC accessibility service to let the other side tap and type. It only carries out their actions during a session and never reads your screen.</string>
     <string name="home_input_enable">Turn on</string>
-    <string name="home_connect_authenticating">Verifying password…</string>
+    <string name="home_connect_authenticating">Verifying…</string>
     <string name="home_connect_awaiting_approval">Waiting for the partner to accept…</string>
     <string name="home_connect_cancel">Cancel</string>
     <string name="home_connect_bad_password">Wrong password. Please check with your partner.</string>
@@ -166,7 +166,7 @@
     <string name="share_lan_address">LAN address: %1$s</string>
     <string name="share_password">Temporary password: %1$s</string>
     <string name="settings_lan_direct">Allow LAN discovery and direct connections</string>
-    <string name="settings_lan_direct_hint">Devices on this network can find this device and connect directly, without a server. The temporary password is still required.</string>
+    <string name="settings_lan_direct_hint">Devices on this network can find this device and connect directly, without a server. Except for trusted devices, the temporary password is still required.</string>
     <string name="approval_subtitle_lan">%1$s · LAN %2$s</string>
     <!-- Display switching (docs/04 §7): 1 is the main display, the rest left to right -->
     <string name="remote_displays">Display</string>
@@ -175,4 +175,18 @@
     <string name="remote_nav_back">Back</string>
     <string name="remote_nav_home">Home</string>
     <string name="remote_nav_recents">Recents</string>
+    <!-- Trusted devices (docs/01 §7.3, ADR-027) -->
+    <string name="trusted_hosts_title">Trusted devices</string>
+    <string name="trusted_nearby">On this network</string>
+    <string name="trusted_remove">Remove</string>
+    <string name="connect_password_trust_refused">The other device doesn’t trust this one, or no longer does. A password is required.</string>
+    <string name="approval_trust">Trust this device</string>
+    <string name="approval_trust_hint">It won’t need a password next time. You’ll still be asked first.</string>
+    <string name="settings_require_approval_hint">When off, you won’t be asked: anyone with the temporary password and any trusted device can connect right away. Don’t share the password with strangers.</string>
+    <string name="settings_require_approval_hint_screen">The system also asks about screen sharing every time. Apps can’t skip that.</string>
+    <string name="settings_trusted_title">Devices that can connect without a password</string>
+    <string name="settings_trusted_empty">None yet. When a device connects with a password, select “Trust this device” in the request.</string>
+    <string name="settings_trusted_add_needs_approval">To add a device, turn on “Ask me before accepting a connection”, then select “Trust this device” when it connects with a password.</string>
+    <string name="settings_trusted_last">%1$s · Last connected %2$s</string>
+    <string name="settings_trusted_revoke">Stop trusting</string>
 </resources>

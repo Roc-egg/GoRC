@@ -8,6 +8,7 @@ import com.go.rc.core.log.Log
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.PeerMessage
+import com.go.rc.core.session.handshake.Approval
 import com.go.rc.core.session.handshake.ApprovalPrompt
 import com.go.rc.core.session.handshake.ApprovalRequest
 import com.go.rc.core.session.handshake.PeerAddress
@@ -99,10 +100,14 @@ internal class TemporaryPassword(
 /** 等待本机用户在确认窗口里作答的连接请求（docs/01 §8.4）。 */
 internal class PendingApproval(
     val request: ApprovalRequest,
-    private val answer: CompletableDeferred<Set<SessionPermission>?>,
+    private val answer: CompletableDeferred<Approval?>,
 ) {
-    fun accept(permissions: Set<SessionPermission>) {
-        answer.complete(permissions)
+    /** [trustDevice]：信任对方，以后免密连接（docs/03 §6.4）。 */
+    fun accept(
+        permissions: Set<SessionPermission>,
+        trustDevice: Boolean,
+    ) {
+        answer.complete(Approval(permissions, trustDevice))
     }
 
     fun decline() {
@@ -116,8 +121,8 @@ internal class ApprovalBridge : ApprovalPrompt {
 
     val pending: StateFlow<PendingApproval?> = mutablePending.asStateFlow()
 
-    override suspend fun requestApproval(request: ApprovalRequest): Set<SessionPermission>? {
-        val answer = CompletableDeferred<Set<SessionPermission>?>()
+    override suspend fun requestApproval(request: ApprovalRequest): Approval? {
+        val answer = CompletableDeferred<Approval?>()
         val pending = PendingApproval(request, answer)
         mutablePending.value = pending
         try {

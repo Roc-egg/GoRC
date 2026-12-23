@@ -36,7 +36,17 @@ internal class HandshakeEnv(
     val controlledKey: ByteArray,
 ) {
     val approvals = mutableListOf<ApprovalRequest>()
+
+    /** 确认窗口里的选择；缺省为同意全部申请的权限、不信任对方。 */
+    var answer: (ApprovalRequest) -> Approval? = { Approval(it.requested) }
+    val trust = MemoryTrust()
+
+    /** 用户关闭了“被控时需要我确认”。 */
+    var skipApproval = false
     var tamperNextSealed = false
+
+    /** 改写某一方发出的明文握手消息，模拟中间人或冒充者。 */
+    var rewrite: (PeerMessage) -> PeerMessage = { it }
     private val toController = MutableSharedFlow<PeerEnvelope>(extraBufferCapacity = 64)
     private val toControlled = MutableSharedFlow<PeerEnvelope>(extraBufferCapacity = 64)
 
@@ -53,8 +63,10 @@ internal class HandshakeEnv(
             passwordVerifier = { record },
             approval = { request ->
                 approvals += request
-                request.requested
+                answer(request)
             },
+            trust = trust,
+            skipApproval = { skipApproval },
         )
 
     private val controller =
@@ -67,7 +79,7 @@ internal class HandshakeEnv(
 
     /** 被控端在上一次握手失败后释放“忙”状态是异步的：遇到 busy 稍等重试。 */
     suspend fun connect(
-        password: String,
+        password: String?,
         requested: Set<SessionPermission> = setOf(SessionPermission.CONTROL_INPUT),
     ): HandshakeOutcome {
         repeat(BUSY_RETRIES) {
@@ -87,13 +99,29 @@ internal class HandshakeEnv(
                 tamperNextSealed = false
                 message.copy(ciphertext = flipFirstChar(message.ciphertext))
             } else {
-                message
+                rewrite(message)
             }
         val target = if (from == CONTROLLER_ID) toControlled else toController
         target.emit(PeerEnvelope(PeerAddress.Relay(from), delivered))
     }
 
     private fun flipFirstChar(text: String): String = (if (text[0] == 'A') 'B' else 'A') + text.substring(1)
+}
+
+/** 内存里的信任关系；按公钥内容比较。 */
+internal class MemoryTrust : TrustedControllers {
+    val grants = mutableMapOf<List<Byte>, TrustGrant>()
+    var canSave = true
+
+    override suspend fun find(publicKey: ByteArray): TrustGrant? = grants[publicKey.toList()]
+
+    override suspend fun remember(
+        peer: VerifiedPeer,
+        grant: TrustGrant,
+    ): Boolean {
+        if (canSave) grants[peer.publicKey.toList()] = grant
+        return canSave
+    }
 }
 
 private class MemoryTransport(

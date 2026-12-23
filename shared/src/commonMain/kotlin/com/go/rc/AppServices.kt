@@ -53,6 +53,9 @@ import com.go.rc.core.storage.platformSecretStore
 import com.go.rc.data.AssignedDeviceIdRepository
 import com.go.rc.data.RecentConnectionsRepository
 import com.go.rc.data.SettingsRepository
+import com.go.rc.data.TrustedDevices
+import com.go.rc.data.TrustedDevicesRepository
+import com.go.rc.data.TrustedHost
 import com.go.rc.ui.remote.remoteCursorDrawing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -74,8 +77,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 /** 原生引擎的加载结果，供设置页“关于”显示，也便于一眼看出安装包是否带上了引擎。 */
 internal sealed interface EngineStatus {
@@ -159,6 +160,10 @@ internal class AppServices(
 
     val settings = SettingsRepository(documents, secrets, toLog)
     val recentConnections = RecentConnectionsRepository(documents, toLog)
+    private val trust = TrustedDevicesRepository(documents, toLog)
+
+    /** 信任关系的两个方向（docs/03 §6.4）：信任了本机的设备，与本机信任的设备。 */
+    val trustedDevices: StateFlow<TrustedDevices> = trust.devices
 
     /** 信令连接、心跳与重连在这个作用域里运行，[close] 时取消。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -261,9 +266,21 @@ internal class AppServices(
 
     private val approvals = ApprovalBridge()
 
+    /** “被控时需要我确认”；设置读出来之前按“需要”处理。 */
+    private val requireApproval = MutableStateFlow(true)
+
     private val endpoint: ControlledEndpoint? =
         if (hub != null && crypto != null && localDevice != null && password != null && rtc != null) {
-            ControlledEndpoint(hub, crypto, localDevice, scope, password::currentVerifier, approvals)
+            ControlledEndpoint(
+                hub = hub,
+                crypto = crypto,
+                local = localDevice,
+                scope = scope,
+                passwordVerifier = password::currentVerifier,
+                approval = approvals,
+                trust = StoredTrustedControllers(trust),
+                skipApproval = { !requireApproval.value },
+            )
         } else {
             null
         }
@@ -302,6 +319,7 @@ internal class AppServices(
     private var lanPort: Int? = null
 
     init {
+        scope.launch { trust.load() }
         password?.refresh()
         if (lanNetwork != null && identity != null && crypto != null) {
             scope.launch {
@@ -340,12 +358,12 @@ internal class AppServices(
             scope.launch {
                 controlled.activeSession.collect { session ->
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
-                    environment.controlledHost?.onSessionChanged(session?.peer?.name)
+                    environment.controlledIndicator?.onSessionChanged(session?.peer?.name)
                     mutableControlledLink.value = session?.let(::openLink)
                 }
             }
-            environment.controlledHost?.let { host ->
-                scope.launch { host.disconnectRequests.collect { controlled.activeSession.value?.close() } }
+            environment.controlledIndicator?.let { indicator ->
+                scope.launch { indicator.disconnectRequests.collect { controlled.activeSession.value?.close() } }
             }
         }
     }
@@ -381,20 +399,78 @@ internal class AppServices(
     }
 
     /**
-     * 主控端握手（docs/01 §7.2）：[publicKey] 为 lookup 返回的对方身份公钥（base64url）。
+     * 主控端握手（docs/01 §7.2）：[publicKey] 为 lookup 返回的对方身份公钥（base64url）。免密连接时它必须就是保存的那个，
+     * 不同说明对方重置过身份（或服务器给了假的），按“没有信任”处理、由调用方改问密码。
      * 取消调用即放弃连接（会通知对方）。
      */
     suspend fun connect(
         target: DeviceId,
         publicKey: String,
-        password: String,
+        credential: Credential,
         viewOnly: Boolean,
         onStage: (HandshakeStage) -> Unit,
     ): HandshakeOutcome {
         val handshake = controller ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
-        val requested = if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
-        return withContext(Dispatchers.Default) { handshake.connect(PeerAddress.Relay(target), key, password, requested, onStage) }
+        if (!credential.accepts(key)) return HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.NOT_TRUSTED)
+        return withContext(Dispatchers.Default) {
+            handshake
+                .connect(PeerAddress.Relay(target), key, credential.password, requestedPermissions(viewOnly), onStage)
+                .also { rememberHost(it, deviceId = target, lanAddress = null) }
+        }
+    }
+
+    private fun requestedPermissions(viewOnly: Boolean): Set<SessionPermission> =
+        if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
+
+    private fun Credential.accepts(publicKey: ByteArray): Boolean =
+        this !is Credential.Trusted || decodePublicKey(host.publicKey)?.contentEquals(publicKey) == true
+
+    private val Credential.password: String? get() = (this as? Credential.Password)?.value
+
+    /**
+     * 按被控端这次的答复更新“信任的设备”（docs/03 §6.4）：信任就记下，没有信任就去掉旧记录。答复是加密会话里收到的，
+     * 不会被网络上的人伪造。
+     */
+    private suspend fun rememberHost(
+        outcome: HandshakeOutcome,
+        deviceId: DeviceId?,
+        lanAddress: LanAddress?,
+    ) {
+        if (outcome !is HandshakeOutcome.Established) return
+        val primitives = crypto ?: return
+        val peer = outcome.session.peer
+        val publicKey = encodePublicKey(peer.publicKey)
+        if (!outcome.trusted) {
+            trust.removeHost(publicKey)
+            return
+        }
+        trust.rememberHost(
+            TrustedHost(
+                publicKey = publicKey,
+                fingerprint = lanFingerprint(primitives.sha256(peer.publicKey)),
+                name = peer.name.take(MAX_TRUSTED_NAME_LENGTH),
+                platform = peer.platform,
+                deviceId = deviceId,
+                lanAddress = lanAddress?.toString(),
+                lastConnectedAtMillis = nowMillis(),
+            ),
+        )
+    }
+
+    /** 主控端：从“信任的设备”里移除。只是本机不再列出它，对方那边的信任要在对方的设置里取消。 */
+    fun forgetHost(host: TrustedHost) {
+        scope.launch { trust.removeHost(host.publicKey) }
+    }
+
+    /** 被控端：取消信任，对方再连接时必须输入临时密码。进行中的会话不受影响。 */
+    fun revokeController(publicKey: String) {
+        scope.launch { trust.removeController(publicKey) }
+    }
+
+    /** “被控时需要我确认”（docs/03 §8）。 */
+    fun applySecuritySettings(settings: AppSettings) {
+        requireApproval.value = settings.requireApproval
     }
 
     /** 首页显示的本机设备码与服务器连接状态。 */
@@ -495,12 +571,13 @@ internal class AppServices(
     /**
      * 主控端局域网直连（docs/03 §10）：连到 [target]、读出 `lan-hello`，在同一条连接上握手。
      * [expectedFingerprint] 来自发现列表：对方身份指纹与之不一致说明这个地址上已不是所选设备，按连不上处理。
+     * 免密连接时要求对方的完整公钥就是保存的那个，指纹只有 64 位，不足以认定身份。
      * 会话结束或握手失败时关闭连接。
      */
     suspend fun connectLan(
         target: LanAddress,
         expectedFingerprint: String?,
-        password: String,
+        credential: Credential,
         viewOnly: Boolean,
         onStage: (HandshakeStage) -> Unit,
     ): LanConnectResult {
@@ -518,7 +595,8 @@ internal class AppServices(
                 }
 
                 is LanOpenResult.Opened -> {
-                    connectOpened(transport, handshake, primitives, opened, expectedFingerprint, password, viewOnly, onStage)
+                    connectOpened(transport, handshake, primitives, opened, expectedFingerprint, credential, viewOnly, onStage)
+                        .also { if (it is LanConnectResult.Done) rememberHost(it.outcome, opened.hello.deviceId, target) }
                 }
             }
         }
@@ -530,19 +608,19 @@ internal class AppServices(
         primitives: CryptoProvider,
         opened: LanOpenResult.Opened,
         expectedFingerprint: String?,
-        password: String,
+        credential: Credential,
         viewOnly: Boolean,
         onStage: (HandshakeStage) -> Unit,
     ): LanConnectResult {
         var keepOpen = false
         try {
             val key = decodePublicKey(opened.hello.publicKey) ?: return LanConnectResult.Unreachable
-            if (expectedFingerprint != null && lanFingerprint(primitives.sha256(key)) != expectedFingerprint) {
+            val replaced = expectedFingerprint != null && lanFingerprint(primitives.sha256(key)) != expectedFingerprint
+            if (replaced || !credential.accepts(key)) {
                 Log.w(LOG_TAG) { "${opened.address} 上已不是所选的设备（身份指纹不一致）" }
                 return LanConnectResult.Unreachable
             }
-            val requested = if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
-            val outcome = handshake.connect(opened.address, key, password, requested, onStage)
+            val outcome = handshake.connect(opened.address, key, credential.password, requestedPermissions(viewOnly), onStage)
             if (outcome is HandshakeOutcome.Established) {
                 keepOpen = true
                 scope.launch {
@@ -562,7 +640,7 @@ internal class AppServices(
     suspend fun lookup(target: DeviceId): LookupResult = signal?.lookup(target) ?: LookupResult.NotConnected
 
     fun close() {
-        environment.controlledHost?.onSessionChanged(null)
+        environment.controlledIndicator?.onSessionChanged(null)
         hub?.close()
         lanNetwork?.close()
         password?.close()
@@ -643,20 +721,6 @@ internal class AppServices(
                     }
                 LocalDeviceStatus(deviceId, connection)
             }
-        }
-
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun encodePublicKey(key: ByteArray): String = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(key)
-
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun decodePublicKey(text: String): ByteArray? =
-        try {
-            Base64.UrlSafe
-                .withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
-                .decode(text)
-                .takeIf { it.size == 32 }
-        } catch (_: IllegalArgumentException) {
-            null
         }
 
     private companion object {
