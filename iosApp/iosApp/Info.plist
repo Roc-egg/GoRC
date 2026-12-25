@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- 共享屏幕时切到别的应用，采集与连接要继续（iOS 27 起，ADR-032）；只在共享期间生效。 -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>screen-capture</string>
+	</array>
+	<!-- 主应用与屏幕广播扩展共用的钥匙串访问组，不含团队前缀；前缀在重签后会变，代码运行时再取（ADR-022、ADR-031）。 -->
+	<key>GorcKeychainGroup</key>
+	<string>$(GORC_KEYCHAIN_GROUP)</string>
 	<!-- 允许 ProMotion 屏幕以 120Hz 渲染远程画面。 -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>

@@ -7,8 +7,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,19 +19,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.go.rc.core.protocol.realtime.KeyModifiers
 import com.go.rc.core.session.link.InputSender
+import com.go.rc.ui.components.IconAction
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.ic_back
+import gorc.shared.generated.resources.ic_home
+import gorc.shared.generated.resources.ic_recents
 import gorc.shared.generated.resources.remote_nav_back
 import gorc.shared.generated.resources.remote_nav_home
 import gorc.shared.generated.resources.remote_nav_recents
-import gorc.shared.generated.resources.remote_special_keys
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -109,24 +114,24 @@ private const val MAX_BUFFER = 256
 
 private fun sentinelValue() = TextFieldValue(SENTINEL, selection = TextRange(SENTINEL.length))
 
-/** 特殊按键菜单（docs/01 §8.2）：系统组合键与输入法打不出来的功能键。 */
+/** 特殊按键菜单（docs/01 §8.2）：系统组合键与输入法打不出来的功能键。放在按钮所在的 Box 里，菜单贴着按钮弹出。 */
 @Composable
-internal fun SpecialKeysButton(input: InputSender) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { expanded = true }) { Text(stringResource(Res.string.remote_special_keys)) }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            SPECIAL_KEY_GROUPS.forEachIndexed { index, group ->
-                if (index > 0) HorizontalDivider()
-                group.forEach { key ->
-                    DropdownMenuItem(
-                        text = { Text(key.label) },
-                        onClick = {
-                            input.combo(*key.usages)
-                            expanded = false
-                        },
-                    )
-                }
+internal fun SpecialKeysMenu(
+    input: InputSender,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        SPECIAL_KEY_GROUPS.forEachIndexed { index, group ->
+            if (index > 0) HorizontalDivider()
+            group.forEach { key ->
+                DropdownMenuItem(
+                    text = { Text(key.label) },
+                    onClick = {
+                        input.combo(*key.usages)
+                        onDismiss()
+                    },
+                )
             }
         }
     }
@@ -134,10 +139,20 @@ internal fun SpecialKeysButton(input: InputSender) {
 
 /** 控制 Android 时的系统导航：发键盘上对应的键，被控端把它们换成系统操作（docs/02 §3.1）。 */
 @Composable
-internal fun AndroidNavigationButtons(input: InputSender) {
-    TextButton(onClick = { input.combo(KEY_ESCAPE) }) { Text(stringResource(Res.string.remote_nav_back)) }
-    TextButton(onClick = { input.combo(KEY_LEFT_META) }) { Text(stringResource(Res.string.remote_nav_home)) }
-    TextButton(onClick = { input.combo(KEY_LEFT_ALT, KEY_TAB) }) { Text(stringResource(Res.string.remote_nav_recents)) }
+internal fun AndroidNavigationButtons(
+    input: InputSender,
+    size: Dp = 36.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    IconAction(Res.drawable.ic_back, stringResource(Res.string.remote_nav_back), { input.combo(KEY_ESCAPE) }, size = size, tint = tint)
+    IconAction(Res.drawable.ic_home, stringResource(Res.string.remote_nav_home), { input.combo(KEY_LEFT_META) }, size = size, tint = tint)
+    IconAction(
+        Res.drawable.ic_recents,
+        stringResource(Res.string.remote_nav_recents),
+        { input.combo(KEY_LEFT_ALT, KEY_TAB) },
+        size = size,
+        tint = tint,
+    )
 }
 
 /** 依次按下 [usages]（修饰键在前），再倒序抬起；修饰键位图随之更新（docs/03 §9.3 的 `Key.modifiers`）。 */

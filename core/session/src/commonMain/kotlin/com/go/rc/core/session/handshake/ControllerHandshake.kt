@@ -307,7 +307,7 @@ class ControllerHandshake(
     }
 
     private fun PeerMessage.Reject.toOutcome(): HandshakeOutcome.Failed =
-        HandshakeOutcome.Failed(CloseReason.REJECTED, reason, retryAfterSeconds)
+        HandshakeOutcome.Failed(CloseReason.REJECTED, reason, retryAfterSeconds, movedTo)
 
     /** 一次连接尝试中需要在失败时清理的状态。 */
     private class Attempt(

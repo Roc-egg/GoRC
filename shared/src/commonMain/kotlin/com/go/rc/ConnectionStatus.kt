@@ -5,7 +5,7 @@ import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.signal.LanAddress
 
-/** 首页“允许远程控制本机”卡片上的服务器连接状态（docs/01 §8.1）。 */
+/** 页面顶部显示的服务器连接状态（docs/01 §8.1）。 */
 internal enum class ServerConnection {
     /** 没有内置服务器，用户也没填（ADR-020：官方域名未定期间的默认情况）。 */
     NOT_CONFIGURED,
@@ -48,6 +48,11 @@ internal sealed interface ConnectStatus {
 
     /** 认证通过，等待对方点击接受。 */
     data object AwaitingApproval : ConnectStatus {
+        override val inProgress: Boolean get() = true
+    }
+
+    /** 握手完成，正在建立加密的媒体连接；连上后切换到会话页。 */
+    data object Negotiating : ConnectStatus {
         override val inProgress: Boolean get() = true
     }
 

@@ -1,5 +1,10 @@
 package com.go.rc.desktop
 
+import androidx.compose.runtime.remember
+import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -12,6 +17,8 @@ import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
+import org.jetbrains.skia.Image
+import java.awt.Dimension
 import java.awt.DisplayMode
 import java.awt.GraphicsEnvironment
 import java.io.File
@@ -44,12 +51,50 @@ fun main() {
             onCloseRequest = ::exitApplication,
             title = environment.profile?.let { "Go远程（$it）" } ?: "Go远程",
             state = rememberWindowState(width = 1120.dp, height = 720.dp),
+            icon = remember { windowIcon() },
         ) {
-            App(environment)
+            val hosted =
+                remember {
+                    window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    if (environment.platform == DevicePlatform.MACOS) environment.inUnifiedWindow(window) else environment
+                }
+            App(hosted)
         }
         ControlledFloatingBar(indicator)
     }
 }
+
+/**
+ * macOS：界面铺到标题栏下面，标题栏透明、不显示标题文字，只留左上角三个按钮（docs/01 §8）；标题栏仍可以拖动窗口。
+ * 深浅色由应用自己的设置决定，窗口外观要跟着变，否则按钮与系统菜单仍按系统的颜色显示。
+ * 这几个是 AWT 的公开客户端属性，不支持的系统会忽略。Windows 保留系统标题栏。
+ */
+private fun AppEnvironment.inUnifiedWindow(window: ComposeWindow): AppEnvironment {
+    val root = window.rootPane
+    root.putClientProperty("apple.awt.fullWindowContent", true)
+    root.putClientProperty("apple.awt.transparentTitleBar", true)
+    root.putClientProperty("apple.awt.windowTitleVisible", false)
+    return copy(
+        windowControlsWidth = MAC_WINDOW_CONTROLS_WIDTH,
+        onAppearanceChange = { dark, _ ->
+            root.putClientProperty("apple.awt.windowAppearance", if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")
+        },
+    )
+}
+
+/** 窗口与任务栏图标（design/branding/export-icons.py 导出）。安装包的图标另在 build.gradle.kts 里指定。 */
+private fun windowIcon(): Painter? =
+    object {}
+        .javaClass
+        .getResourceAsStream("/gorc-icon.png")
+        ?.use { BitmapPainter(Image.makeFromEncoded(it.readBytes()).toComposeImageBitmap()) }
+
+/** 关闭、最小化、全屏三个按钮连同两侧留白的宽度（dp）。 */
+private const val MAC_WINDOW_CONTROLS_WIDTH = 62
+
+/** 再窄的话首页的设备码与输入框放不下。 */
+private const val MIN_WINDOW_WIDTH = 400
+private const val MIN_WINDOW_HEIGHT = 560
 
 /**
  * 本机多开的配置名（docs/02 §8）：系统属性 `gorc.profile` 或环境变量 `GORC_PROFILE`，

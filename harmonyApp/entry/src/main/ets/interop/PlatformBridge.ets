@@ -1,13 +1,14 @@
 // 共享 Kotlin 代码要用、却只有 ArkTS 接口的系统能力（docs/02 §3.3）：局域网发现（mDNS 只有 ArkTS 接口）、写剪贴板、
-// 设备名与屏幕刷新率。Index.ets 创建一个实例交给 MainArkUIViewController，Kotlin 侧（shared 的 ohosMain）在 ArkTS
+// 设备名、屏幕刷新率、状态栏颜色与共享屏幕时的长时任务。Index.ets 创建一个实例交给 MainArkUIViewController，Kotlin 侧（shared 的 ohosMain）在 ArkTS
 // 主线程上调用这些方法；回调也都在主线程上。
 //
 // 读剪贴板需要受限权限 READ_PASTEBOARD（或用户点系统的“粘贴”安全控件），这里不读：主控端只把对方复制的文本写进本机，
 // 本机的文本经软键盘自带的粘贴输入给对方（docs/03 §9.4）。
-import { mdns } from '@kit.NetworkKit';
+import { connection, mdns } from '@kit.NetworkKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
-import { common } from '@kit.AbilityKit';
-import { display } from '@kit.ArkUI';
+import { common, wantAgent } from '@kit.AbilityKit';
+import { display, window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -28,6 +29,7 @@ class LanServiceRecord {
 export class PlatformBridge {
   private context: common.UIAbilityContext;
   private discovery: mdns.DiscoveryService | undefined = undefined;
+  private advertised: mdns.LocalServiceInfo | undefined = undefined;
   private decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
 
   constructor(context: common.UIAbilityContext) {
@@ -46,6 +48,17 @@ export class PlatformBridge {
     } catch (e) {
       return 0;
     }
+  }
+
+  /**
+   * 状态栏与导航条上时间、图标的颜色：界面可以不跟随系统的深浅色（docs/01 §8.5），由共享界面告诉这里用黑还是白。
+   */
+  setSystemBarContent(color: string): void {
+    window.getLastWindow(this.context).then((win: window.Window) =>
+      win.setWindowSystemBarProperties({ statusBarContentColor: color, navigationBarContentColor: color })
+    ).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'system bar color failed: %{public}d', e.code);
+    });
   }
 
   /**
@@ -100,6 +113,98 @@ export class PlatformBridge {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'lan browsing stop failed: %{public}d', (e as BusinessError).code);
     }
+  }
+
+  /**
+   * 在局域网里发布本机，让别的设备看得到它在（txt 为 TXT 记录的 JSON，注明本机不能被控）；没有监听端口。
+   * 内容变化时再次调用即更新。
+   */
+  startLanAdvertising(name: string, port: string, txt: string): void {
+    this.stopLanAdvertising();
+    const attributes: Array<mdns.ServiceAttribute> = [];
+    const encoder = new util.TextEncoder();
+    for (const entry of Object.entries(JSON.parse(txt) as Record<string, string>)) {
+      // 空值不发布（对方按缺省处理）：encodeInto 对空字符串返回 undefined，不能当成数组用。
+      if (entry[1].length === 0) {
+        continue;
+      }
+      attributes.push({ key: entry[0], value: Array.from(encoder.encodeInto(entry[1])) });
+    }
+    const info: mdns.LocalServiceInfo = {
+      serviceType: SERVICE_TYPE,
+      serviceName: name,
+      port: Number(port),
+      serviceAttribute: attributes
+    };
+    this.advertised = info;
+    // 参数不合要求时是同步抛出：发布失败只是别人看不到本机，不能让应用退出。
+    try {
+      mdns.addLocalService(this.context, info).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'lan advertising failed: %{public}d', e.code);
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'lan advertising failed: %{public}d', (e as BusinessError).code);
+    }
+  }
+
+  stopLanAdvertising(): void {
+    const info = this.advertised;
+    this.advertised = undefined;
+    if (info === undefined) {
+      return;
+    }
+    mdns.removeLocalService(this.context, info).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'lan advertising stop failed: %{public}d', e.code);
+    });
+  }
+
+  /**
+   * 本机在局域网里的 IPv4 地址；不在 Wi-Fi 或有线网络上时为空字符串（蜂窝网络的地址别人连不上）。
+   */
+  lanAddress(): string {
+    try {
+      const net = connection.getDefaultNetSync();
+      const bearers = connection.getNetCapabilitiesSync(net).bearerTypes;
+      if (!bearers.includes(connection.NetBearType.BEARER_WIFI) && !bearers.includes(connection.NetBearType.BEARER_ETHERNET)) {
+        return '';
+      }
+      for (const link of connection.getConnectionPropertiesSync(net).linkAddresses) {
+        const address = link.address.address;
+        if (address.length > 0 && !address.includes(':')) {
+          return address;
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'lan address unavailable: %{public}d', (e as BusinessError).code);
+    }
+    return '';
+  }
+
+  /**
+   * 开始共享屏幕后申请长时任务（录制类型，系统规定录屏退后台用它）：用户切到别的应用时画面与连接才不会被挂起。
+   * 系统要求此时已经在采集，所以在用户允许共享之后调用。
+   */
+  startScreenShareTask(): void {
+    const info: wantAgent.WantAgentInfo = {
+      wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name }],
+      actionType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 0,
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    };
+    wantAgent.getWantAgent(info)
+      .then((agent) => backgroundTaskManager.startBackgroundRunning(this.context, ['audioRecording'], agent))
+      .then(() => {
+        hilog.info(DOMAIN, TAG, 'screen share task started');
+      })
+      .catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'screen share task failed: %{public}d', e.code);
+      });
+  }
+
+  stopScreenShareTask(): void {
+    backgroundTaskManager.stopBackgroundRunning(this.context).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'screen share task stop failed: %{public}d', e.code);
+    });
   }
 
   /** 把对方复制的文本写进本机剪贴板（写不需要权限）。失败只记错误码，内容不进日志。 */

@@ -2,10 +2,13 @@ package com.go.rc
 
 import com.go.rc.controlled.ControlledHost
 import com.go.rc.controlled.ControlledIndicator
+import com.go.rc.controlled.ScreenShareHost
+import com.go.rc.controlled.SharingProcess
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.session.link.ClipboardAccess
 import com.go.rc.core.signal.LanNetwork
 import com.go.rc.core.storage.AppDirectories
+import com.go.rc.core.storage.DocumentStore
 
 /**
  * 宿主传给共享界面的运行环境。平台与目录只能由宿主取得（Android 的 Context、鸿蒙的应用上下文、iOS 的沙箱），
@@ -44,8 +47,14 @@ data class AppEnvironment(
     val lanNetwork: LanNetwork? = null,
     /** 宿主提供的被控能力（Android）；为 null 时用原生引擎的实现（桌面），或本机不能被控。 */
     val controlledHost: ControlledHost? = null,
-    /** 应用窗口之外的被控提示：Android 就是 [controlledHost]，桌面单独提供；不能被控的平台为 null。 */
-    val controlledIndicator: ControlledIndicator? = controlledHost,
+    /** 每次会话都要系统授权共享屏幕的平台：Android 就是 [controlledHost]，鸿蒙与 iOS 27 起单独提供；其他平台为 null。 */
+    val screenShareHost: ScreenShareHost? = controlledHost,
+    /** 文档存储；为 null 时按 [directories] 创建。iOS 的主应用与广播扩展要共用一部分文档，由宿主提供（ADR-031）。 */
+    val documents: DocumentStore? = null,
+    /** 被控会话可能由另一个进程接手（iOS 的广播扩展，ADR-032）；其他平台、以及装法不支持扩展时为 null。 */
+    val sharingProcess: SharingProcess? = null,
+    /** 应用窗口之外的被控提示：Android、鸿蒙、iOS 就是 [screenShareHost]，桌面单独提供；不能被控的平台为 null。 */
+    val controlledIndicator: ControlledIndicator? = screenShareHost,
     /**
      * 开发联调：启动后按这段连接信息（与首页“粘贴”的格式相同）自动发起连接，省得在模拟器里手动输入。
      * 只由开发时的启动参数提供（iOS 为启动环境变量 GORC_DEBUG_CONNECT，普通用户无法设置），正式使用为 null。
@@ -68,4 +77,15 @@ data class AppEnvironment(
      * 而不是换一种存法绕过去（docs/02 §3.6）。
      */
     val secureContext: Boolean = true,
+    /**
+     * 左上角被系统窗口按钮（关闭、最小化、全屏）占用的宽度，单位 dp。macOS 桌面的界面铺到标题栏下面，顶部一条要让开它们；
+     * 其他平台为 0。
+     */
+    val windowControlsWidth: Int = 0,
+    /**
+     * 界面用深色还是浅色变化时调用（设置里可以不跟随系统，docs/01 §8.5；触屏的会话页总是深色）。宿主据此换状态栏图标、
+     * 标题栏的颜色，否则浅色图标会叠在浅色界面上看不见。followsSystem 为 true 时现在就是系统的样子，宿主应撤掉自己的
+     * 指定，否则之后系统切换深浅色时界面收不到（iOS 由同一个设置决定两者）。
+     */
+    val onAppearanceChange: ((dark: Boolean, followsSystem: Boolean) -> Unit)? = null,
 )

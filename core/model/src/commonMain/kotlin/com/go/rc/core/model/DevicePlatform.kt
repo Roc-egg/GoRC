@@ -69,12 +69,12 @@ val DevicePlatform.capabilities: PlatformCapabilities
                 )
             }
 
-            // V1.0 只做主控端。系统支持 AVScreenCapture 采集和第三方输入注入，被控端推迟到 V1.0 之后（ADR-021），
-            // 上线时两项一起改为 true，并同步 docs/01 §4。
+            // 被控时只共享画面（AVScreenCapture，ADR-031）。注入输入要受限权限与上架审核（ADR-013、ADR-021），落实后再把
+            // canAcceptInput 改为 true，并同步 docs/01 §4。
             DevicePlatform.HARMONY_OS -> {
                 PlatformCapabilities(
                     canControlOthers = true,
-                    canShareScreen = false,
+                    canShareScreen = true,
                     canAcceptInput = false,
                     canRunUnattended = false,
                     supportsLanDiscovery = true,

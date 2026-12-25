@@ -43,6 +43,9 @@ internal class HandshakeEnv(
 
     /** 用户关闭了“被控时需要我确认”。 */
     var skipApproval = false
+
+    /** 设置后，被控端把接受了的会话交给另一个进程（ADR-032），返回对方应当重连的端口。 */
+    var handOver: ((VerifiedPeer, Approval) -> Int?)? = null
     var tamperNextSealed = false
 
     /** 改写某一方发出的明文握手消息，模拟中间人或冒充者。 */
@@ -69,6 +72,22 @@ internal class HandshakeEnv(
             skipApproval = { skipApproval },
         )
 
+    /** 交出会话的那个进程；与 [endpoint] 用同一个身份，启用后代替它接受连接。 */
+    val handingOver =
+        ControlledEndpoint(
+            hub = controlledHub,
+            crypto = crypto,
+            local = LocalDevice(controlledIdentity, "被控端", DevicePlatform.IOS) { CONTROLLED_ID },
+            scope = scope,
+            passwordVerifier = { record },
+            approval = { request ->
+                approvals += request
+                answer(request)
+            },
+            trust = trust,
+            handOver = { peer, approval -> checkNotNull(handOver)(peer, approval) },
+        )
+
     private val controller =
         ControllerHandshake(
             hub = controllerHub,
@@ -84,7 +103,7 @@ internal class HandshakeEnv(
     ): HandshakeOutcome {
         repeat(BUSY_RETRIES) {
             val outcome = controller.connect(PeerAddress.Relay(CONTROLLED_ID), controlledKey, password, requested)
-            if (outcome !is HandshakeOutcome.Failed || outcome.rejectReason != RejectReason.BUSY) return outcome
+            if (outcome !is HandshakeOutcome.Failed || outcome.rejectReason != RejectReason.BUSY || outcome.movedTo != null) return outcome
             delay(BUSY_RETRY_DELAY_MILLIS)
         }
         error("被控端一直处于忙状态")

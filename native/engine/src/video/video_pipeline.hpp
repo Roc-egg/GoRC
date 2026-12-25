@@ -82,6 +82,13 @@ int startVideoSource(const SenderOptions &options, EncodedFrameSink sink, std::u
 /** 屏幕采集权限（engine.h 的 gorc_screen_capture_permission）。 */
 int screenCapturePermission(bool request);
 
+/** 结束本次会话的屏幕共享（engine.h 的 gorc_screen_capture_stop）；只有鸿蒙实现，见 api/peer.cpp。 */
+int stopScreenCapture();
+
+/** iOS 宿主送来的画面（engine.h 的 gorc_screen_feed_set_state、gorc_screen_frame_submit）；只有 iOS 实现。 */
+int setScreenFeedState(int state);
+int submitScreenFrame(void *pixelBuffer, int orientation);
+
 /** 帧没有采集时间戳（对端没有协商 abs-capture-time）。 */
 constexpr int64_t kNoCaptureTime = std::numeric_limits<int64_t>::min();
 

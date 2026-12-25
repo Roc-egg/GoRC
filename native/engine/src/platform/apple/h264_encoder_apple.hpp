@@ -32,6 +32,9 @@ public:
     /** 编码中更改预期帧率（码控按它分配每帧的比特）。 */
     void setFrameRate(int fps);
 
+    /** 等已提交的帧全部编完输出：画面静止后没有后续帧推着走，编码器可能攒着最后几帧不给。 */
+    void flush();
+
     int width() const { return width_; }
     int height() const { return height_; }
 

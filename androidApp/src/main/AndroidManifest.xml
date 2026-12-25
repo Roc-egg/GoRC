@@ -22,10 +22,12 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.GoRC">
+        <!-- singleTask：点会话通知、再次点图标都回到同一个界面。每个界面各有一套监听与会话，开出两份会抢同一个端口。 -->
         <activity
             android:name=".android.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize|density|uiMode"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

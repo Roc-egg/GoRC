@@ -3,6 +3,7 @@ package com.go.rc.data
 import com.go.rc.core.log.LogSink
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.DocumentStore
 import com.go.rc.core.storage.VersionedStore
 import kotlinx.serialization.Serializable
@@ -17,12 +18,14 @@ data class RecentConnection(
     val lastPath: ConnectionPath,
     /** 上次连接成功的时间，Unix 毫秒。 */
     val lastConnectedAtMillis: Long,
+    /** 对方的平台，用来选图标；早期记录没有。 */
+    val platform: DevicePlatform? = null,
 )
 
 /**
  * 最近连接列表，按时间从新到旧，同一设备只保留一条，最多 [MAX_ENTRIES] 条，存文档 `recent-connections`（版本 1）。
  *
- * 会话建立后由会话层调用 [record]（B4 起）；B1 只负责持久化与展示。
+ * 主控端连上（知道走的是哪种链路）后由界面调用 [record]；只记知道设备码的，局域网里没有设备码的设备认不出下次是不是同一台。
  */
 internal class RecentConnectionsRepository(
     documents: DocumentStore,

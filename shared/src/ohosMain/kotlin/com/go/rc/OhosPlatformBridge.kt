@@ -14,17 +14,23 @@ import com.go.rc.core.signal.LanAdvertisement
 import com.go.rc.core.signal.LanDevice
 import com.go.rc.core.signal.LanInbound
 import com.go.rc.core.signal.LanNetwork
+import com.go.rc.core.signal.LanSignalServer
 import com.go.rc.core.signal.LanTxt
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -32,7 +38,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import platform.ArkTS.ArkTS_Napi_NativeModule.napi_value
 
 /**
- * harmonyApp 的 `PlatformBridge.ets`（docs/02 §3.3）：只有 ArkTS 接口的系统能力——mDNS 浏览、写剪贴板、设备名与刷新率。
+ * harmonyApp 的 `PlatformBridge.ets`（docs/02 §3.3）：只有 ArkTS 接口的系统能力——mDNS、写剪贴板、设备名、刷新率、
+ * 状态栏颜色与共享屏幕时的长时任务。
  * napi 只能在 ArkTS 主线程（也是 Compose 与 Dispatchers.Main 的线程）上调用：[call] 要求调用方已在主线程，
  * 别的线程经 [post] 转过去。
  */
@@ -53,6 +60,12 @@ internal class OhosPlatformBridge(
 
     /** 默认屏幕刷新率（Hz）；取不到时为 null。只在主线程调用。 */
     fun displayRefreshRate(): Int? = target.call("displayRefreshRate").asInt()?.takeIf { it > 0 }
+
+    /** 本机的局域网 IPv4 地址；不在局域网里时为 null。只在主线程调用。 */
+    fun lanAddress(): String? = target.call("lanAddress").asString()?.takeIf { it.isNotEmpty() }
+
+    /** 状态栏与导航条的图标改用适合深色（或浅色）界面的颜色。 */
+    fun setSystemBarDark(dark: Boolean) = post { call("setSystemBarContent", (if (dark) "#FFFFFF" else "#000000").nApiValue()) }
 
     fun call(
         name: String,
@@ -84,8 +97,9 @@ internal class OhosClipboard(
 }
 
 /**
- * 鸿蒙主控端的局域网发现（B8，ADR-024）：系统 mDNS（ArkTS 的 `@ohos.net.mdns`）浏览 `_gorc._tcp`，ArkTS 解析出地址、端口
- * 与 TXT 后以 JSON 交回，这里按 [LanTxt] 校验。只浏览不发布、不监听（鸿蒙被控在 V1.0 之后，ADR-021）。
+ * 鸿蒙的局域网发现与直连（ADR-024、ADR-031）：系统 mDNS（ArkTS 的 `@ohos.net.mdns`）浏览 `_gorc._tcp`，ArkTS 解析出地址、端口
+ * 与 TXT 后以 JSON 交回，这里按 [LanTxt] 校验。被控时由 [LanSignalServer] 监听 `/v1/lan`（与桌面、Android 共用），发布也用
+ * 系统 mDNS。
  * 设备表只在主线程上读写。
  */
 internal class OhosLanNetwork(
@@ -99,18 +113,48 @@ internal class OhosLanNetwork(
 
     override val devices: StateFlow<List<LanDevice>> = mutableDevices.asStateFlow()
 
-    override val canListen: Boolean = false
+    private val server = LanSignalServer()
+
+    /** 地址只能在主线程上问系统，由 [advertise] 起的协程定时更新。 */
+    private val address = MutableStateFlow<String?>(null)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var addressRefresh: Job? = null
 
     override suspend fun startServer(
         preferredPort: Int,
         onConnection: suspend (LanInbound) -> Unit,
-    ): Int? = null
+    ): Int? {
+        val port = server.start(preferredPort, onConnection) ?: return null
+        withContext(Dispatchers.Main) {
+            address.value = bridge.lanAddress()
+            addressRefresh?.cancel()
+            addressRefresh =
+                scope.launch {
+                    while (isActive) {
+                        delay(ADDRESS_REFRESH_MILLIS)
+                        address.value = bridge.lanAddress()
+                    }
+                }
+        }
+        return port
+    }
 
-    override suspend fun stopServer() = Unit
+    override suspend fun stopServer() {
+        withContext(Dispatchers.Main) {
+            addressRefresh?.cancel()
+            addressRefresh = null
+            address.value = null
+        }
+        server.stop()
+    }
 
-    override suspend fun advertise(advertisement: LanAdvertisement) = Unit
+    override suspend fun advertise(advertisement: LanAdvertisement) {
+        val txt = JsonObject(LanTxt.encode(advertisement).mapValues { (_, value) -> JsonPrimitive(value) }).toString()
+        val name = advertisement.name.ifBlank { "GoRC" }
+        bridge.post { call("startLanAdvertising", name.nApiValue(), advertisement.port.toString().nApiValue(), txt.nApiValue()) }
+    }
 
-    override suspend fun stopAdvertising() = Unit
+    override suspend fun stopAdvertising() = bridge.post { call("stopLanAdvertising") }
 
     override suspend fun startBrowsing() {
         withContext(Dispatchers.Main) {
@@ -125,11 +169,15 @@ internal class OhosLanNetwork(
     }
 
     /** 主控端不监听，不需要本机地址。 */
-    override fun primaryAddress(): String? = null
+    override fun primaryAddress(): String? = address.value
 
     override fun close() {
+        // 停止监听要挂起，放到不随本对象取消的协程里做完。
+        CoroutineScope(Dispatchers.Default).launch { server.stop() }
         bridge.post {
+            addressRefresh?.cancel()
             call("stopLanBrowsing")
+            call("stopLanAdvertising")
             onFound?.dispose()
             onLost?.dispose()
             onFound = null
@@ -162,3 +210,5 @@ internal class OhosLanNetwork(
         mutableDevices.value = found.values.sortedBy { it.name }
     }
 }
+
+private const val ADDRESS_REFRESH_MILLIS = 5_000L

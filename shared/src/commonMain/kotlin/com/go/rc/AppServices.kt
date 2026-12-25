@@ -32,6 +32,7 @@ import com.go.rc.core.session.handshake.MultiPeerTransport
 import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerHub
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.handshake.TrustGrant
 import com.go.rc.core.session.link.LocalCapabilities
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.KtorSignalTransport
@@ -53,6 +54,7 @@ import com.go.rc.core.storage.platformSecretStore
 import com.go.rc.data.AssignedDeviceIdRepository
 import com.go.rc.data.RecentConnectionsRepository
 import com.go.rc.data.SettingsRepository
+import com.go.rc.data.TrustedController
 import com.go.rc.data.TrustedDevices
 import com.go.rc.data.TrustedDevicesRepository
 import com.go.rc.data.TrustedHost
@@ -152,7 +154,7 @@ internal class AppServices(
     private val nativeEngine: NativeEngine? = engineLoad.first
     val engine: EngineStatus = engineLoad.second
 
-    private val documents = platformDocumentStore(environment.directories)
+    private val documents = environment.documents ?: platformDocumentStore(environment.directories)
     private val secrets =
         platformSecretStore(environment.directories).let { store ->
             environment.profile?.let { ProfileSecretStore(store, it) } ?: store
@@ -254,17 +256,23 @@ internal class AppServices(
 
     /**
      * 本机现在能否被控：平台允许（docs/01 §4 的能力矩阵），而且本机引擎已经实现了屏幕采集——不支持的平台查询采集权限
-     * 得到 null。iOS 的被控在 B9 后续，在那之前首页不显示“允许远程控制本机”栏（docs/06 §1：不留半成品入口），
+     * 得到 null，首页不显示本机卡片（docs/06 §1：不留半成品入口），
      * 否则别人按设备码连过来、本机也点了允许，却永远等不到画面。
      */
     val canBeControlled: Boolean =
         environment.platform.capabilities.canShareScreen && rtc?.screenCapturePermission(request = false) != null
 
-    /** 首页的临时密码；本机不能被控（Web、鸿蒙、还没做被控的 iOS）或原语不可用时为 null。 */
+    /** 首页的临时密码；本机不能被控（Web、重签后没有带上共享钥匙串的旧版 iOS）或原语不可用时为 null。 */
     private val password: TemporaryPassword? =
         if (crypto != null && canBeControlled) TemporaryPassword(crypto, scope) else null
 
     private val approvals = ApprovalBridge()
+
+    /** 主应用已经接受、等着重连过来的主控端；只在 iOS 的广播扩展里用到。 */
+    private val expected = ExpectedController()
+
+    /** 正在等的主控端的身份公钥。 */
+    val expectedController: StateFlow<String?> = expected.publicKey
 
     /** “被控时需要我确认”；设置读出来之前按“需要”处理。 */
     private val requireApproval = MutableStateFlow(true)
@@ -278,8 +286,18 @@ internal class AppServices(
                 scope = scope,
                 passwordVerifier = password::currentVerifier,
                 approval = approvals,
-                trust = StoredTrustedControllers(trust),
-                skipApproval = { !requireApproval.value },
+                trust = ExpectingControllers(StoredTrustedControllers(trust), expected),
+                skipApproval = { key -> expected.consume(encodePublicKey(key)) || !requireApproval.value },
+                handOver =
+                    environment.sharingProcess?.takeIf { it.handsOver }?.let { process ->
+                        { peer, approval ->
+                            process.handOver(
+                                encodePublicKey(peer.publicKey),
+                                approval.permissions,
+                                relayed = peer.address is PeerAddress.Relay,
+                            )
+                        }
+                    },
             )
         } else {
             null
@@ -318,6 +336,21 @@ internal class AppServices(
     private val lanMutex = Mutex()
     private var lanPort: Int? = null
 
+    /** 不能被控的设备是否正在发布“本机在”（ADR-030）。 */
+    private var lanPresence = false
+
+    /** 另一个进程正在以本机的身份共享屏幕（[yieldToSharing]）。 */
+    private var sharingElsewhere = false
+
+    private val mutableTrustOffer = MutableStateFlow<TrustedController?>(null)
+
+    /** 刚结束的被控会话没有经过确认窗口、也没有信任对方：首页问一次要不要信任（ADR-029）。 */
+    val trustOffer: StateFlow<TrustedController?> = mutableTrustOffer.asStateFlow()
+
+    /** 正在被控的、还没有信任的设备，会话结束后用来询问。 */
+    private var visitor: TrustedController? = null
+
+    // 协程在这里启动后立即在别的线程上运行：它们用到的属性必须都声明在前面，否则可能读到还没初始化的 null。
     init {
         scope.launch { trust.load() }
         password?.refresh()
@@ -360,6 +393,8 @@ internal class AppServices(
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
                     environment.controlledIndicator?.onSessionChanged(session?.peer?.name)
                     mutableControlledLink.value = session?.let(::openLink)
+                    if (session == null) rtc?.stopScreenCapture()
+                    offerTrust(session)
                 }
             }
             environment.controlledIndicator?.let { indicator ->
@@ -414,9 +449,13 @@ internal class AppServices(
         val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         if (!credential.accepts(key)) return HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.NOT_TRUSTED)
         return withContext(Dispatchers.Default) {
-            handshake
-                .connect(PeerAddress.Relay(target), key, credential.password, requestedPermissions(viewOnly), onStage)
-                .also { rememberHost(it, deviceId = target, lanAddress = null) }
+            val first = handshake.connect(PeerAddress.Relay(target), key, credential.password, requestedPermissions(viewOnly), onStage)
+            followHandOver(first) {
+                // 接手的进程用同一个身份登录后，同一设备码才会指向它。
+                val online = lookup(target) as? LookupResult.Online
+                if (online?.publicKey != publicKey) return@followHandOver null
+                handshake.connect(PeerAddress.Relay(target), key, password = null, requestedPermissions(viewOnly)) { }
+            }.also { rememberHost(it, deviceId = target, lanAddress = null) }
         }
     }
 
@@ -424,13 +463,17 @@ internal class AppServices(
         if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
 
     private fun Credential.accepts(publicKey: ByteArray): Boolean =
-        this !is Credential.Trusted || decodePublicKey(host.publicKey)?.contentEquals(publicKey) == true
+        when (this) {
+            is Credential.Password -> true
+            is Credential.Trusted -> host.publicKey == encodePublicKey(publicKey)
+            is Credential.Approved -> this.publicKey == encodePublicKey(publicKey)
+        }
 
     private val Credential.password: String? get() = (this as? Credential.Password)?.value
 
     /**
-     * 按被控端这次的答复更新“信任的设备”（docs/03 §6.4）：信任就记下，没有信任就去掉旧记录。答复是加密会话里收到的，
-     * 不会被网络上的人伪造。
+     * 按被控端这次的答复更新记录（docs/03 §6.4）：对方信任本机时记为已确认；没有信任也记下它的公钥，以后先试免密，
+     * 对方在会话结束后才点了信任也能直接连上（ADR-029）。答复是加密会话里收到的，不会被网络上的人伪造。
      */
     private suspend fun rememberHost(
         outcome: HandshakeOutcome,
@@ -440,20 +483,17 @@ internal class AppServices(
         if (outcome !is HandshakeOutcome.Established) return
         val primitives = crypto ?: return
         val peer = outcome.session.peer
-        val publicKey = encodePublicKey(peer.publicKey)
-        if (!outcome.trusted) {
-            trust.removeHost(publicKey)
-            return
-        }
         trust.rememberHost(
             TrustedHost(
-                publicKey = publicKey,
+                publicKey = encodePublicKey(peer.publicKey),
                 fingerprint = lanFingerprint(primitives.sha256(peer.publicKey)),
                 name = peer.name.take(MAX_TRUSTED_NAME_LENGTH),
                 platform = peer.platform,
-                deviceId = deviceId,
+                // 局域网里对方自报的设备码未经认证：没有确认过信任的设备不记，免得冒用别人的设备码、顶掉那台设备的记录。
+                deviceId = deviceId.takeIf { outcome.trusted || lanAddress == null },
                 lanAddress = lanAddress?.toString(),
                 lastConnectedAtMillis = nowMillis(),
+                confirmed = outcome.trusted,
             ),
         )
     }
@@ -466,6 +506,50 @@ internal class AppServices(
     /** 被控端：取消信任，对方再连接时必须输入临时密码。进行中的会话不受影响。 */
     fun revokeController(publicKey: String) {
         scope.launch { trust.removeController(publicKey) }
+    }
+
+    /** 被控会话开始（[session]）与结束（null）时调用。 */
+    private suspend fun offerTrust(session: SecureSession?) {
+        if (session == null) {
+            // 有确认窗口时用户当时就能勾选，没有勾就是不想信任，不再追问；设置里仍可以补上。
+            mutableTrustOffer.value = visitor.takeIf { !requireApproval.value }
+            visitor = null
+            return
+        }
+        mutableTrustOffer.value = null
+        val publicKey = encodePublicKey(session.peer.publicKey)
+        if (trust.controller(publicKey) != null) {
+            visitor = null
+            return
+        }
+        val controller =
+            TrustedController(
+                publicKey = publicKey,
+                name = session.peer.name.take(MAX_TRUSTED_NAME_LENGTH),
+                platform = session.peer.platform,
+                reviewed = session.requested,
+                granted = session.granted,
+                lastConnectedAtMillis = nowMillis(),
+            )
+        visitor = controller
+        trust.noteRecentController(controller)
+    }
+
+    /**
+     * 事后信任一台最近控制过本机的设备（ADR-029）。被控期间不处理：对方的键鼠也能点到这个按钮，自己给自己长期的免密权限。
+     */
+    fun trustController(controller: TrustedController) {
+        if (controlledSession.value != null) return
+        scope.launch {
+            val recent = trust.load().recentControllers.firstOrNull { it.publicKey == controller.publicKey } ?: return@launch
+            if (trust.rememberController(recent) && mutableTrustOffer.value?.publicKey == controller.publicKey) {
+                mutableTrustOffer.value = null
+            }
+        }
+    }
+
+    fun dismissTrustOffer() {
+        mutableTrustOffer.value = null
     }
 
     /** “被控时需要我确认”（docs/03 §8）。 */
@@ -500,7 +584,49 @@ internal class AppServices(
         if (mode == signalMode.value) return
         signalMode.value = mode
         Log.i(LOG_TAG) { "信令模式：${mode::class.simpleName}" }
-        if (mode is SignalMode.Enabled) signal?.start(mode.address) else signal?.stop()
+        connectSignal()
+    }
+
+    private fun connectSignal() {
+        val mode = signalMode.value
+        if (mode is SignalMode.Enabled && !sharingElsewhere) signal?.start(mode.address) else signal?.stop()
+    }
+
+    /**
+     * iOS 的广播扩展开始（[active]）或结束共享时调用（ADR-031）。扩展用的是同一个设备身份：同时连服务器会互相顶掉，
+     * 局域网里也会出现两条记录，所以共享期间主应用让开。结束后重新读取信任的设备，扩展里可能新增过。
+     */
+    fun yieldToSharing(
+        active: Boolean,
+        settings: AppSettings,
+    ) {
+        if (sharingElsewhere == active) return
+        sharingElsewhere = active
+        connectSignal()
+        applyLanSettings(settings)
+        if (!active) scope.launch { trust.reload() }
+    }
+
+    /** 广播扩展里：主应用让用户接受了这个主控端，它马上会重连过来。 */
+    fun expectController(
+        publicKey: String,
+        permissions: Set<SessionPermission>,
+    ) = expected.expect(publicKey, TrustGrant(permissions, permissions))
+
+    /** 广播扩展刚启动时：先只监听局域网，暂不连服务器。 */
+    suspend fun prepareExtension() {
+        val settings = settings.load()
+        applySecuritySettings(settings)
+        applyLanSettings(settings)
+    }
+
+    /** 广播扩展里：主应用改了设置或信任的设备，重新读取并生效。 */
+    suspend fun reloadStored() {
+        val settings = settings.load()
+        trust.reload()
+        applySecuritySettings(settings)
+        applySignalSettings(settings)
+        applyLanSettings(settings)
     }
 
     /**
@@ -508,9 +634,13 @@ internal class AppServices(
      * 设置没变时什么也不做。
      */
     fun applyLanSettings(settings: AppSettings) {
-        val network = lanNetwork?.takeIf { it.canListen } ?: return
+        val network = lanNetwork ?: return
         val transport = lan ?: return
-        val enabled = settings.lanDirect && endpoint != null
+        if (!network.canListen || endpoint == null) {
+            applyLanPresence(network, settings.lanDirect && !sharingElsewhere)
+            return
+        }
+        val enabled = settings.lanDirect && !sharingElsewhere
         scope.launch {
             lanMutex.withLock {
                 val running = lanPort != null
@@ -534,6 +664,37 @@ internal class AppServices(
         }
     }
 
+    /**
+     * 本机不能被控时只发布“本机在”：别人的列表里看得到它，并注明不能被控（ADR-030）。没有监听任何端口，
+     * 端口号只是 mDNS 记录必须有的一项。
+     */
+    private fun applyLanPresence(
+        network: LanNetwork,
+        enabled: Boolean,
+    ) {
+        scope.launch {
+            lanMutex.withLock {
+                if (enabled == lanPresence) return@withLock
+                lanPresence = enabled
+                if (!enabled) {
+                    network.stopAdvertising()
+                    return@withLock
+                }
+                val fingerprint = ownFingerprint.value ?: ownFingerprint.first { it != null } ?: return@withLock
+                network.advertise(
+                    LanAdvertisement(
+                        port = LanAddress.DEFAULT_PORT,
+                        name = deviceName,
+                        platform = environment.platform,
+                        fingerprint = fingerprint,
+                        deviceId = null,
+                        controllable = false,
+                    ),
+                )
+            }
+        }
+    }
+
     /** 发布内容（设备码在连上服务器后才有）变化时重新发布。调用方持有 [lanMutex]。 */
     private suspend fun advertiseLocked() {
         val network = lanNetwork ?: return
@@ -546,6 +707,7 @@ internal class AppServices(
                 platform = environment.platform,
                 fingerprint = fingerprint,
                 deviceId = signal?.deviceId?.value,
+                acceptsInput = environment.platform.capabilities.canAcceptInput,
             ),
         )
     }
@@ -581,22 +743,56 @@ internal class AppServices(
         viewOnly: Boolean,
         onStage: (HandshakeStage) -> Unit,
     ): LanConnectResult {
-        val transport = lan ?: return LanConnectResult.Unreachable
-        val handshake = controller ?: return LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR))
-        val primitives = crypto ?: return LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR))
         return withContext(Dispatchers.Default) {
-            when (val opened = transport.open(target)) {
-                LanOpenResult.Unreachable -> {
-                    LanConnectResult.Unreachable
+            val first = openLan(target, expectedFingerprint, credential, viewOnly, onStage)
+            if (first !is LanOpened) return@withContext first.result
+            val outcome =
+                followHandOver(first.outcome) { port ->
+                    val moved = LanAddress(target.host, port)
+                    (openLan(moved, expectedFingerprint, Credential.Approved(first.publicKey), viewOnly) { } as? LanOpened)?.outcome
                 }
+            rememberHost(outcome, first.deviceId, target)
+            LanConnectResult.Done(outcome)
+        }
+    }
 
-                LanOpenResult.Incompatible -> {
-                    LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.PROTOCOL_UNSUPPORTED))
-                }
+    /** 连一次局域网地址的结果：[LanOpened] 为已经握手（不论成败）并知道对方是谁。 */
+    private open class LanAttempt(
+        val result: LanConnectResult,
+    )
 
-                is LanOpenResult.Opened -> {
-                    connectOpened(transport, handshake, primitives, opened, expectedFingerprint, credential, viewOnly, onStage)
-                        .also { if (it is LanConnectResult.Done) rememberHost(it.outcome, opened.hello.deviceId, target) }
+    private class LanOpened(
+        val outcome: HandshakeOutcome,
+        val publicKey: String,
+        val deviceId: DeviceId?,
+    ) : LanAttempt(LanConnectResult.Done(outcome))
+
+    private suspend fun openLan(
+        target: LanAddress,
+        expectedFingerprint: String?,
+        credential: Credential,
+        viewOnly: Boolean,
+        onStage: (HandshakeStage) -> Unit,
+    ): LanAttempt {
+        val transport = lan ?: return LanAttempt(LanConnectResult.Unreachable)
+        val failed = LanAttempt(LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)))
+        val handshake = controller ?: return failed
+        val primitives = crypto ?: return failed
+        return when (val opened = transport.open(target)) {
+            LanOpenResult.Unreachable -> {
+                LanAttempt(LanConnectResult.Unreachable)
+            }
+
+            LanOpenResult.Incompatible -> {
+                LanAttempt(LanConnectResult.Done(HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.PROTOCOL_UNSUPPORTED)))
+            }
+
+            is LanOpenResult.Opened -> {
+                val result = connectOpened(transport, handshake, primitives, opened, expectedFingerprint, credential, viewOnly, onStage)
+                if (result is LanConnectResult.Done) {
+                    LanOpened(result.outcome, opened.hello.publicKey, opened.hello.deviceId)
+                } else {
+                    LanAttempt(result)
                 }
             }
         }

@@ -52,6 +52,8 @@ internal class NativeRtcEngine(
 
     override fun screenCapturePermission(request: Boolean): Boolean? = engine.screenCapturePermission(request)
 
+    override fun stopScreenCapture() = engine.stopScreenCapture()
+
     override val inputInjector: InputInjector? by lazy { engine.input?.let(::NativeInputInjector) }
 
     override val cursorReader: CursorReader? by lazy { engine.cursor?.let(::NativeCursorReader) }

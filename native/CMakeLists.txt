@@ -114,20 +114,25 @@ elseif(WIN32)
     # 缺失时视频接口返回 GORC_ERR_NOT_SUPPORTED，引擎 DLL 照常加载，其余功能不受影响。
     target_link_options(gorc_engine PRIVATE "/DELAYLOAD:mfplat.dll")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    # iOS 只做主控端（B8；被控在 B9 用广播扩展）：与 macOS 共用 VideoToolbox + AVSampleBufferDisplayLayer 的接收。
+    # 与 macOS 共用 VideoToolbox + AVSampleBufferDisplayLayer 的接收与 H.264 编码；画面由宿主送入（ADR-032）。
     enable_language(OBJCXX)
-    target_sources(gorc_engine PRIVATE
-        engine/src/platform/video_source_unsupported.cpp
+    set(GORC_IOS_VIDEO_SOURCES
+        engine/src/platform/apple/h264_encoder_apple.mm
+        engine/src/platform/apple/video_source_ios.mm
         engine/src/platform/apple/video_renderer_apple.mm)
+    target_sources(gorc_engine PRIVATE ${GORC_IOS_VIDEO_SOURCES})
     # -fmodules：对象文件里带上自动链接的框架（LC_LINKER_OPTION），静态库进了 Shared.framework 后，Xcode 链接应用时
     # 自动链接 VideoToolbox 等框架，工程里不用再加设置。
-    set_source_files_properties(engine/src/platform/apple/video_renderer_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fmodules;-fcxx-modules")
+    set_source_files_properties(${GORC_IOS_VIDEO_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fmodules;-fcxx-modules")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    # 鸿蒙 V1.0 只做主控端（ADR-021）：OH_VideoDecoder 解码直接输出到画面组件 XComponent 的 OHNativeWindow。
+    # 主控：OH_VideoDecoder 解码直接输出到画面组件 XComponent 的 OHNativeWindow；
+    # 被控（只共享画面，ADR-031）：AVScreenCapture → OH_NativeImage → GPU 缩放 → OH_VideoEncoder 的输入窗口。
     target_sources(gorc_engine PRIVATE
-        engine/src/platform/video_source_unsupported.cpp
+        engine/src/platform/ohos/screen_share_ohos.cpp
+        engine/src/platform/ohos/video_source_ohos.cpp
         engine/src/platform/ohos/video_renderer_ohos.cpp)
-    target_link_libraries(gorc_engine PRIVATE native_media_codecbase native_media_core native_media_vdec native_window)
+    target_link_libraries(gorc_engine PRIVATE native_media_codecbase native_media_core native_media_vdec native_media_venc
+        native_window native_image native_avscreen_capture native_display_manager EGL GLESv3)
 elseif(ANDROID)
     # 主控（B8）：AMediaCodec 解码直接输出到画面组件的 Surface；被控（B9，ADR-026）：MediaProjection 的虚拟显示器
     # 直接画进 AMediaCodec 的输入 Surface，MediaProjection 只有 Java 接口，经 screen_capture_jni 调用。

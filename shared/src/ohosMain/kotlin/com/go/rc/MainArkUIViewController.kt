@@ -43,6 +43,8 @@ fun MainArkUIViewController(
             deviceName = platform.deviceName(),
             clipboard = OhosClipboard(platform),
             lanNetwork = OhosLanNetwork(platform),
+            screenShareHost = OhosScreenShareHost(platform),
+            onAppearanceChange = { dark, _ -> platform.setSystemBarDark(dark) },
         )
     return ComposeArkUIViewController(env) { App(environment) }
 }

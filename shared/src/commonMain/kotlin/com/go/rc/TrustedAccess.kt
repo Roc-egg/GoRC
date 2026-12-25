@@ -23,6 +23,11 @@ internal sealed interface Credential {
     class Trusted(
         val host: TrustedHost,
     ) : Credential
+
+    /** 对方刚刚同意、换了一个进程接手会话（ADR-032）：同样免密，只认刚才那个身份公钥。 */
+    class Approved(
+        val publicKey: String,
+    ) : Credential
 }
 
 /** 被控端握手用的信任关系，读写存储里的记录（docs/03 §6.4）。 */
