@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.go.rc.controlled.SharingApproval
@@ -54,9 +55,14 @@ import com.go.rc.ui.settings.SettingsScreen
 import com.go.rc.ui.shell.AppShell
 import com.go.rc.ui.shell.Destination
 import com.go.rc.ui.theme.GoRcTheme
+import com.go.rc.ui.update.UpdateControls
+import com.go.rc.ui.update.UpdateDialog
+import com.go.rc.update.UpdateState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
@@ -71,6 +77,12 @@ private const val SIGNAL_APPLY_DEBOUNCE_MILLIS = 800L
 
 /** 握手完成后最多在首页等媒体连接这么久；连上了立即切到会话页，不会为了动画多等。 */
 private const val HANDOFF_MILLIS = 1_500L
+
+/** 启动后先让连接服务器、发现设备完成，再检查更新。 */
+private const val UPDATE_FIRST_CHECK_MILLIS = 8_000L
+private const val UPDATE_INTERVAL_MILLIS = 24 * 3_600_000L
+
+private val NoUpdates: StateFlow<UpdateState> = MutableStateFlow(UpdateState.Idle)
 
 /**
  * 六端共享的应用根界面；各平台宿主只负责创建窗口，并把平台与应用目录通过 [environment] 传进来。
@@ -152,6 +164,21 @@ fun App(
         // 以后加了新的就会漏掉，要重启应用才起作用。
         LaunchedEffect(services, settings, settingsLoaded) {
             if (settingsLoaded) services.applySecuritySettings(settings)
+        }
+        // 检查更新（ADR-037）：启动后稍等一会儿查一次，之后每天一次。“仅局域网”承诺不连任何服务器，不自动检查。
+        val updates = services.updates
+        val updateState by (updates?.state ?: NoUpdates).collectAsState()
+        var updatePrompt by remember { mutableStateOf(false) }
+        val autoCheck = settingsLoaded && settings.autoCheckUpdate && !settings.lanOnly
+        LaunchedEffect(updates, autoCheck) {
+            if (updates == null || !autoCheck) return@LaunchedEffect
+            delay(UPDATE_FIRST_CHECK_MILLIS)
+            while (true) {
+                updates.check(quiet = true)
+                val found = (updates.state.value as? UpdateState.Available)?.update
+                if (found != null && found.version.toString() != settings.skippedUpdate) updatePrompt = true
+                delay(UPDATE_INTERVAL_MILLIS)
+            }
         }
         val visibleDevices by services.lanDevices.collectAsState()
         // 只作主控端的设备只在列表里显示；找地址、认设备时都不考虑它们，否则会去连一个没有监听的端口。
@@ -543,7 +570,7 @@ fun App(
                                     services.engine,
                                     onRunSelfTest = services::runConnectionSelfTest,
                                     onChange = { settings = it },
-                                    // 不能被控的平台没有需要确认的连接，不显示“安全”分组。
+                                    // 不能被控的平台没有需要确认的连接，不显示“安全”与“信任的设备”分组。
                                     trustedControllers = trustedDevices.controllers.takeIf { canBeControlled },
                                     recentControllers = trustedDevices.recentControllers,
                                     // 被控期间不能添加：对方也能点到这个按钮（ADR-029）。
@@ -561,6 +588,15 @@ fun App(
                                             val state by unlock.state.collectAsState()
                                             AutoUnlockControls(state, unlock::enable, unlock::disable)
                                         },
+                                    updates =
+                                        updates?.let { manager ->
+                                            UpdateControls(updateState, onCheck = {
+                                                scope.launch {
+                                                    manager.check(quiet = false)
+                                                    updatePrompt = manager.state.value is UpdateState.Available
+                                                }
+                                            }, onShow = { updatePrompt = true }, blocked = controlledSession != null)
+                                        },
                                     modifier = contentModifier,
                                 )
                             }
@@ -576,6 +612,25 @@ fun App(
                 trustRefused = prompt.trustRefused,
                 onSubmit = { password -> authenticate(prompt, password) },
                 onDismiss = { passwordPrompt = null },
+            )
+        }
+        // 正在远程（无论哪一端）时不弹：主控端会挡住画面，被控端对方也点得到。
+        if (updatePrompt && activeSession == null && controlledSession == null) {
+            val uriHandler = LocalUriHandler.current
+            UpdateDialog(
+                updateState,
+                environment.platform,
+                onStart = { updates?.start() },
+                onOpenPage = {
+                    uriHandler.openUri(it)
+                    updatePrompt = false
+                },
+                onCancelDownload = { updates?.cancel() },
+                onSkip = {
+                    settings = settings.copy(skippedUpdate = it.version.toString())
+                    updatePrompt = false
+                },
+                onDismiss = { updatePrompt = false },
             )
         }
         pendingApproval?.let { pending -> ApprovalDialog(pending, environment.platform) }

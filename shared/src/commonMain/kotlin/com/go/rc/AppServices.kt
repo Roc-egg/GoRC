@@ -47,6 +47,7 @@ import com.go.rc.core.signal.SignalFailure
 import com.go.rc.core.signal.SignalState
 import com.go.rc.core.signal.ktorSignalTransport
 import com.go.rc.core.signal.lanFingerprint
+import com.go.rc.core.signal.platformHttpClient
 import com.go.rc.core.signal.platformLanNetwork
 import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.core.storage.RollingFileLogSink
@@ -60,6 +61,11 @@ import com.go.rc.data.TrustedDevices
 import com.go.rc.data.TrustedDevicesRepository
 import com.go.rc.data.TrustedHost
 import com.go.rc.ui.remote.remoteCursorDrawing
+import com.go.rc.update.AppVersion
+import com.go.rc.update.DeployedVersion
+import com.go.rc.update.GitHubReleases
+import com.go.rc.update.HttpPackageDownloader
+import com.go.rc.update.UpdateManager
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.privacy_default_text
 import kotlinx.coroutines.CancellationException
@@ -335,6 +341,20 @@ internal class AppServices(
     /** 自动解锁（ADR-035）；本机不支持时为 null，设置里不显示。 */
     val autoUnlock: AutoUnlock? =
         rtc?.sessionUnlock?.let { system -> AutoUnlock(system, secrets, { key -> trust.controller(key) != null }, scope) }
+
+    /** 检查与安装更新（ADR-037）；没有配置发布地址的构建为 null。 */
+    val updates: UpdateManager? = createUpdateManager()
+
+    private fun createUpdateManager(): UpdateManager? {
+        val current = AppVersion.parse(BuildInfo.VERSION_NAME) ?: return null
+        environment.webUpdate?.let { web ->
+            return UpdateManager(DeployedVersion(web.deployedVersion), null, null, current, web.reload, scope)
+        }
+        if (BuildInfo.RELEASES_URL.isEmpty()) return null
+        val http = platformHttpClient()
+        val downloader = crypto?.let { primitives -> HttpPackageDownloader(http, { primitives.sha256(it) }, Dispatchers.Default) }
+        return UpdateManager(GitHubReleases(http, BuildInfo.RELEASES_URL), environment.updateInstaller, downloader, current, null, scope)
+    }
 
     /** 正在被控的会话（被控提示条）。 */
     val controlledSession: StateFlow<SecureSession?> = endpoint?.activeSession ?: MutableStateFlow(null)
