@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Go远程（GoRC，包名 `com.go.rc`）：开源、端到端加密的六端远程控制（Android / iOS / HarmonyOS / Windows / macOS / Web）。
+Go远程（GoRC，包名 `com.go.rc`）：开源、端到端加密的跨平台远程控制（Android / iOS / HarmonyOS / Windows / macOS / Linux / Web）。
 
 ## 开工前必读
 
