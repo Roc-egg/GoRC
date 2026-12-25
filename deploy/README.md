@@ -20,35 +20,29 @@
 
 ## 2. 安装
 
-**得到安装包** `GoRC-<版本>-server.tar.gz`：v0.2.0 及更早的 [Release](https://github.com/Roc-egg/GoRC/releases) 里没有它，要在有 JDK 的开发机上用源码打包：
+在服务器上运行（换成自己的域名），脚本会从 GitHub 下载最新版本（v0.3.0 起）的安装包：
 
 ```bash
-tools/server/package-server.sh                                  # 产物在 build/server/
-scp build/server/GoRC-*-server.tar.gz root@<服务器IP>:
-```
-
-**在服务器上安装**（换成自己的域名）：
-
-```bash
-tar xzf GoRC-*-server.tar.gz
-sudo ./GoRC-*-server/deploy/gorc-server.sh install --domain gorc.example.com
+curl -fsSLO https://raw.githubusercontent.com/Roc-egg/GoRC/main/deploy/gorc-server.sh
+sudo bash gorc-server.sh install --domain gorc.example.com
 ```
 
 没有域名，或域名没有备案时，直接用公网 IP：
 
 ```bash
-sudo ./GoRC-*-server/deploy/gorc-server.sh install --ip
+sudo bash gorc-server.sh install --ip
 ```
 
 证书由 Let's Encrypt 签给这个 IP，有效期约 6 天，自动续期，所以 80 端口要一直放行。下文的域名都换成这个 IP。
 
 脚本会依次核对域名解析、安装 Docker（没有时）、生成密钥、放行防火墙、启动服务、申请证书。中途失败时按提示处理，再运行同一条命令即可，密钥和设备码不会变。
 
-以后的 Release 带有安装包时，不用打包和上传，直接在服务器上运行：
+**服务器连不上 GitHub，或要用自己改过的版本**：先得到安装包 `GoRC-<版本>-server.tar.gz`，从 [Release](https://github.com/Roc-egg/GoRC/releases/latest) 下载，或在有 JDK 的开发机上用 `tools/server/package-server.sh` 打包（产物在 `build/server/`），再上传到服务器安装：
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Roc-egg/GoRC/main/deploy/gorc-server.sh
-sudo bash gorc-server.sh install --domain gorc.example.com
+scp GoRC-*-server.tar.gz root@<服务器IP>:                        # 在自己的电脑上
+tar xzf GoRC-*-server.tar.gz                                    # 以下在服务器上
+sudo ./GoRC-*-server/deploy/gorc-server.sh install --domain gorc.example.com
 ```
 
 ## 3. 客户端设置
