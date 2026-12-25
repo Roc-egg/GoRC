@@ -13,10 +13,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import java.awt.EventQueue
+import java.awt.Window
 
 /**
- * Linux 的 Wayland 会话被控时（ADR-036）：共享屏幕与远程操作要在系统弹窗里允许，授权由引擎持有。这里负责两件应用层的事：
- * 用户点了“取消”之后再弹一次，以及用户在系统的共享提示里点了停止时结束会话。浮条仍是 [indicator]。
+ * Linux 的 Wayland 会话被控时（ADR-036）：共享屏幕与远程操作要在系统弹窗里允许，授权由引擎持有。这里负责三件应用层的事：
+ * 用户点了“取消”之后再弹一次；弹窗被本应用挡住时让开；用户在系统的共享提示里点了停止时结束会话。浮条仍是 [indicator]。
  */
 class PortalScreenShareHost(
     private val indicator: DesktopControlledIndicator,
@@ -27,6 +29,13 @@ class PortalScreenShareHost(
     private val stopped = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var watch: Job? = null
 
+    /**
+     * 应用的主窗口。刚点过“接受”的窗口是用户正在用的，GNOME 不让弹窗抢到它前面，只发一条“已就绪”的通知，弹窗却压在它下面；
+     * 弹窗出现后把主窗口放到最后面，用户就能直接看到。
+     */
+    @Volatile
+    var window: Window? = null
+
     override val disconnectRequests: Flow<Unit> = merge(indicator.disconnectRequests, stopped)
 
     override fun onSessionChanged(peerName: String?) {
@@ -35,6 +44,7 @@ class PortalScreenShareHost(
         watch =
             peerName?.let {
                 scope.launch {
+                    revealPrompt()
                     while (!sharing()) delay(POLL_MILLIS)
                     while (sharing()) delay(POLL_MILLIS)
                     // 会话正常结束时这个协程已经取消，走到这里就是用户在系统里停止了共享。
@@ -45,13 +55,27 @@ class PortalScreenShareHost(
     }
 
     override fun requestScreenCapture() {
-        scope.launch { rtc?.screenCapturePermission(request = true) }
+        scope.launch {
+            rtc?.screenCapturePermission(request = true)
+            revealPrompt()
+        }
+    }
+
+    /** 有保存的授权时不弹窗，很快就在共享了，什么也不做；弹窗出现得早晚与机器快慢有关，所以试两次。 */
+    private suspend fun revealPrompt() {
+        repeat(REVEAL_ATTEMPTS) {
+            delay(REVEAL_DELAY_MILLIS)
+            if (sharing()) return
+            EventQueue.invokeLater { window?.toBack() }
+        }
     }
 
     private fun sharing(): Boolean = rtc?.screenCapturePermission(request = false) == true
 
     private companion object {
         const val POLL_MILLIS = 500L
+        const val REVEAL_DELAY_MILLIS = 1_500L
+        const val REVEAL_ATTEMPTS = 2
     }
 }
 

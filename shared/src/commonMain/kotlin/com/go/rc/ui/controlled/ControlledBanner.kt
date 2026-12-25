@@ -41,6 +41,7 @@ import gorc.shared.generated.resources.controlled_capture_failed
 import gorc.shared.generated.resources.controlled_capture_permission
 import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
+import gorc.shared.generated.resources.controlled_input_consent
 import gorc.shared.generated.resources.controlled_input_permission
 import gorc.shared.generated.resources.controlled_input_service
 import gorc.shared.generated.resources.controlled_input_unsupported
@@ -58,7 +59,7 @@ import org.jetbrains.compose.resources.stringResource
  * 授予了操控权限但本机还不能注入（缺少“辅助功能”权限、平台未实现）时同样说明。
  * 缺权限时再说明一句开关开着却不生效的原因：开发运行（[developmentLaunch]）时权限记在启动它的终端或 IDE 名下；否则多半是
  * macOS 的授权还绑在旧签名上（重新打包、升级之后），要移除再添加。
- * 授权方式不同的平台，提示条带上相应的按钮：[host] 不为 null（Android、鸿蒙）时共享屏幕要在系统弹窗里允许；
+ * 授权方式不同的平台，提示条带上相应的按钮：[host] 不为 null（Android、鸿蒙、Linux 的 Wayland 会话）时共享屏幕要在系统弹窗里允许；
  * [inputHost] 不为 null（Android）时操控要开启无障碍服务。
  * 应用窗口之外的浮条由宿主显示（[com.go.rc.controlled.ControlledIndicator]），这里只管应用里的。
  */
@@ -102,10 +103,13 @@ internal fun ControlledBanner(
     val inputProblem =
         when (input) {
             InputStatus.PERMISSION_REQUIRED -> {
-                if (inputHost != null) {
-                    Res.string.controlled_input_service
-                } else {
-                    Res.string.controlled_input_permission
+                when {
+                    inputHost != null -> Res.string.controlled_input_service
+
+                    // Linux 的 Wayland 会话：共享屏幕与操作在同一个系统弹窗里允许，还没有允许共享时只提示前者。
+                    host != null -> Res.string.controlled_input_consent.takeIf { capture != CaptureStatus.PERMISSION_REQUIRED }
+
+                    else -> Res.string.controlled_input_permission
                 }
             }
 

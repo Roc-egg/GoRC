@@ -4,8 +4,9 @@
 //
 // 按键：协议里的 HID 用法码表示物理键位，换成内核的 evdev 键码（X11 的键码再加 8），由被控端当前的键盘布局解释。
 // 按住不放时由系统自己重复；主控端发来的重复按下不再注入，否则会重复两遍。
-// 文本：X11 没有直接输入字符的办法，把没人用的键位临时映射成要输入的字符再按它；Wayland 上键盘布局里有的字符按键输入，
-// 其余（中文、表情）经剪贴板粘贴（paste_text.cpp）——门户虽然能直接送字符，GNOME 却只认布局里有的，还会丢掉 Shift。
+// 文本：键盘布局里有的字符按键输入；整段里有一个打不出来（中文、表情）就经剪贴板粘贴（paste_text.cpp）。
+// 试过的其他办法都不可靠：门户能直接送字符，GNOME 却只认布局里有的，还会丢掉 Shift；X11 上把空闲键位临时改成要输入的字符，
+// 开着输入法框架时与普通按键混在一起会串位，每改一次整个桌面还要重新读一遍键盘布局。
 // 引擎记录按下的按钮与按键，会话结束（gorc_input_reset）时全部抬起。
 #include "input/input_injector.hpp"
 
@@ -47,10 +48,6 @@ constexpr int kButtonCount = 5;
 constexpr int kWheelNotch = 120;
 /** X11 键码 = evdev 键码 + 8。 */
 constexpr int kX11Offset = 8;
-/** 改了键位映射后，等应用收到通知再按：太快的话应用还按旧映射解释。 */
-constexpr useconds_t kRemapSettleMicros = 30'000;
-/** 刚按过的键位过这么久才能改成别的字符：应用处理按键时读的是当时的映射，改早了前面的字会变成后面的。 */
-constexpr int64_t kReuseMicros = 100'000;
 constexpr int64_t kDisplayRecheckMillis = 1000;
 
 /** USB HID 键盘页（0x07）用法码 → evdev 键码；没有对应键的为 0。 */
@@ -102,6 +99,58 @@ uint32_t keysymOf(gunichar character) {
     return character < 0x20 || character == 0x7F ? 0 : 0x01000000u | character;
 }
 
+/** 打出一个字符要按的键。 */
+struct Stroke {
+    int code = 0;  // evdev
+    bool shift = false;
+};
+
+/**
+ * 当前的键盘布局。Wayland 会话里从 XWayland 读：桌面会把自己的布局同步给它，但装了几个布局时不知道现在用的是哪个，
+ * 按第一个找；第一个打不出来（俄文等）就改用粘贴。
+ */
+class KeyLayout {
+public:
+    /** 每个字符都能用一个键（最多加 Shift）打出来时返回 true。每次都重新查，用户可能刚换过布局。 */
+    bool strokes(const std::vector<uint32_t> &keysyms, bool tracked, std::vector<Stroke> &out) {
+        if (!display_) display_ = x11::connect();
+        if (!display_) return false;
+        Display *display = display_.get();
+        while (XPending(display) > 0) {
+            XEvent event;
+            XNextEvent(display, &event);
+            if (event.type == MappingNotify) XRefreshKeyboardMapping(&event.xmapping);
+        }
+        XkbStateRec state{};
+        if (tracked) XkbGetState(display, XkbUseCoreKbd, &state);
+        for (const uint32_t keysym : keysyms) {
+            Stroke stroke;
+            if (!find(keysym, state.group, stroke)) return false;
+            const bool letter = (keysym >= XK_a && keysym <= XK_z) || (keysym >= XK_A && keysym <= XK_Z);
+            if (letter && (state.locked_mods & LockMask) != 0) stroke.shift = !stroke.shift;
+            out.push_back(stroke);
+        }
+        return true;
+    }
+
+private:
+    bool find(uint32_t keysym, int group, Stroke &out) {
+        int minimum = 0;
+        int maximum = 0;
+        XDisplayKeycodes(display_.get(), &minimum, &maximum);
+        for (int level = 0; level < 2; ++level) {
+            for (int code = minimum; code <= maximum; ++code) {
+                if (XkbKeycodeToKeysym(display_.get(), static_cast<KeyCode>(code), group, level) != keysym) continue;
+                out = {code - kX11Offset, level == 1};
+                return true;
+            }
+        }
+        return false;
+    }
+
+    x11::Connection display_;
+};
+
 /** 两种会话各自的发送方式；调用都已串行。 */
 class Backend {
 public:
@@ -114,9 +163,35 @@ public:
     virtual void wheel(int deltaX, int deltaY) = 0;
     virtual void key(int evdev, bool pressed) = 0;
     /** 同一段文字的两种形式：keysyms 逐字符，utf8 为原文。 */
-    virtual void text(const std::vector<uint32_t> &keysyms, const std::string &utf8) = 0;
+    virtual void text(const std::vector<uint32_t> &keysyms, const std::string &utf8) {
+        std::vector<Stroke> strokes;
+        const bool typeable = layout_.strokes(keysyms, tracksLayout(), strokes);
+        if (!typeable) {
+            const bool pasted = linux_desktop::pasteText(utf8, [this] {
+                key(KEY_LEFTSHIFT, true);
+                key(KEY_INSERT, true);
+                key(KEY_INSERT, false);
+                key(KEY_LEFTSHIFT, false);
+            }, !tracksLayout());
+            if (!pasted) log::warn(kTag, "连不上 X 服务器，无法输入键盘上没有的文字");
+            return;
+        }
+        for (const Stroke &stroke : strokes) {
+            if (stroke.shift) key(KEY_LEFTSHIFT, true);
+            key(stroke.code, true);
+            key(stroke.code, false);
+            if (stroke.shift) key(KEY_LEFTSHIFT, false);
+        }
+    }
     virtual void finish() {}
     virtual bool hasDisplay(int64_t display) = 0;
+
+protected:
+    /** X 服务器报告的当前布局与大小写锁定是不是准的：XWayland 只在自己的窗口有焦点时才知道。 */
+    virtual bool tracksLayout() const = 0;
+
+private:
+    KeyLayout layout_;
 };
 
 // ---- X11 -----------------------------------------------------------------------------------------
@@ -166,54 +241,9 @@ public:
         XFlush(display_.get());
     }
 
-    void text(const std::vector<uint32_t> &keysyms, const std::string &) override {
-        if (!ensure()) return;
-        if (spares_.empty()) findSpares();
-        if (spares_.empty()) return;
-        // 一批最多用掉全部空闲键位；同一个字符重复出现时共用一个。
-        for (size_t start = 0; start < keysyms.size();) {
-            std::vector<KeyCode> codes;
-            bool remapped = false;
-            size_t index = start;
-            for (; index < keysyms.size(); ++index) {
-                bool changed = false;
-                const KeyCode code = assign(keysyms[index], codes, changed);
-                if (code == 0) break;
-                codes.push_back(code);
-                remapped = remapped || changed;
-            }
-            if (remapped) {
-                XSync(display_.get(), False);
-                usleep(kRemapSettleMicros);
-            }
-            for (const KeyCode code : codes) {
-                XTestFakeKeyEvent(display_.get(), code, True, CurrentTime);
-                XTestFakeKeyEvent(display_.get(), code, False, CurrentTime);
-            }
-            XSync(display_.get(), False);
-            const int64_t now = clock::nowMicros();
-            for (Spare &spare : spares_) {
-                if (std::find(codes.begin(), codes.end(), spare.code) != codes.end()) spare.usedAt = now;
-            }
-            if (index == start) break;
-            start = index;
-        }
-    }
-
     void finish() override {
-        // 还原借用的键位；刚输入的文字应用可能还没处理完，同样要等一等。
-        if (!display_) return;
-        int64_t latest = 0;
-        for (const Spare &spare : spares_) latest = std::max(latest, spare.usedAt);
-        const int64_t wait = latest == 0 ? 0 : latest + kReuseMicros - clock::nowMicros();
-        if (wait > 0) usleep(static_cast<useconds_t>(wait));
-        for (Spare &spare : spares_) {
-            if (spare.keysym != 0) map(spare.code, NoSymbol);
-            spare.keysym = 0;
-        }
         remainderX_ = 0;
         remainderY_ = 0;
-        XSync(display_.get(), False);
     }
 
     bool hasDisplay(int64_t display) override {
@@ -221,13 +251,10 @@ public:
         return ensure() && x11::findMonitor(display_.get(), display, unused);
     }
 
-private:
-    struct Spare {
-        KeyCode code = 0;
-        uint32_t keysym = 0;
-        int64_t usedAt = 0;
-    };
+protected:
+    bool tracksLayout() const override { return true; }
 
+private:
     bool ensure() {
         if (!display_) display_ = x11::connect();
         return display_ != nullptr;
@@ -243,61 +270,12 @@ private:
         }
     }
 
-    /** 没有映射任何字符的键位，从大到小取，最多 16 个。 */
-    void findSpares() {
-        int minimum = 0;
-        int maximum = 0;
-        XDisplayKeycodes(display_.get(), &minimum, &maximum);
-        int perCode = 0;
-        KeySym *symbols = XGetKeyboardMapping(display_.get(), static_cast<KeyCode>(minimum), maximum - minimum + 1, &perCode);
-        if (symbols == nullptr) return;
-        for (int code = maximum; code >= minimum && spares_.size() < 16; --code) {
-            const KeySym *first = symbols + (code - minimum) * perCode;
-            if (std::all_of(first, first + perCode, [](KeySym symbol) { return symbol == NoSymbol; })) {
-                spares_.push_back({static_cast<KeyCode>(code), 0, 0});
-            }
-        }
-        XFree(symbols);
-        if (spares_.empty()) log::warn(kTag, "键盘布局没有空闲键位，无法直接输入文字");
-    }
-
-    void map(KeyCode code, KeySym symbol) {
-        // 四个层级都映射成同一个字符：此刻按着的 Shift 等不影响结果。
-        KeySym levels[] = {symbol, symbol, symbol, symbol};
-        XChangeKeyboardMapping(display_.get(), code, 4, levels, 1);
-    }
-
-    /** 找到（或借用）输入 keysym 的键位；这一批里用过的不能再改，都用完时返回 0。 */
-    KeyCode assign(uint32_t keysym, const std::vector<KeyCode> &used, bool &changed) {
-        for (size_t i = 0; i < spares_.size(); ++i) {
-            if (spares_[i].keysym != keysym) continue;
-            const Spare spare = spares_[i];
-            spares_.erase(spares_.begin() + static_cast<std::ptrdiff_t>(i));
-            spares_.push_back(spare);  // 最近用过的放在最后
-            return spare.code;
-        }
-        for (size_t i = 0; i < spares_.size(); ++i) {
-            if (std::find(used.begin(), used.end(), spares_[i].code) != used.end()) continue;
-            Spare spare = spares_[i];
-            const int64_t wait = spare.usedAt == 0 ? 0 : spare.usedAt + kReuseMicros - clock::nowMicros();
-            if (wait > 0) usleep(static_cast<useconds_t>(wait));
-            spare.keysym = keysym;
-            map(spare.code, keysym);
-            changed = true;
-            spares_.erase(spares_.begin() + static_cast<std::ptrdiff_t>(i));
-            spares_.push_back(spare);
-            return spare.code;
-        }
-        return 0;
-    }
-
     x11::Connection display_;
     x11::Monitor monitor_;
     int64_t monitorId_ = -1;
     int64_t checkedAt_ = 0;
     int remainderX_ = 0;
     int remainderY_ = 0;
-    std::vector<Spare> spares_;
 };
 
 // ---- Wayland -------------------------------------------------------------------------------------
@@ -338,68 +316,17 @@ public:
 
     void key(int evdev, bool pressed) override { portal_.keycode(evdev, pressed); }
 
-    void text(const std::vector<uint32_t> &keysyms, const std::string &utf8) override {
-        std::vector<Stroke> strokes;
-        for (const uint32_t symbol : keysyms) {
-            const std::optional<Stroke> stroke = strokeFor(symbol);
-            if (!stroke) {
-                const bool pasted = linux_desktop::pasteText(utf8, [this] {
-                    portal_.keycode(KEY_LEFTSHIFT, true);
-                    portal_.keycode(KEY_INSERT, true);
-                    portal_.keycode(KEY_INSERT, false);
-                    portal_.keycode(KEY_LEFTSHIFT, false);
-                });
-                if (!pasted) log::warn(kTag, "没有 XWayland，无法输入键盘上没有的文字");
-                return;
-            }
-            strokes.push_back(*stroke);
-        }
-        for (const Stroke &stroke : strokes) {
-            if (stroke.shift) portal_.keycode(KEY_LEFTSHIFT, true);
-            portal_.keycode(stroke.code, true);
-            portal_.keycode(stroke.code, false);
-            if (stroke.shift) portal_.keycode(KEY_LEFTSHIFT, false);
-        }
-    }
-
     bool hasDisplay(int64_t display) override {
         if (display == 0) return true;
         const std::vector<PortalStream> streams = portal_.streams();
         return std::any_of(streams.begin(), streams.end(), [&](const PortalStream &stream) { return stream.id == display; });
     }
 
+protected:
+    bool tracksLayout() const override { return false; }
+
 private:
-    struct Stroke {
-        int code = 0;
-        bool shift = false;
-    };
-
-    /**
-     * 当前键盘布局里打出这个字符的键，只用得到 Shift 的。布局从 XWayland 读：桌面会把自己的键盘布局同步给它，
-     * 每次都重新读，用户可能刚换过。装了几个布局时按第一个找；第一个打不出来（俄文等）就改用粘贴。
-     */
-    std::optional<Stroke> strokeFor(uint32_t keysym) {
-        if (!keymap_) keymap_ = x11::connect();
-        if (!keymap_) return std::nullopt;
-        Display *display = keymap_.get();
-        while (XPending(display) > 0) {
-            XEvent event;
-            XNextEvent(display, &event);
-            if (event.type == MappingNotify) XRefreshKeyboardMapping(&event.xmapping);
-        }
-        int minimum = 0;
-        int maximum = 0;
-        XDisplayKeycodes(display, &minimum, &maximum);
-        for (int level = 0; level < 2; ++level) {
-            for (int code = minimum; code <= maximum; ++code) {
-                if (XkbKeycodeToKeysym(display, static_cast<KeyCode>(code), 0, level) == keysym) return Stroke{code - kX11Offset, level == 1};
-            }
-        }
-        return std::nullopt;
-    }
-
     PortalSession &portal_ = PortalSession::instance();
-    x11::Connection keymap_;
 };
 
 // ---- 公共部分 ------------------------------------------------------------------------------------

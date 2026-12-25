@@ -106,6 +106,11 @@ struct PortalSession::State {
             std::remove(path.c_str());
             return;
         }
+        {
+            // 应用第一次保存设置之前，数据目录可能还不存在。
+            std::lock_guard<std::mutex> lock(mutex);
+            g_mkdir_with_parents(directory.c_str(), 0700);
+        }
         const mode_t previous = umask(0077);
         {
             std::ofstream file(path, std::ios::trunc);

@@ -1,6 +1,5 @@
-// 门户能送按键，但 GNOME 只认当前键盘布局里有的字符，中文与表情都送不进去，所以借用剪贴板。
-//
-// 剪贴板经 XWayland 操作：Wayland 只让有焦点的程序写剪贴板，而桌面会把 X11 的剪贴板同步给 Wayland 程序，不看焦点。
+// 剪贴板一律经 X11 操作，Wayland 会话里经 XWayland：Wayland 只让有焦点的程序写剪贴板，而桌面会把 X11 的剪贴板
+// 同步给 Wayland 程序，不看焦点。
 // CLIPBOARD 与 PRIMARY 都放：Shift+Insert 在多数程序里贴前者，在终端里贴后者。
 //
 // 原来的内容只留得住文本（图片等会丢）；放回去之后由这里继续提供，直到别的程序复制了新内容。
@@ -57,10 +56,10 @@ public:
         ready_ = true;
     }
 
-    bool paste(const std::string &text, const std::function<void()> &press) {
+    bool paste(const std::string &text, const std::function<void()> &press, bool viaWayland) {
         if (!ready_) return false;
         std::unique_lock<std::mutex> lock(mutex_);
-        job_ = Job{text, press};
+        job_ = Job{text, press, viaWayland};
         done_ = false;
         const char byte = 0;
         [[maybe_unused]] const ssize_t written = write(wake_[1], &byte, 1);
@@ -72,6 +71,7 @@ private:
     struct Job {
         std::string text;
         std::function<void()> press;
+        bool viaWayland = false;
     };
 
     void run() {
@@ -100,9 +100,11 @@ private:
         Display *display = display_.get();
         const std::optional<std::string> old = owns_ ? std::optional<std::string>(content_) : readCurrent();
         own(job.text, true);
-        const int64_t announced = clock::nowMicros();
-        waitUntil([&] { return targetsAskedAt_ > announced && clock::nowMicros() - targetsAskedAt_ > kAnnounceMicros; },
-                  kAnnounceTimeoutMicros);
+        if (job.viaWayland) {
+            const int64_t announced = clock::nowMicros();
+            waitUntil([&] { return targetsAskedAt_ > announced && clock::nowMicros() - targetsAskedAt_ > kAnnounceMicros; },
+                      kAnnounceTimeoutMicros);
+        }
         const int64_t pressed = clock::nowMicros();
         job.press();
         const bool taken = waitUntil(
@@ -252,9 +254,9 @@ private:
 
 }  // namespace
 
-bool pasteText(const std::string &text, const std::function<void()> &paste) {
+bool pasteText(const std::string &text, const std::function<void()> &paste, bool viaWayland) {
     static auto *board = new PasteBoard();  // 不析构：工作线程一直在提供剪贴板内容
-    return board->paste(text, paste);
+    return board->paste(text, paste, viaWayland);
 }
 
 }  // namespace gorc::linux_desktop

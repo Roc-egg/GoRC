@@ -361,6 +361,123 @@ bool waitEvent(Stage &screen, const std::function<bool(XEvent &)> &matches, int 
         timeoutMs);
 }
 
+bool testTyping(Stage &screen, const std::string &text) {
+    std::string typed;
+    gorc_input_text(text.c_str());
+    waitEvent(
+        screen,
+        [&](XEvent &event) {
+            if (event.type != KeyPress) return false;
+            char buffer[32];
+            KeySym symbol = NoSymbol;
+            const int length = XLookupString(&event.xkey, buffer, sizeof(buffer), &symbol, nullptr);
+            typed.append(buffer, static_cast<size_t>(std::max(0, length)));
+            return typed.size() >= text.size();
+        },
+        2000);
+    return typed == text || fail("按键输入的文字不对：" + typed);
+}
+
+/** 一个普通程序的剪贴板行为：自己复制过 content，按 Shift+Insert 时取当前的内容。 */
+class Clipboard {
+public:
+    Clipboard(Stage &screen, std::string content) : display_(XOpenDisplay(DisplayString(screen.display()))), content_(std::move(content)) {
+        window_ = XCreateSimpleWindow(display_, DefaultRootWindow(display_), -10, -10, 1, 1, 0, 0, 0);
+        clipboard_ = XInternAtom(display_, "CLIPBOARD", False);
+        utf8_ = XInternAtom(display_, "UTF8_STRING", False);
+        result_ = XInternAtom(display_, "GORC_TEST", False);
+        XSetSelectionOwner(display_, clipboard_, window_, CurrentTime);
+        XSync(display_, False);
+    }
+    ~Clipboard() { XCloseDisplay(display_); }
+
+    /** 取剪贴板里 type 类型的内容；取不到为 "<无>"。等待期间照样回答别人来取自己的内容。 */
+    std::string read(const char *type = "UTF8_STRING") {
+        XConvertSelection(display_, clipboard_, XInternAtom(display_, type, False), result_, window_, CurrentTime);
+        std::string text = "<无>";
+        serve([&](XEvent &event) {
+            if (event.type != SelectionNotify) return false;
+            if (event.xselection.property == None) return true;
+            Atom actual = None;
+            int format = 0;
+            unsigned long count = 0;
+            unsigned long remaining = 0;
+            unsigned char *data = nullptr;
+            XGetWindowProperty(display_, window_, result_, 0, 65536, True, AnyPropertyType, &actual, &format, &count, &remaining, &data);
+            text.assign(reinterpret_cast<const char *>(data), count);
+            XFree(data);
+            return true;
+        }, 1000);
+        return text;
+    }
+
+    bool serve(const std::function<bool(XEvent &)> &until, int timeoutMs) {
+        return eventually(
+            [&] {
+                while (XPending(display_) > 0) {
+                    XEvent event;
+                    XNextEvent(display_, &event);
+                    if (event.type == SelectionRequest) answer(event.xselectionrequest);
+                    if (until(event)) return true;
+                }
+                return false;
+            },
+            timeoutMs);
+    }
+
+private:
+    void answer(const XSelectionRequestEvent &request) {
+        XEvent reply{};
+        reply.xselection = {SelectionNotify, 0,        False, display_, request.requestor, request.selection, request.target, request.property,
+                            request.time};
+        if (request.target == utf8_) {
+            XChangeProperty(display_, request.requestor, request.property, utf8_, 8, PropModeReplace,
+                            reinterpret_cast<const unsigned char *>(content_.data()), static_cast<int>(content_.size()));
+        } else {
+            reply.xselection.property = None;
+        }
+        XSendEvent(display_, request.requestor, False, NoEventMask, &reply);
+        XFlush(display_);
+    }
+
+    Display *display_;
+    std::string content_;
+    Window window_ = None;
+    Atom clipboard_ = None;
+    Atom utf8_ = None;
+    Atom result_ = None;
+};
+
+bool testPaste(Stage &screen, Clipboard &clipboard, const std::string &text) {
+    std::atomic<bool> done{false};
+    std::thread typist([&] {
+        gorc_input_text(text.c_str());
+        done.store(true);
+    });
+    std::string pasted;
+    std::string marked;
+    const bool pressed = eventually(
+        [&] {
+            clipboard.serve([](XEvent &) { return false; }, 0);
+            return waitEvent(screen, [](XEvent &event) {
+                return event.type == KeyPress && XLookupKeysym(&event.xkey, 0) == XK_Insert && (event.xkey.state & ShiftMask) != 0;
+            }, 0);
+        },
+        2000);
+    if (pressed) {
+        marked = clipboard.read("application/x-gorc-typed");
+        pasted = clipboard.read();
+    }
+    typist.join();
+    if (!pressed) return fail("没有收到 Shift+Insert");
+    if (pasted != text) return fail("粘贴的文字不对：" + pasted);
+    if (marked == "<无>") return fail("临时内容没有标记");
+    const std::string restored = clipboard.read();
+    if (restored != "原来的内容") return fail("剪贴板没有还原：" + restored);
+    if (clipboard.read("application/x-gorc-typed") != "<无>") return fail("还原后不应有标记");
+    return true;
+}
+
 bool testInput(Stage &screen) {
     if (gorc_input_permission(0) != 1) return fail("X11 应当直接可以注入");
     // 归一化坐标 → 图案中央。
@@ -443,44 +560,14 @@ bool testInput(Stage &screen) {
     XQueryKeymap(screen.display(), held);
     if (std::any_of(std::begin(held), std::end(held), [](char bits) { return bits != 0; })) return fail("复位后还有键按着");
 
-    // 文字：比空闲键位多的字符要分批借用键位。
-    const std::string text = "你好，Ubuntu！é€ 远程控制输入测试一二三四五六七八九十😀";
-    const std::vector<uint32_t> characters = [&] {
-        std::vector<uint32_t> result;
-        for (size_t i = 0; i < text.size();) {
-            const auto lead = static_cast<uint8_t>(text[i]);
-            const int length = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
-            uint32_t value = length == 1 ? lead : lead & (0xFF >> (length + 1));
-            for (int k = 1; k < length; ++k) value = value << 6 | (static_cast<uint8_t>(text[i + static_cast<size_t>(k)]) & 0x3F);
-            result.push_back(value);
-            i += static_cast<size_t>(length);
-        }
-        return result;
-    }();
-    // 应用在另一个线程里处理事件：键位映射一变就更新，注入同时在进行。
-    std::vector<uint32_t> typed;
-    std::atomic<bool> done{false};
-    std::thread typist([&] {
-        gorc_input_text(text.c_str());
-        done.store(true);
-    });
-    waitEvent(
-        screen,
-        [&](XEvent &event) {
-            if (event.type != KeyPress) return false;
-            const KeySym symbol = XLookupKeysym(&event.xkey, 0);
-            typed.push_back(static_cast<uint32_t>(symbol >= 0x01000000 ? symbol & 0xFFFFFF : symbol));
-            return typed.size() == characters.size();
-        },
-        5000);
-    typist.join();
-    if (typed != characters) {
-        std::string detail;
-        for (const uint32_t value : typed) detail += std::to_string(value) + " ";
-        return fail("文字不对，收到 " + std::to_string(typed.size()) + " 个：" + detail);
-    }
+    // 键盘布局里有的字符按键输入，大写与符号带 Shift。
+    if (!testTyping(screen, "Ubuntu 24.04, {Hi}!")) return false;
+    // 有一个打不出来的就整段粘贴；用户原来复制的文本要还在，标记只在临时内容上有。
+    Clipboard clipboard(screen, "原来的内容");
+    if (!testPaste(screen, clipboard, "你好，Ubuntu！é€😀")) return false;
+    if (!testPaste(screen, clipboard, "第二次")) return false;
     gorc_input_reset();
-    std::printf("输入：指针、5 个按钮、滚轮、按键与 %zu 个字符的文字都正确\n", characters.size());
+    std::printf("输入：指针、5 个按钮、滚轮、按键、按键输入的文字与粘贴的文字都正确\n");
     return true;
 }
 

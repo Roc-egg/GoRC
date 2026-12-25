@@ -172,6 +172,8 @@
     <string name="controlled_capture_consent">对方暂时看不到画面：请在系统弹窗中允许共享屏幕</string>
     <string name="controlled_capture_again">共享屏幕</string>
     <string name="controlled_input_service">对方暂时无法操控：请开启“Go远程”无障碍服务</string>
+    <!-- Linux 的 Wayland 会话被控（ADR-036） -->
+    <string name="controlled_input_consent">对方暂时无法操控：系统弹窗里没有打开“允许远程操作”。断开后重新连接时会再次询问</string>
     <string name="controlled_input_unsupported">本机暂不支持被控制，对方只能查看画面</string>
     <string name="controlled_reconnecting">网络中断，正在等待对方重新连接</string>
     <string name="permission_view">查看屏幕</string>

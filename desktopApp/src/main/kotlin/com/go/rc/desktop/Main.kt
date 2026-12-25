@@ -64,6 +64,7 @@ fun main() {
             val hosted =
                 remember {
                     window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    portal?.window = window
                     if (environment.platform == DevicePlatform.MACOS) environment.inUnifiedWindow(window) else environment
                 }
             App(hosted)
