@@ -15,16 +15,17 @@ private fun jawtLibraryPath(): String? {
     return when {
         osName.startsWith("mac") -> File(javaHome, "lib/libjawt.dylib").absolutePath
         osName.startsWith("windows") -> File(javaHome, "bin/jawt.dll").absolutePath
+        osName.startsWith("linux") -> File(javaHome, "lib/libjawt.so").absolutePath
         else -> null
     }
 }
 
 /**
  * JAWT 桥（native/engine/src/platform/jawt_bridge.hpp）：macOS 实现在 apple/jawt_layer_macos.mm，
- * Windows 在 windows/jawt_hwnd_windows.cpp，只在桌面引擎里注册。
+ * Windows 在 windows/jawt_hwnd_windows.cpp，Linux 在 linux/jawt_x11_linux.cpp，只在桌面引擎里注册。
  */
 internal object EngineJawt {
-    /** macOS 返回 +1 引用的 CALayer 指针，Windows 返回组件的 HWND；失败返回 0。 */
+    /** macOS 返回 +1 引用的 CALayer 指针，Windows 返回组件的 HWND，Linux 返回组件的 X11 窗口编号；失败返回 0。 */
     @JvmStatic external fun attachLayer(
         component: Component,
         jawtLibrary: String,
@@ -46,14 +47,15 @@ internal object EngineJawt {
  * 桌面远程画面的原生渲染目标（docs/02 §3.4），把 [handle] 交给 `RtcPeer.setVideoRenderTarget`，
  * 引擎就把解码后的画面直接渲染进去，视频帧不经过 Kotlin：
  * - macOS：在 AWT 重量级组件所在窗口的根图层里放一个 CALayer，位置跟随组件；
- * - Windows：组件自己的 HWND（重量级 Canvas 有独立子窗口），引擎在其上建交换链，位置由 AWT 管。
+ * - Windows：组件自己的 HWND（重量级 Canvas 有独立子窗口），引擎在其上建交换链，位置由 AWT 管；
+ * - Linux：组件自己的 X11 窗口（Wayland 会话里 AWT 运行在 XWayland 上），引擎画进去，位置由 AWT 管。
  *
  * 重量级图层盖在 Compose 内容之上（“空域”问题），工具栏不要叠放在画面区域里（Spike S3）。
  * 全部方法都要在 AWT 事件线程上调用（Compose Desktop 的界面线程就是它）。
  */
 class DesktopVideoLayer private constructor(
     private val component: Component,
-    /** 原生渲染目标（macOS 为 CALayer *，Windows 为 HWND）。 */
+    /** 原生渲染目标（macOS 为 CALayer *，Windows 为 HWND，Linux 为 X11 窗口编号）。 */
     val handle: Long,
 ) {
     private var released = false
@@ -82,7 +84,7 @@ class DesktopVideoLayer private constructor(
     companion object {
         /**
          * 为 [component]（已 addNotify 的重量级组件，如 java.awt.Canvas）取得原生渲染目标。
-         * 支持 macOS 与 Windows；其他系统或失败返回 null。
+         * 支持 macOS、Windows 与 Linux；其他系统或失败返回 null。
          */
         fun attach(component: Component): DesktopVideoLayer? {
             val jawt = jawtLibraryPath() ?: return null

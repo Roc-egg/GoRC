@@ -438,12 +438,14 @@
 - 决策：
   - 支持 Ubuntu 22.04 及以上（GNOME 的 Wayland 与 X11 会话），x86_64 与 arm64，发布 `.deb`。其他发行版可能能用，不保证。
   - **编解码与呈现用系统的 GStreamer**（最低 1.20，动态链接）：编码按 `vah264enc` → `vaapih264enc` → `nvh264enc` → `x264enc` → `openh264enc` 选第一个真正能启动的；解码按 `vah264dec` → `nvh264dec` → `avdec_h264` → `openh264dec`；画面用 `glimagesink`，不行时用 `ximagesink`，画进 AWT 重量级 Canvas 的 X11 窗口（Wayland 会话里 AWT 运行在 XWayland 上，同样是 X11 窗口）。
-  - **Wayland 会话**：画面与输入都经 xdg-desktop-portal 的 RemoteDesktop + ScreenCast，用户在系统弹窗里选屏幕并允许；画面由 `pipewiresrc` 取得，输入用 `NotifyPointer*`、`NotifyKeyboard*`。门户支持时保存授权（restore token），之后不再弹窗。
+  - **Wayland 会话**：画面与输入都经 xdg-desktop-portal 的 RemoteDesktop + ScreenCast，用户在系统弹窗里选屏幕并允许；画面由 `pipewiresrc` 取得，输入用 `NotifyPointer*`、`NotifyKeyboard*`，一个个按顺序送（门户用线程池处理请求，几个同时在路上会乱序）。门户支持时保存授权（restore token），之后不再弹窗；用户没有打开“允许远程操作”时不保存，下次仍会询问。
+  - **Wayland 上输入文字**（主控端软键盘与输入法上屏的内容）：键盘布局里有的字符按键输入；整段里只要有一个打不出来（中文、表情），就临时放进剪贴板，按 Shift+Insert 粘贴，再放回原来的文本。临时内容带标记，不会经剪贴板同步发给对方。
   - **X11 会话**：自己用 MIT-SHM 取画面、XDamage 判断变化、XTest 注入输入、XFixes 读光标，不需要授权。
   - 机密存 libsecret（GNOME 钥匙环）；断开后锁屏经 logind。
 - 原因：
   - Wayland 不允许应用自己截屏或模拟输入，门户是唯一受支持的途径；Ubuntu 22.04 起默认就是 Wayland。
   - 不直接用 libva、NVENC、PipeWire、OpenGL：每样都要按显卡与版本分别适配，GStreamer 的插件已经做了，且都在 Ubuntu 官方源里。软件编码能保证虚拟机和没有硬件编码的机器也有画面。
+  - 门户能直接送字符（`NotifyKeyboardKeysym`），但 GNOME 只认当前布局里有的，还会丢掉 Shift，实测打不出中文，大写和符号也不对；GNOME 只让有焦点的程序写剪贴板，所以经 XWayland 写。
   - X11 不用 `ximagesrc`：它按固定帧率整屏复制，画面静止时也一直占 CPU。
   - 用系统的 GStreamer 而不是打进安装包：显卡驱动的编解码插件必须与系统配套。代价是在最低版本的系统上编译。
   - 许可：GStreamer、libsecret、PipeWire 为 LGPL / MIT，动态链接；x264 为 GPL-2.0-or-later，运行时作为系统插件加载，与 AGPL-3.0 兼容。
@@ -452,6 +454,8 @@
   - **隐私屏不支持**：X11 与 Wayland 都没有把某个窗口排除在采集之外的通用办法。断开后锁屏照常。
   - **光标分离只在 X11 会话有**：Wayland 会话里由系统把光标画进画面，主控端不另外绘制。
   - 授权要在被控电脑上点一次；Ubuntu 22.04 的门户不能保存远程控制的授权，Wayland 会话每次连接都要点。无人值守时建议用 24.04，或在登录界面选“Ubuntu on Xorg”。
+  - Wayland 上输入中文时，被控电脑剪贴板里原来如果是图片或文件，会丢掉（只能放回文本）。被控电脑自己的中文输入法开着时，主控端打的英文会先进它的拼写框，X11 与 Wayland 都是这样。
+  - 指针坐标：门户的规范说用逻辑坐标，GNOME 却按像素解释，系统缩放不是 100% 时两者不同。按桌面名称区分，GNOME 用像素，其他按规范。
   - 登录界面与锁屏界面不在应用能控制的范围内，与无人值守（docs/01 §7.6）一起设计。
 
 ---

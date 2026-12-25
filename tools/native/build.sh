@@ -7,8 +7,9 @@
 #   ios-arm64 iossim-arm64        合并了全部依赖的静态库 libgorc_engine.a（cinterop 嵌入）
 #   android-arm64-v8a android-x86_64   libgorc_engine.so（含 JNI，静态 libc++）
 #   ohos-arm64-v8a                鸿蒙 libgorc_engine.so（cinterop 链接）
-#   host                          当前 Mac 的架构
-#   all                           以上全部（不含 host）
+#   linux-x86_64 linux-arm64      桌面 Linux 的 libgorc_engine.so（含 JNI）；要在对应架构的 Linux 上编译（ADR-036）
+#   host                          当前 Mac 或 Linux 的架构
+#   all                           Mac 上能编的全部（不含 host 与 Linux）
 # Windows 用 tools/native/build-windows.ps1。
 #
 # 环境变量（可选）：ANDROID_NDK_ROOT、OHOS_NDK_HOME（指向含 native/ 的 OpenHarmony SDK 目录）、JAVA_HOME、CMAKE。
@@ -103,7 +104,11 @@ find_java_home() {
   elif [ -x /usr/libexec/java_home ] && /usr/libexec/java_home >/dev/null 2>&1; then
     /usr/libexec/java_home
   else
-    die "找不到 JDK（需要 jni.h）：设置 JAVA_HOME"
+    local java
+    java="$(command -v javac 2>/dev/null || true)"
+    java="${java:+$(dirname "$(dirname "$(readlink -f "$java")")")}"
+    [ -f "$java/include/jni.h" ] || die "找不到 JDK（需要 jni.h）：设置 JAVA_HOME"
+    echo "$java"
   fi
 }
 
@@ -151,6 +156,8 @@ build_openssl() {
       extra=("-D__ANDROID_API__=$ANDROID_API" -fPIC)
       env_vars=("ANDROID_NDK_ROOT=$ndk" "PATH=$ndk/toolchains/llvm/prebuilt/$(host_tag)/bin:$PATH")
       ;;
+    linux-x86_64) target=linux-x86_64 extra=(-fPIC) ;;
+    linux-arm64) target=linux-aarch64 extra=(-fPIC) ;;
     ohos-arm64-v8a)
       # OpenSSL 没有鸿蒙目标：按 linux-aarch64 配置，用包装脚本把 --target/--sysroot 固定给 OHOS 的 clang。
       local ohos
@@ -211,6 +218,14 @@ build_engine() {
       args+=("-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" "-DANDROID_ABI=${platform#android-}"
         "-DANDROID_PLATFORM=android-$ANDROID_API" -DANDROID_STL=c++_static -DGORC_WITH_JNI=ON)
       ;;
+    linux-*)
+      [ "$(uname -s)-$(uname -m | sed 's/aarch64/arm64/')" = "Linux-${platform#linux-}" ] ||
+        die "$platform 要在 ${platform#linux-} 的 Linux 上编译（依赖系统的 GStreamer 等开发包，见 native/README.md）"
+      args+=(-DGORC_WITH_JNI=ON "-DJAVA_HOME=$(find_java_home)" -DGORC_BUILD_TESTS=ON)
+      targets+=(gorc_redact_test gorc_sps_test gorc_frame_assembler_test gorc_congestion_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
+        gorc_loss_test gorc_x11_test)
+      run_tests=1
+      ;;
     ohos-arm64-v8a)
       local ohos
       ohos="$(find_ohos_native)"
@@ -226,7 +241,12 @@ build_engine() {
   fi
   if [ "$run_tests" = 1 ]; then
     log "[$platform] 运行引擎单元测试"
-    "$(dirname "$cmake")/ctest" --test-dir "$work" --output-on-failure || die "[$platform] 引擎单元测试失败"
+    local ctest=("$(dirname "$cmake")/ctest" --test-dir "$work" --output-on-failure)
+    # Linux 上另开一个虚拟屏幕，连真实的屏幕采集、呈现与键鼠一起测（没装 xvfb 时这一项跳过）；不碰当前桌面。
+    if [[ "$platform" == linux-* ]] && command -v xvfb-run >/dev/null; then
+      ctest=(xvfb-run -a -s "-screen 0 1280x800x24" sh -c 'GORC_TEST_DISPLAY="$DISPLAY" XDG_SESSION_TYPE=x11 exec "$@"' sh "${ctest[@]}")
+    fi
+    "${ctest[@]}" || die "[$platform] 引擎单元测试失败"
   fi
 
   rm -rf "$out"
@@ -240,7 +260,7 @@ build_engine() {
       xcrun libtool -static -no_warning_for_no_symbols -o "$out/lib/libgorc_engine.a" \
         "${archives[@]}" "$openssl/lib/libssl.a" "$openssl/lib/libcrypto.a"
       ;;
-    android-* | ohos-*) cp "$work/libgorc_engine.so" "$out/lib/" ;;
+    android-* | ohos-* | linux-*) cp "$work/libgorc_engine.so" "$out/lib/" ;;
   esac
   {
     echo "platform=$platform"
@@ -268,8 +288,11 @@ for arg in "$@"; do
   case "$arg" in
     --debug) BUILD_TYPE=Debug ;;
     host)
-      [ "$(uname -s)" = Darwin ] || die "host 只支持 macOS；Windows 用 tools/native/build-windows.ps1"
-      platforms+=("macos-$(uname -m)")
+      case "$(uname -s)" in
+        Darwin) platforms+=("macos-$(uname -m)") ;;
+        Linux) platforms+=("linux-$(uname -m | sed 's/aarch64/arm64/')") ;;
+        *) die "host 只支持 macOS 与 Linux；Windows 用 tools/native/build-windows.ps1" ;;
+      esac
       ;;
     all) platforms+=("${ALL_PLATFORMS[@]}") ;;
     -h | --help)
