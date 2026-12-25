@@ -63,6 +63,7 @@ import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.ic_privacy
 import gorc.shared.generated.resources.ic_shield
 import gorc.shared.generated.resources.ic_stats
 import gorc.shared.generated.resources.remote_capture_consent
@@ -73,6 +74,8 @@ import gorc.shared.generated.resources.remote_capture_unsupported
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_link_connecting
+import gorc.shared.generated.resources.remote_privacy_off
+import gorc.shared.generated.resources.remote_privacy_on
 import gorc.shared.generated.resources.remote_reconnecting
 import gorc.shared.generated.resources.remote_secure_established
 import gorc.shared.generated.resources.remote_stats
@@ -140,6 +143,7 @@ internal fun RemoteScreen(
                 null
             }
         }?.takeIf { !firstFrame }
+    val privacy by (link?.remotePrivacy ?: NoPrivacy).collectAsState()
     var showStats by remember { mutableStateOf(false) }
     // 触屏主控（B8）：输入方式与软键盘。
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
@@ -173,6 +177,8 @@ internal fun RemoteScreen(
             onQualityModeChange = onQualityModeChange,
             showStats = showStats,
             onToggleStats = { showStats = !showStats },
+            privacyOn = privacy?.takeIf { it.available && !viewOnly }?.active,
+            onPrivacyChange = { link?.setPrivacyScreen(it) },
             androidInput = current?.input?.takeIf { remotePlatform == DevicePlatform.ANDROID },
             onDisconnect = onDisconnect,
         )
@@ -266,6 +272,9 @@ internal class SessionControls(
     val onQualityModeChange: (QualityMode) -> Unit,
     val showStats: Boolean,
     val onToggleStats: () -> Unit,
+    /** 对方的隐私屏现在盖没盖着；对方没有打开这项设置（或不支持、只能查看）时为 null，不显示开关。 */
+    val privacyOn: Boolean?,
+    val onPrivacyChange: (Boolean) -> Unit,
     /** 能操控 Android 时用来发系统导航键，否则为 null。 */
     val androidInput: InputSender?,
     val onDisconnect: () -> Unit,
@@ -328,6 +337,14 @@ private fun SessionBar(
                     selected = controls.qualityMode.ordinal,
                     onSelect = { controls.onQualityModeChange(QualityMode.entries[it]) },
                 )
+                controls.privacyOn?.let { on ->
+                    IconAction(
+                        Res.drawable.ic_privacy,
+                        stringResource(if (on) Res.string.remote_privacy_off else Res.string.remote_privacy_on),
+                        { controls.onPrivacyChange(!on) },
+                        selected = on,
+                    )
+                }
                 IconAction(
                     Res.drawable.ic_stats,
                     stringResource(Res.string.remote_stats),
@@ -388,6 +405,8 @@ private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)
+
+private val NoPrivacy: StateFlow<ControlMessage.PrivacyState?> = MutableStateFlow(null)
 
 private val NoCapture: StateFlow<CaptureStateKind?> = MutableStateFlow(null)
 

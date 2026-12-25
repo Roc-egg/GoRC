@@ -49,6 +49,7 @@ import com.go.rc.BuildInfo
 import com.go.rc.EngineStatus
 import com.go.rc.SelfTestResult
 import com.go.rc.ThemeMode
+import com.go.rc.controlled.PrivacyHost
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
@@ -141,6 +142,8 @@ internal fun SettingsScreen(
     canTrust: Boolean,
     onTrustController: (TrustedController) -> Unit,
     systemAsksForScreen: Boolean,
+    /** 隐私屏（ADR-034）；本机不能提供时为 null，不显示。 */
+    privacyHost: PrivacyHost?,
     modifier: Modifier = Modifier,
 ) {
     val groups = SettingsGroup.entries.filter { it != SettingsGroup.SECURITY || trustedControllers != null }
@@ -192,6 +195,7 @@ internal fun SettingsScreen(
                                     canTrust,
                                     onTrustController,
                                     systemAsksForScreen,
+                                    privacyHost,
                                 )
                             }
 
@@ -327,7 +331,7 @@ private fun AboutSection(
 /** 一行一个设置：左边名称，右边选项；放不下时选项换到下一行。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OptionRow(
+internal fun OptionRow(
     title: String,
     content: @Composable () -> Unit,
 ) {
@@ -352,6 +356,7 @@ private fun SecuritySection(
     canTrust: Boolean,
     onTrust: (TrustedController) -> Unit,
     systemAsksForScreen: Boolean,
+    privacyHost: PrivacyHost?,
 ) {
     SectionCard(title = stringResource(Res.string.settings_security_title)) {
         SwitchRow(
@@ -361,6 +366,8 @@ private fun SecuritySection(
             onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
         )
         if (systemAsksForScreen) HintText(stringResource(Res.string.settings_require_approval_hint_screen))
+        // canTrust 为 false 就是正在被控，这时同样不能改隐私屏。
+        if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost, enabled = canTrust)
         Text(stringResource(Res.string.settings_trusted_title), style = MaterialTheme.typography.labelLarge)
         if (trustedControllers.isEmpty()) {
             // 关闭确认后没有窗口可以勾选，信任要在会话结束后选（ADR-029）。
@@ -557,7 +564,7 @@ private fun NetworkSection(
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     title: String,
     hint: String?,
     checked: Boolean,

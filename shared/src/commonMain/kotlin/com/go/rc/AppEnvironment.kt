@@ -2,6 +2,7 @@ package com.go.rc
 
 import com.go.rc.controlled.ControlledHost
 import com.go.rc.controlled.ControlledIndicator
+import com.go.rc.controlled.PrivacyHost
 import com.go.rc.controlled.ScreenShareHost
 import com.go.rc.controlled.SharingProcess
 import com.go.rc.core.model.DevicePlatform
@@ -55,6 +56,8 @@ data class AppEnvironment(
     val sharingProcess: SharingProcess? = null,
     /** 应用窗口之外的被控提示：Android、鸿蒙、iOS 就是 [screenShareHost]，桌面单独提供；不能被控的平台为 null。 */
     val controlledIndicator: ControlledIndicator? = screenShareHost,
+    /** 隐私屏的图片与绘制（桌面，ADR-034）；其他平台为 null，设置里不显示。 */
+    val privacyHost: PrivacyHost? = null,
     /**
      * 开发联调：启动后按这段连接信息（与首页“粘贴”的格式相同）自动发起连接，省得在模拟器里手动输入。
      * 只由开发时的启动参数提供（iOS 为启动环境变量 GORC_DEBUG_CONNECT，普通用户无法设置），正式使用为 null。

@@ -8,6 +8,8 @@ import com.go.rc.core.engine.EngineInput
 import com.go.rc.core.engine.EnginePeer
 import com.go.rc.core.engine.EnginePeerCallbacks
 import com.go.rc.core.engine.EnginePeerConfig
+import com.go.rc.core.engine.EnginePrivacyCover
+import com.go.rc.core.engine.EnginePrivacyScreen
 import com.go.rc.core.engine.EngineRtc
 import com.go.rc.core.engine.EngineVideoSenderConfig
 import com.go.rc.core.engine.Engines
@@ -60,6 +62,8 @@ internal class NativeRtcEngine(
 
     override fun clockMicros(): Long = engine.clockMicros()
 
+    override val privacyScreen: PrivacyScreen? by lazy { engine.privacyScreen?.let(::NativePrivacyScreen) }
+
     override fun displays(): List<DisplayDescriptor> =
         try {
             engine.displays().orEmpty().map {
@@ -68,6 +72,29 @@ internal class NativeRtcEngine(
         } catch (error: EngineException) {
             log.w(error) { "枚举显示器失败" }
             emptyList()
+        }
+}
+
+private class NativePrivacyScreen(
+    private val screen: EnginePrivacyScreen,
+) : PrivacyScreen {
+    override fun show(covers: List<PrivacyCover>): Boolean =
+        attempt("显示隐私屏") { screen.show(covers.map { EnginePrivacyCover(it.displayId, it.width, it.height, it.bgra) }) }
+
+    override fun hide(): Boolean = attempt("撤掉隐私屏") { screen.hide() }
+
+    override fun lockSession(): Boolean = attempt("锁定会话") { screen.lockSession() }
+
+    private inline fun attempt(
+        what: String,
+        block: () -> Unit,
+    ): Boolean =
+        try {
+            block()
+            true
+        } catch (error: EngineException) {
+            log.w(error) { "${what}失败" }
+            false
         }
 }
 

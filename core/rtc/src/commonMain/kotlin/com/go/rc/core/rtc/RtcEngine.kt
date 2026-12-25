@@ -43,7 +43,32 @@ interface RtcEngine {
      * 换算到本机、得出端到端延迟（docs/03 §9.2）。
      */
     fun clockMicros(): Long
+
+    /** 被控端的隐私屏与锁屏（ADR-034）；本系统不能提供时为 null。 */
+    val privacyScreen: PrivacyScreen? get() = null
 }
+
+/**
+ * 隐私屏（docs/01 §8.4、ADR-034）：盖住本机的屏幕，旁边的人看不到桌面，主控端看到的画面不变。
+ * 都要等系统更新采集的内容，不要在界面线程上调用；失败只返回 false，由调用方决定怎么提示。
+ */
+interface PrivacyScreen {
+    /** 盖住 [covers] 里的显示器，其余的撤掉；不能把它排除在采集之外时什么也不显示并返回 false。 */
+    fun show(covers: List<PrivacyCover>): Boolean
+
+    fun hide(): Boolean
+
+    /** 锁定当前用户的会话，等同于用户自己锁屏。 */
+    fun lockSession(): Boolean
+}
+
+/** 盖住一块显示器的图：[bgra] 为 [width] × [height] × 4 字节，不透明。 */
+class PrivacyCover(
+    val displayId: Long,
+    val width: Int,
+    val height: Int,
+    val bgra: ByteArray,
+)
 
 /**
  * 被控端的光标读取：位置与形状编号以显示器刷新率读取，编号变化时取一次形状对象（docs/03 §9.4 的格式），

@@ -627,6 +627,37 @@ typedef struct gorc_network_state {
 /** 被控端：读取网络状况。对端还没有回反馈（刚连上，或不支持的旧版本）返回 GORC_ERR_NOT_FOUND，此时按链路类型假定。 */
 GORC_API int gorc_peer_get_network(gorc_peer *peer, gorc_network_state *out);
 
+/* ==================================================================================================
+ * 隐私屏与锁屏（被控端桌面，ADR-034）
+ *
+ * 隐私屏盖住本机的屏幕，采集时把它排除在外：旁边的人看不到桌面，主控端看到的画面不变；鼠标事件穿过它，
+ * 注入的操作照常落到下面的窗口。本进程的置顶窗口（“正在被控制 · 断开”浮条）始终在它之上。
+ * 不要在界面线程上调用：要等系统更新采集的内容，通常几十毫秒，最多数秒。
+ * ================================================================================================== */
+
+/** 盖住一块显示器的图：bgra 为 width × height × 4 字节，不透明、无行填充；按显示器大小拉伸。调用返回后即可释放。 */
+typedef struct gorc_privacy_cover {
+    int64_t display_id; /* gorc_display_info.id */
+    const uint8_t *bgra;
+    int width;
+    int height;
+} gorc_privacy_cover;
+
+/** 本系统能不能提供隐私屏：1 能、0 不能（手机、鸿蒙，以及早于 Windows 10 2004 的 Windows）。 */
+GORC_API int gorc_privacy_screen_supported(void);
+
+/**
+ * 盖住给出的显示器，不在其中的撤掉；已经盖着的只换内容。返回 GORC_OK 时主控端的画面里已经没有它。
+ * 不能把它排除在采集之外时什么也不显示并返回错误码。
+ */
+GORC_API int gorc_privacy_screen_show(const gorc_privacy_cover *covers, size_t count);
+
+/** 撤掉隐私屏；没有显示时也返回 GORC_OK。 */
+GORC_API int gorc_privacy_screen_hide(void);
+
+/** 锁定当前用户的会话，等同于用户自己锁屏。 */
+GORC_API int gorc_session_lock(void);
+
 #ifdef __cplusplus
 }
 #endif

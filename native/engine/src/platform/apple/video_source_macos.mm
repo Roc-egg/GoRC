@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@
 
 #include "gorc/engine.h"
 #include "platform/apple/h264_encoder_apple.hpp"
+#include "platform/apple/privacy_screen_macos.hpp"
 #include "util/log.hpp"
 #include "video/display.hpp"
 #include "video/frame_size.hpp"
@@ -83,6 +85,31 @@ SCDisplay *findDisplay(SCShareableContent *content, CGDirectDisplayID id) {
     return nil;
 }
 
+/** 整块显示器的内容过滤器，排除盖在上面的隐私屏（ADR-034）；excluded 为实际排除了的窗口。 */
+SCContentFilter *displayFilter(SCShareableContent *content, SCDisplay *display, std::vector<CGWindowID> &excluded) {
+    const std::vector<CGWindowID> covers = privacy::apple::coverWindows();
+    NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
+    excluded.clear();
+    for (SCWindow *window in content.windows) {
+        if (std::find(covers.begin(), covers.end(), window.windowID) == covers.end()) continue;
+        [windows addObject:window];
+        excluded.push_back(window.windowID);
+    }
+    return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:windows];
+}
+
+/** 刚出现的窗口要过一小会儿才进系统的内容列表，最多试这么多次。 */
+constexpr int kFilterAttempts = 10;
+constexpr useconds_t kFilterRetryMicros = 50'000;
+
+/** excluded 是否已包含全部隐私屏窗口：漏掉一个，主控端看到的就是隐私屏而不是桌面。 */
+bool coversAll(const std::vector<CGWindowID> &excluded) {
+    const std::vector<CGWindowID> covers = privacy::apple::coverWindows();
+    return std::all_of(covers.begin(), covers.end(), [&](CGWindowID id) {
+        return std::find(excluded.begin(), excluded.end(), id) != excluded.end();
+    });
+}
+
 /** 显示器当前是否可采集（已连接、未关闭）。 */
 bool isActiveDisplay(CGDirectDisplayID id) {
     uint32_t count = 0;
@@ -133,6 +160,9 @@ public:
         return state_;
     }
     void stop() override;
+
+    /** 按现在的隐私屏窗口更新内容过滤器，等它生效；不要在 queue_ 上调用。 */
+    bool refreshFilter();
 
     /** 在 queue_ 上调用。 */
     void onScreenFrame(CVPixelBufferRef buffer) {
@@ -190,6 +220,7 @@ private:
     CVPixelBufferRef lastBuffer_ = nullptr;
     double lastEncodeTime_ = 0;
     CGDirectDisplayID displayId_ = kCGNullDirectDisplay;  // 正在采集的显示器
+    std::vector<CGWindowID> excludedWindows_;             // 当前过滤器排除的隐私屏窗口
     int pixelWidth_ = 0;  // 显示器像素尺寸与刷新率，start 与换显示器时确定
     int pixelHeight_ = 0;
     int refreshRate_ = kDefaultRefreshRate;
@@ -201,6 +232,52 @@ private:
     std::mutex stateMutex_;
     SenderState state_;
 };
+
+namespace {
+
+/** 正在采集的视频源：隐私屏出现时要逐个更新过滤器。 */
+std::mutex activeSourcesMutex;
+std::vector<ScreenSource *> activeSources;
+
+}  // namespace
+
+bool refreshCaptureFilters() {
+    std::lock_guard<std::mutex> lock(activeSourcesMutex);
+    bool updated = true;
+    for (ScreenSource *source : activeSources) updated = source->refreshFilter() && updated;
+    return updated;
+}
+
+bool ScreenSource::refreshFilter() {
+    __block bool updated = false;
+    ScreenSource *self = this;
+    dispatch_sync(queue_, ^{
+      if (self->stopped_.load() || self->stream_ == nil) {
+          updated = true;  // 已经不采集了
+          return;
+      }
+      SCContentFilter *filter = nil;
+      for (int attempt = 0; attempt < kFilterAttempts; ++attempt) {
+          if (attempt > 0) usleep(kFilterRetryMicros);
+          int result = GORC_OK;
+          SCShareableContent *content = fetchShareableContent(result);
+          SCDisplay *display = content != nil ? findDisplay(content, self->displayId_) : nil;
+          if (display == nil) return;
+          filter = displayFilter(content, display, self->excludedWindows_);
+          if (coversAll(self->excludedWindows_)) break;
+          filter = nil;
+      }
+      if (filter == nil) {
+          log::warn(kTag, "采集内容里找不到隐私屏的窗口");
+          return;
+      }
+      SCStream *stream = self->stream_;
+      updated = awaitStreamUpdate(^(void (^completion)(NSError *)) {
+        [stream updateContentFilter:filter completionHandler:completion];
+      });
+    });
+    return updated;
+}
 
 int ScreenSource::start() {
     // 未授权时不去碰 ScreenCaptureKit：它会弹出系统授权窗口。授权由应用按需调用 gorc_screen_capture_permission(1)。
@@ -231,7 +308,7 @@ int ScreenSource::start() {
     // 多留两个缓冲：保活要一直持有最后一帧，默认的 3 个会让采集偶尔等缓冲。
     configuration_.queueDepth = 5;
 
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    SCContentFilter *filter = displayFilter(content, display, excludedWindows_);
     queue_ = dispatch_queue_create("com.go.rc.engine.screen-capture", DISPATCH_QUEUE_SERIAL);
     output_ = [[GorcScreenStreamOutput alloc] init];
     output_.owner = this;
@@ -261,6 +338,12 @@ int ScreenSource::start() {
     idleTimer_ = startTimer(queue_, 0.1, ^{
       self->onIdleTimer();
     });
+    {
+        std::lock_guard<std::mutex> lock(activeSourcesMutex);
+        activeSources.push_back(this);
+    }
+    // 隐私屏可能正好在建立过滤器之后、登记之前出现，那一次更新没有包括这里。
+    if (!coversAll(excludedWindows_)) refreshFilter();
     log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(pixelWidth_) + "×" + std::to_string(pixelHeight_) + " @" +
                         std::to_string(refreshRate_) + " Hz → " + std::to_string(captureWidth_) + "×" +
                         std::to_string(captureHeight_) + "）");
@@ -357,7 +440,7 @@ void ScreenSource::switchDisplay(CGDirectDisplayID target) {
     fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, captureWidth_, captureHeight_);
     configuration_.width = static_cast<size_t>(captureWidth_);
     configuration_.height = static_cast<size_t>(captureHeight_);
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    SCContentFilter *filter = displayFilter(content, display, excludedWindows_);
     SCStream *stream = stream_;
     SCStreamConfiguration *configuration = configuration_;
     const bool filtered = awaitStreamUpdate(^(void (^completion)(NSError *)) {
@@ -391,6 +474,10 @@ void ScreenSource::publishState() {
 
 void ScreenSource::stop() {
     if (stopped_.exchange(true)) return;
+    {
+        std::lock_guard<std::mutex> lock(activeSourcesMutex);
+        activeSources.erase(std::remove(activeSources.begin(), activeSources.end(), this), activeSources.end());
+    }
     if (stream_ != nil && started_) {
         dispatch_semaphore_t stoppedSignal = dispatch_semaphore_create(0);
         [stream_ stopCaptureWithCompletionHandler:^(NSError *) {

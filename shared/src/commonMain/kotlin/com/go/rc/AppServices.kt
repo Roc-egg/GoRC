@@ -32,6 +32,7 @@ import com.go.rc.core.session.handshake.MultiPeerTransport
 import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerHub
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.handshake.SessionRole
 import com.go.rc.core.session.handshake.TrustGrant
 import com.go.rc.core.session.link.LocalCapabilities
 import com.go.rc.core.session.link.PeerLink
@@ -59,6 +60,8 @@ import com.go.rc.data.TrustedDevices
 import com.go.rc.data.TrustedDevicesRepository
 import com.go.rc.data.TrustedHost
 import com.go.rc.ui.remote.remoteCursorDrawing
+import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.privacy_default_text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.getString
 
 /** 原生引擎的加载结果，供设置页“关于”显示，也便于一眼看出安装包是否带上了引擎。 */
 internal sealed interface EngineStatus {
@@ -309,6 +313,16 @@ internal class AppServices(
     /** 等待本机用户确认的连接请求（被控端确认窗口）。 */
     val pendingApproval: StateFlow<PendingApproval?> = approvals.pending
 
+    /** 隐私屏与断开后锁屏（ADR-034）；本机不能提供时为 null，设置里不显示。 */
+    private val privacy: PrivacyGuard? =
+        rtc?.privacyScreen?.let { screen ->
+            environment.privacyHost?.let { host ->
+                PrivacyGuard(screen, host, rtc::displays, { getString(Res.string.privacy_default_text) }, scope)
+            }
+        }
+
+    val privacyAvailable: Boolean get() = privacy != null
+
     /** 正在被控的会话（被控提示条）。 */
     val controlledSession: StateFlow<SecureSession?> = endpoint?.activeSession ?: MutableStateFlow(null)
 
@@ -392,8 +406,12 @@ internal class AppServices(
                 controlled.activeSession.collect { session ->
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
                     environment.controlledIndicator?.onSessionChanged(session?.peer?.name)
+                    if (session != null) privacy?.onSessionStarted()
                     mutableControlledLink.value = session?.let(::openLink)
-                    if (session == null) rtc?.stopScreenCapture()
+                    if (session == null) {
+                        rtc?.stopScreenCapture()
+                        privacy?.onSessionEnded()
+                    }
                     offerTrust(session)
                 }
             }
@@ -420,6 +438,7 @@ internal class AppServices(
                 local = LocalCapabilities(environment.platform, environment.displayRefreshRate, remoteCursorDrawing),
                 inputInjector = environment.controlledHost?.inputInjector ?: engine.inputInjector,
                 clipboard = environment.clipboard,
+                privacy = privacy.takeIf { secure.role == SessionRole.CONTROLLED },
             )
         } catch (e: Exception) {
             Log.w(LOG_TAG, e) { "无法创建媒体连接" }
@@ -555,6 +574,7 @@ internal class AppServices(
     /** “被控时需要我确认”（docs/03 §8）。 */
     fun applySecuritySettings(settings: AppSettings) {
         requireApproval.value = settings.requireApproval
+        privacy?.applySettings(settings)
     }
 
     /** 首页显示的本机设备码与服务器连接状态。 */

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
@@ -167,15 +168,21 @@ internal fun GoRcLogo(
                 end = Offset(this.size.width, this.size.height),
             )
         drawRoundRect(brush, cornerRadius = CornerRadius(13f * unit))
-        val center = Offset(26f * unit, 26f * unit)
-        val radius = 12.6f * unit
-        val begin = atan2(17.6 - 26.0, 35.4 - 26.0) * 180 / PI
-        val mark =
-            Path().apply {
-                arcTo(Rect(center - Offset(radius, radius), Size(radius * 2, radius * 2)), begin.toFloat(), -(360 + begin).toFloat(), true)
-                lineTo(28f * unit, 26f * unit)
-            }
-        drawPath(mark, Color.White, style = Stroke(5f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawCircle(Color.White, 5.3f * unit, Offset(26.5f * unit, 26f * unit))
+        drawGoRcMark(Color.White)
     }
+}
+
+/** 图标里的一笔 G，铺满画布；与 [GoRcLogo]、design/branding/export-icons.py 用同一组参数。 */
+internal fun DrawScope.drawGoRcMark(color: Color) {
+    val unit = size.width / 52f
+    val center = Offset(26f * unit, 26f * unit)
+    val radius = 12.6f * unit
+    val begin = atan2(17.6 - 26.0, 35.4 - 26.0) * 180 / PI
+    val mark =
+        Path().apply {
+            arcTo(Rect(center - Offset(radius, radius), Size(radius * 2, radius * 2)), begin.toFloat(), -(360 + begin).toFloat(), true)
+            lineTo(28f * unit, 26f * unit)
+        }
+    drawPath(mark, color, style = Stroke(5f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawCircle(color, 5.3f * unit, Offset(26.5f * unit, 26f * unit))
 }

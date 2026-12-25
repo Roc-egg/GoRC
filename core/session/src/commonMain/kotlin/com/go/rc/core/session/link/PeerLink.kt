@@ -147,6 +147,8 @@ class PeerLink(
     private val cursorReader: CursorReader? = engine.cursorReader,
     /** 走中继时再试直连的节奏；测试缩短。 */
     private val directRetry: DirectRetryTiming = DirectRetryTiming(),
+    /** 被控端的隐私屏；本机不能提供时为 null，主控端就不显示临时开关。 */
+    private val privacy: PrivacyControl? = null,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -183,6 +185,11 @@ class PeerLink(
 
     /** 主控端：被控端的显示器与正在看的那块（工具栏的显示器切换）；被控端始终为 null。 */
     val remoteDisplays: StateFlow<ControlMessage.DisplayList?> = mutableRemoteDisplays.asStateFlow()
+
+    private val mutableRemotePrivacy = MutableStateFlow<ControlMessage.PrivacyState?>(null)
+
+    /** 主控端：对方的隐私屏；对方不能提供、是旧版本，或本机是被控端时为 null。 */
+    val remotePrivacy: StateFlow<ControlMessage.PrivacyState?> = mutableRemotePrivacy.asStateFlow()
 
     private val mutableRemoteCursor = MutableStateFlow<RemoteCursor?>(null)
 
@@ -282,6 +289,12 @@ class PeerLink(
     fun selectDisplay(index: Int) {
         if (role != SessionRole.CONTROLLER) return
         events.trySend(Event.LocalSelectDisplay(index))
+    }
+
+    /** 主控端：临时撤掉或重新盖上对方的隐私屏；对方没有在设置里打开时会被忽略。可以从任意线程调用。 */
+    fun setPrivacyScreen(on: Boolean) {
+        if (role != SessionRole.CONTROLLER) return
+        events.trySend(Event.LocalPrivacyScreen(on))
     }
 
     /**
@@ -421,6 +434,8 @@ class PeerLink(
                                 events.send(Event.QualityRecheck)
                             }
                         }
+                        // 隐私屏盖上、撤掉时告诉主控端；通道没打开时不发，打开时会发当前状态。
+                        if (privacy != null) launch { privacy.state.collect { events.send(Event.PrivacyChanged) } }
                         // 随带宽估计调整画质（docs/04 §3.5）。
                         launch {
                             while (true) {
@@ -505,6 +520,14 @@ class PeerLink(
 
             is Event.LocalSelectDisplay -> {
                 if (connection.controlOpen) connection.control.send(ControlMessage.SelectDisplay(event.index))
+            }
+
+            is Event.LocalPrivacyScreen -> {
+                if (connection.controlOpen) connection.control.send(ControlMessage.SetPrivacyScreen(event.on))
+            }
+
+            Event.PrivacyChanged -> {
+                if (connection.controlOpen) privacy?.let { connection.control.send(it.state.value) }
             }
 
             is Event.ClipboardBaseline -> {
@@ -1008,6 +1031,7 @@ class PeerLink(
                 current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays, switchesLink = true))
                 current.control.send(list)
                 captureStateMessage()?.let(current.control::send)
+                privacy?.let { current.control.send(it.state.value) }
             }
         }
     }
@@ -1069,6 +1093,15 @@ class PeerLink(
                     log.i { "改看第 ${message.index + 1} 块显示器（${display.width}×${display.height}）" }
                     connection.control.send(displayListMessage(displays, activeDisplayId))
                 }
+            }
+
+            role == SessionRole.CONTROLLED && message is ControlMessage.SetPrivacyScreen -> {
+                // 会改变对方屏幕上看得见什么，属于操控；只授予查看时不接受。
+                if (controlGranted) privacy?.request(message.on)
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.PrivacyState -> {
+                mutableRemotePrivacy.value = message
             }
 
             role == SessionRole.CONTROLLER && message is ControlMessage.VideoState -> {
@@ -1380,6 +1413,12 @@ class PeerLink(
             val quality: ControlMessage.SetQuality,
         ) : Event
 
+        class LocalPrivacyScreen(
+            val on: Boolean,
+        ) : Event
+
+        data object PrivacyChanged : Event
+
         data object QualityRecheck : Event
 
         data object NetworkTick : Event
@@ -1398,6 +1437,14 @@ class PeerLink(
 
         data object SessionEnded : Event
     }
+}
+
+/** 被控端隐私屏的控制（ADR-034）：开关与内容由本机的设置决定，主控端只能临时撤掉、再盖上。 */
+interface PrivacyControl {
+    val state: StateFlow<ControlMessage.PrivacyState>
+
+    /** 主控端的临时开关；本机没有在设置里打开时忽略。不阻塞。 */
+    fun request(on: Boolean)
 }
 
 /** SDP 中全部 `a=fingerprint:` 的值（去重、规范化）。 */

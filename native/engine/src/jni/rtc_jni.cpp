@@ -410,6 +410,42 @@ jint screenCapturePermission(JNIEnv *, jclass, jboolean request) {
     return gorc_screen_capture_permission(request ? 1 : 0);
 }
 
+// 隐私屏与锁屏（ADR-034）。sizes 每块显示器占两个（宽、高），pixels 为 BGRA 字节。
+jint privacyScreenSupported(JNIEnv *, jclass) { return gorc_privacy_screen_supported(); }
+
+jint privacyScreenShow(JNIEnv *env, jclass, jlongArray displays, jintArray sizes, jobjectArray pixels) {
+    if (displays == nullptr || sizes == nullptr || pixels == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    const jsize count = env->GetArrayLength(displays);
+    if (count <= 0 || count > 16 || env->GetArrayLength(sizes) != count * 2 || env->GetArrayLength(pixels) != count) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    std::vector<jlong> ids(static_cast<size_t>(count));
+    std::vector<jint> dimensions(static_cast<size_t>(count) * 2);
+    env->GetLongArrayRegion(displays, 0, count, ids.data());
+    env->GetIntArrayRegion(sizes, 0, count * 2, dimensions.data());
+    std::vector<std::vector<uint8_t>> buffers(static_cast<size_t>(count));
+    std::vector<gorc_privacy_cover> covers;
+    for (jsize i = 0; i < count; ++i) {
+        const size_t index = static_cast<size_t>(i);
+        const jint width = dimensions[index * 2];
+        const jint height = dimensions[index * 2 + 1];
+        auto array = static_cast<jbyteArray>(env->GetObjectArrayElement(pixels, i));
+        if (array == nullptr || width <= 0 || height <= 0 ||
+            static_cast<int64_t>(env->GetArrayLength(array)) != static_cast<int64_t>(width) * height * 4) {
+            return GORC_ERR_INVALID_ARGUMENT;
+        }
+        buffers[index].resize(static_cast<size_t>(env->GetArrayLength(array)));
+        env->GetByteArrayRegion(array, 0, env->GetArrayLength(array), reinterpret_cast<jbyte *>(buffers[index].data()));
+        env->DeleteLocalRef(array);
+        covers.push_back({ids[index], buffers[index].data(), width, height});
+    }
+    return gorc_privacy_screen_show(covers.data(), covers.size());
+}
+
+jint privacyScreenHide(JNIEnv *, jclass) { return gorc_privacy_screen_hide(); }
+
+jint sessionLock(JNIEnv *, jclass) { return gorc_session_lock(); }
+
 // 输入注入（被控端，ADR-023 P3）：每个事件一次调用，参数都是基本类型，不分配 Java 对象。
 jint inputPermission(JNIEnv *, jclass, jboolean request) { return gorc_input_permission(request ? 1 : 0); }
 
@@ -465,6 +501,10 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(cursorCopyShape, "(I[B)I"),
     GORC_NATIVE(videoSenderShowCursor, "(JZ)I"),
     GORC_NATIVE(screenCapturePermission, "(Z)I"),
+    GORC_NATIVE(privacyScreenSupported, "()I"),
+    GORC_NATIVE(privacyScreenShow, "([J[I[[B)I"),
+    GORC_NATIVE(privacyScreenHide, "()I"),
+    GORC_NATIVE(sessionLock, "()I"),
     GORC_NATIVE(inputPermission, "(Z)I"),
     GORC_NATIVE(inputPointer, "(III)I"),
     GORC_NATIVE(inputWheel, "(II)I"),

@@ -153,6 +153,19 @@ internal object EngineRtcJni {
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
 
+    @JvmStatic external fun privacyScreenSupported(): Int
+
+    /** [sizes] 每块显示器占两个（宽、高），[pixels] 为 BGRA 字节。 */
+    @JvmStatic external fun privacyScreenShow(
+        displays: LongArray,
+        sizes: IntArray,
+        pixels: Array<ByteArray>,
+    ): Int
+
+    @JvmStatic external fun privacyScreenHide(): Int
+
+    @JvmStatic external fun sessionLock(): Int
+
     /** 1 已授权、0 未授权，< 0 为错误码（不支持的平台为 GORC_ERR_NOT_SUPPORTED）。 */
     @JvmStatic external fun inputPermission(request: Boolean): Int
 
@@ -245,6 +258,10 @@ private object JniEngineRtc : EngineRtc {
         return checkRtcResult(result, "查询屏幕采集权限") == 1
     }
 
+    override val privacyScreen: EnginePrivacyScreen? by lazy {
+        if (EngineRtcJni.privacyScreenSupported() == 1) JniEnginePrivacyScreen else null
+    }
+
     override val input: EngineInput? by lazy {
         if (EngineRtcJni.inputPermission(false) == GORC_ERR_NOT_SUPPORTED) null else JniEngineInput
     }
@@ -279,6 +296,26 @@ private object JniEngineRtc : EngineRtc {
     }
 
     private const val DISPLAY_INTS = 7
+}
+
+private object JniEnginePrivacyScreen : EnginePrivacyScreen {
+    override fun show(covers: List<EnginePrivacyCover>) {
+        val result =
+            EngineRtcJni.privacyScreenShow(
+                covers.map { it.displayId }.toLongArray(),
+                covers.flatMap { listOf(it.width, it.height) }.toIntArray(),
+                covers.map { it.bgra }.toTypedArray(),
+            )
+        checkRtcResult(result, "显示隐私屏")
+    }
+
+    override fun hide() {
+        checkRtcResult(EngineRtcJni.privacyScreenHide(), "撤掉隐私屏")
+    }
+
+    override fun lockSession() {
+        checkRtcResult(EngineRtcJni.sessionLock(), "锁定会话")
+    }
 }
 
 private const val CURSOR_INTS = 4

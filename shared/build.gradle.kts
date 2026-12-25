@@ -62,6 +62,10 @@ kotlin {
     }
 
     sourceSets {
+        jvmTest.dependencies {
+            // 离屏渲染界面（隐私屏）要用本机的 Skia 库；应用里由 desktopApp 带上。
+            implementation(compose.desktop.currentOs)
+        }
         commonMain {
             kotlin.srcDir(generateBuildInfo)
             dependencies {

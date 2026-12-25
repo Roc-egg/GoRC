@@ -230,4 +230,21 @@
     <string name="settings_trust">信任</string>
     <string name="settings_trusted_last">%1$s · 上次连接 %2$s</string>
     <string name="settings_trusted_revoke">取消信任</string>
+    <string name="remote_privacy">隐私屏</string>
+    <string name="remote_privacy_on">打开对方的隐私屏</string>
+    <string name="remote_privacy_off">暂时关闭对方的隐私屏</string>
+    <string name="privacy_default_text">这台电脑正在被远程使用，请勿操作</string>
+    <string name="settings_privacy">隐私屏</string>
+    <string name="settings_privacy_hint">本机被控制时，用下面的图片或文字盖住屏幕，旁边的人看不到桌面；对方看到的画面不受影响。</string>
+    <string name="settings_privacy_blocked">正在被控制，断开后才能修改。</string>
+    <string name="settings_privacy_background">背景</string>
+    <string name="settings_privacy_dawn">晨曦</string>
+    <string name="settings_privacy_black">纯黑</string>
+    <string name="settings_privacy_image">图片</string>
+    <string name="settings_privacy_change_image">换一张图片</string>
+    <string name="settings_privacy_image_unreadable">打不开这个文件，请选择 JPG、PNG 或 WebP 图片。</string>
+    <string name="settings_privacy_text">隐私屏上的文字</string>
+    <string name="settings_privacy_text_placeholder">不显示文字</string>
+    <string name="settings_lock_after_control">断开后锁定电脑</string>
+    <string name="settings_lock_after_control_hint">远程控制结束后立即锁屏，旁边的人不能接着使用。</string>
 </resources>

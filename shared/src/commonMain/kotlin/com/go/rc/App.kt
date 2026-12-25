@@ -552,6 +552,7 @@ fun App(
                                     },
                                     onTrustController = services::trustController,
                                     systemAsksForScreen = environment.screenShareHost != null,
+                                    privacyHost = environment.privacyHost.takeIf { services.privacyAvailable },
                                     modifier = contentModifier,
                                 )
                             }

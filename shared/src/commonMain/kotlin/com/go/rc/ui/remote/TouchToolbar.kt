@@ -85,6 +85,7 @@ import gorc.shared.generated.resources.remote_keyboard
 import gorc.shared.generated.resources.remote_mode_direct
 import gorc.shared.generated.resources.remote_mode_trackpad
 import gorc.shared.generated.resources.remote_picture_menu
+import gorc.shared.generated.resources.remote_privacy
 import gorc.shared.generated.resources.remote_special_keys
 import gorc.shared.generated.resources.remote_stats
 import gorc.shared.generated.resources.remote_view_only_badge
@@ -453,6 +454,9 @@ private fun PictureMenu(
             }
         }
         HorizontalDivider()
+        controls.privacyOn?.let { on ->
+            item(stringResource(Res.string.remote_privacy), on) { controls.onPrivacyChange(!on) }
+        }
         item(stringResource(Res.string.remote_stats), controls.showStats, controls.onToggleStats)
     }
 }

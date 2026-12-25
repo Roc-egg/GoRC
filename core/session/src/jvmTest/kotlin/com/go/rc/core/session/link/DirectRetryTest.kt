@@ -20,7 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -187,7 +187,7 @@ class DirectRetryTest {
                 local = LocalCapabilities(DevicePlatform.WINDOWS),
                 directRetry = timing,
             )
-        val states = Collections.synchronizedList(mutableListOf<LinkState>())
+        val states = CopyOnWriteArrayList<LinkState>()
         env.scope.launch { controller.state.collect(states::add) }
         withTimeout(15_000) { controller.state.first { (it as? LinkState.Connected)?.path == ConnectionPath.RELAY } }
         withTimeout(15_000) { controlled.state.first { it is LinkState.Connected } }

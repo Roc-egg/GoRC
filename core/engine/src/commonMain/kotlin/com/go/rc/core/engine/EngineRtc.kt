@@ -36,7 +36,29 @@ interface EngineRtc {
 
     /** 引擎单调时钟（微秒，engine.h 的 `gorc_clock_now_us`）：与采集时间戳同源，clock-ping/pong 用它。 */
     fun clockMicros(): Long
+
+    /** 隐私屏与锁屏（engine.h 的 `gorc_privacy_screen_*`，ADR-034）；本系统不能提供时为 null。 */
+    val privacyScreen: EnginePrivacyScreen? get() = null
 }
+
+/** 隐私屏与锁屏；失败抛 [EngineException]。都要等系统更新采集的内容，不要在界面线程上调用。 */
+interface EnginePrivacyScreen {
+    /** 盖住 [covers] 里的显示器，其余的撤掉；返回时主控端的画面里已经没有它。 */
+    fun show(covers: List<EnginePrivacyCover>)
+
+    fun hide()
+
+    /** 锁定当前用户的会话。 */
+    fun lockSession()
+}
+
+/** 盖住一块显示器的图：[bgra] 为 [width] × [height] × 4 字节，不透明。 */
+class EnginePrivacyCover(
+    val displayId: Long,
+    val width: Int,
+    val height: Int,
+    val bgra: ByteArray,
+)
 
 /**
  * 光标读取（engine.h 的 `gorc_cursor_*`）。[state] 可以以显示器刷新率调用（只读系统状态）；

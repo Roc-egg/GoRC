@@ -39,7 +39,27 @@ data class AppSettings(
     /** 被控时弹出确认窗口；关闭后只有信任的设备直接接受，用临时密码连接的仍要确认（docs/01 §7.3、docs/03 §8）。 */
     val requireApproval: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** 被控时用图片或文字盖住本机屏幕（docs/01 §8.4、ADR-034）；只有电脑能做到。 */
+    val privacyScreen: Boolean = false,
+    val privacyBackground: PrivacyBackground = PrivacyBackground.DAWN,
+    /** 隐私屏上的文字；null 为没有改过，用默认的那一句，空串为不显示文字。 */
+    val privacyText: String? = null,
+    /** 被控会话结束后锁定电脑：隐私屏一撤，桌面就露出来了。 */
+    val lockAfterControl: Boolean = false,
 )
+
+/** 隐私屏的背景。 */
+@Serializable
+enum class PrivacyBackground {
+    @SerialName("dawn")
+    DAWN,
+
+    @SerialName("black")
+    BLACK,
+
+    @SerialName("image")
+    IMAGE,
+}
 
 /** 界面用浅色还是深色（docs/01 §8.5）。 */
 @Serializable

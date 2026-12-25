@@ -17,6 +17,7 @@ import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
+import com.go.rc.ui.controlled.DesktopPrivacyHost
 import org.jetbrains.skia.Image
 import java.awt.Dimension
 import java.awt.DisplayMode
@@ -30,8 +31,9 @@ fun main() {
     // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
     System.setProperty("sun.awt.noerasebackground", "true")
     val indicator = DesktopControlledIndicator()
+    val base = desktopEnvironment(desktopProfile())
     val environment =
-        desktopEnvironment(desktopProfile()).copy(
+        base.copy(
             // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。
             rtcBindAddress =
                 (
@@ -43,6 +45,7 @@ fun main() {
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
             controlledIndicator = indicator,
+            privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )

@@ -230,4 +230,21 @@
     <string name="settings_trust">Trust</string>
     <string name="settings_trusted_last">%1$s · Last connected %2$s</string>
     <string name="settings_trusted_revoke">Stop trusting</string>
+    <string name="remote_privacy">Privacy screen</string>
+    <string name="remote_privacy_on">Turn on their privacy screen</string>
+    <string name="remote_privacy_off">Turn off their privacy screen for now</string>
+    <string name="privacy_default_text">This computer is being used remotely. Please don’t touch it.</string>
+    <string name="settings_privacy">Privacy screen</string>
+    <string name="settings_privacy_hint">While this computer is being controlled, cover its screen with the picture or text below so people nearby can’t see the desktop. What the other side sees doesn’t change.</string>
+    <string name="settings_privacy_blocked">This computer is being controlled. Disconnect to change this.</string>
+    <string name="settings_privacy_background">Background</string>
+    <string name="settings_privacy_dawn">Dawn</string>
+    <string name="settings_privacy_black">Black</string>
+    <string name="settings_privacy_image">Picture</string>
+    <string name="settings_privacy_change_image">Choose another picture</string>
+    <string name="settings_privacy_image_unreadable">Can’t open this file. Choose a JPG, PNG or WebP picture.</string>
+    <string name="settings_privacy_text">Text on the privacy screen</string>
+    <string name="settings_privacy_text_placeholder">No text</string>
+    <string name="settings_lock_after_control">Lock the computer after disconnecting</string>
+    <string name="settings_lock_after_control_hint">Locks the screen as soon as remote control ends, so people nearby can’t carry on using it.</string>
 </resources>

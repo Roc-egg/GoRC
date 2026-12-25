@@ -91,6 +91,24 @@ sealed interface ControlMessage {
         val state: CaptureStateKind,
     ) : ControlMessage
 
+    /**
+     * 被控端的隐私屏（ADR-034）：控制通道打开时发一次，之后变化时再发。[available] 为本机主人在设置里打开了它，
+     * 主控端据此显示临时开关；[active] 为现在盖着。旧版本不发，主控端就不显示。
+     */
+    @Serializable
+    @SerialName("privacy-state")
+    data class PrivacyState(
+        val available: Boolean,
+        val active: Boolean,
+    ) : ControlMessage
+
+    /** 主控端临时撤掉或重新盖上隐私屏；被控端的主人没有在设置里打开时忽略——不能由对方盖住本机的屏幕。 */
+    @Serializable
+    @SerialName("privacy-screen")
+    data class SetPrivacyScreen(
+        val on: Boolean,
+    ) : ControlMessage
+
     /** 主控端在并行建好的直连上发出：之后画面与输入都走这条连接，原来的（中继）连接作废（ADR-033）。 */
     @Serializable
     @SerialName("switch-link")
