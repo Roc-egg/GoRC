@@ -15,6 +15,8 @@ import com.go.rc.AwtClipboard
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
+import com.go.rc.system.AUTOSTART_ARGUMENT
+import com.go.rc.system.desktopAutostart
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
 import com.go.rc.ui.controlled.DesktopPrivacyHost
@@ -29,7 +31,7 @@ import java.io.File
 import java.net.InetAddress
 
 /** Windows / macOS / Linux 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
-fun main() {
+fun main(args: Array<String>) {
     // Windows：远程画面由引擎在画面组件（重量级 Canvas）的 HWND 上直接呈现；禁止 AWT 用 GDI 擦背景，
     // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
     System.setProperty("sun.awt.noerasebackground", "true")
@@ -52,8 +54,9 @@ fun main() {
             screenShareHost = portal,
             controlledIndicator = portal ?: indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
-            // 多开的实例共用同一个应用，由默认配置的那一个负责更新。
+            // 多开的实例共用同一个应用，由默认配置的那一个负责更新与自启动。
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
+            autostart = if (base.profile == null) desktopAutostart() else null,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
@@ -61,7 +64,7 @@ fun main() {
         Window(
             onCloseRequest = ::exitApplication,
             title = environment.profile?.let { "Go远程（$it）" } ?: "Go远程",
-            state = rememberWindowState(width = 1120.dp, height = 720.dp),
+            state = rememberWindowState(isMinimized = AUTOSTART_ARGUMENT in args, width = 1120.dp, height = 720.dp),
             icon = remember { windowIcon() },
         ) {
             val hosted =

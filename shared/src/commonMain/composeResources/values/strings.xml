@@ -75,7 +75,7 @@
     <string name="settings_force_relay">强制中继</string>
     <string name="settings_force_relay_hint">向对方隐藏本机 IP 地址，延迟会增加。</string>
     <string name="settings_security_title">安全</string>
-    <string name="settings_appearance_title">外观</string>
+    <string name="settings_general_title">通用</string>
     <string name="settings_theme">主题</string>
     <string name="settings_theme_system">跟随系统</string>
     <string name="settings_theme_light">浅色</string>
@@ -287,4 +287,6 @@
     <string name="update_failed_permission">请在刚打开的系统设置里允许 GoRC 安装应用，然后再试一次。</string>
     <string name="update_failed_cancelled">安装已取消。</string>
     <string name="update_failed_install">没有安装成功，仍在使用当前版本。</string>
+    <string name="settings_autostart">开机后自动启动</string>
+    <string name="settings_autostart_hint">登录系统后在后台打开 GoRC，窗口最小化，随时可以远程连接这台电脑。</string>
 </resources>

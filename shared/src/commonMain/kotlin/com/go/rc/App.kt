@@ -588,6 +588,7 @@ fun App(
                                             val state by unlock.state.collectAsState()
                                             AutoUnlockControls(state, unlock::enable, unlock::disable)
                                         },
+                                    autostart = environment.autostart,
                                     updates =
                                         updates?.let { manager ->
                                             UpdateControls(updateState, onCheck = {
