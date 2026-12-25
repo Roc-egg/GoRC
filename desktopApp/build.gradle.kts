@@ -32,6 +32,14 @@ val collectEngineResources =
             include("gorc_engine.dll")
             into("windows-x64")
         }
+        from(engineOut.dir("linux-x86_64/lib")) {
+            include("libgorc_engine.so")
+            into("linux-x64")
+        }
+        from(engineOut.dir("linux-arm64/lib")) {
+            include("libgorc_engine.so")
+            into("linux-arm64")
+        }
         into(layout.buildDirectory.dir("gorcEngineResources"))
     }
 

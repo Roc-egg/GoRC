@@ -8,6 +8,7 @@ import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.PrivacyCover
 import com.go.rc.core.rtc.PrivacyScreen
+import com.go.rc.core.rtc.SessionLock
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,9 +34,9 @@ class PrivacyGuardTest {
             }
 
             override fun hide() = events.add("hide")
-
-            override fun lockSession() = events.add("lock")
         }
+
+    private val lock = SessionLock { events.add("lock") }
 
     private val host =
         object : PrivacyHost {
@@ -55,7 +56,8 @@ class PrivacyGuardTest {
         }
 
     private fun TestScope.guard(settings: AppSettings) =
-        PrivacyGuard(screen, host, { displays }, { "默认文字" }, backgroundScope, lockSettleMillis = 0).apply { applySettings(settings) }
+        PrivacyGuard(screen, host, lock, { displays }, { "默认文字" }, backgroundScope, lockSettleMillis = 0)
+            .apply { applySettings(settings) }
 
     private suspend fun PrivacyGuard.await(active: Boolean) = state.first { it.active == active }
 
@@ -114,6 +116,19 @@ class PrivacyGuardTest {
             plain.onSessionEnded()
             plain.onSessionEnded()
             assertEquals(listOf("lock"), events, "一次会话只锁一次")
+        }
+
+    /** Linux：没有隐私屏，断开后照样能锁；主控端看不到临时开关。 */
+    @Test
+    fun locksWithoutAPrivacyScreen() =
+        runTest(timeout = 20.seconds) {
+            val guard = PrivacyGuard(null, null, lock, { displays }, { "" }, backgroundScope, lockSettleMillis = 0)
+            guard.applySettings(AppSettings(privacyScreen = true, lockAfterControl = true))
+            guard.onSessionStarted()
+            assertEquals(ControlMessage.PrivacyState(available = false, active = false), guard.state.value)
+            guard.request(true)
+            guard.onSessionEnded()
+            assertEquals(listOf("lock"), events)
         }
 
     @Test

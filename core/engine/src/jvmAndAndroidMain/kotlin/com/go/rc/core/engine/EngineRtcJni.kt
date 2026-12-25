@@ -153,6 +153,8 @@ internal object EngineRtcJni {
     /** 1 已授权、0 未授权，< 0 为错误码。 */
     @JvmStatic external fun screenCapturePermission(request: Boolean): Int
 
+    @JvmStatic external fun screenCaptureStop(): Int
+
     @JvmStatic external fun privacyScreenSupported(): Int
 
     /** [sizes] 每块显示器占两个（宽、高），[pixels] 为 BGRA 字节。 */
@@ -163,6 +165,8 @@ internal object EngineRtcJni {
     ): Int
 
     @JvmStatic external fun privacyScreenHide(): Int
+
+    @JvmStatic external fun sessionLockSupported(): Int
 
     @JvmStatic external fun sessionLock(): Int
 
@@ -268,6 +272,15 @@ private object JniEngineRtc : EngineRtc {
         return checkRtcResult(result, "查询屏幕采集权限") == 1
     }
 
+    override fun stopScreenCapture() {
+        EngineRtcJni.screenCaptureStop()
+    }
+
+    override val sessionLock: EngineSessionLock? by lazy {
+        if (EngineRtcJni.sessionLockSupported() != 1) return@lazy null
+        EngineSessionLock { checkRtcResult(EngineRtcJni.sessionLock(), "锁定会话") }
+    }
+
     override val privacyScreen: EnginePrivacyScreen? by lazy {
         if (EngineRtcJni.privacyScreenSupported() == 1) JniEnginePrivacyScreen else null
     }
@@ -347,10 +360,6 @@ private object JniEnginePrivacyScreen : EnginePrivacyScreen {
 
     override fun hide() {
         checkRtcResult(EngineRtcJni.privacyScreenHide(), "撤掉隐私屏")
-    }
-
-    override fun lockSession() {
-        checkRtcResult(EngineRtcJni.sessionLock(), "锁定会话")
     }
 }
 

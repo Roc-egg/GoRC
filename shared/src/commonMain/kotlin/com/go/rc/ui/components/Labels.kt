@@ -16,6 +16,7 @@ import gorc.shared.generated.resources.permission_view
 import gorc.shared.generated.resources.platform_android
 import gorc.shared.generated.resources.platform_harmonyos
 import gorc.shared.generated.resources.platform_ios
+import gorc.shared.generated.resources.platform_linux
 import gorc.shared.generated.resources.platform_macos
 import gorc.shared.generated.resources.platform_web
 import gorc.shared.generated.resources.platform_windows
@@ -43,6 +44,7 @@ val DevicePlatform.label: StringResource
             DevicePlatform.WINDOWS -> Res.string.platform_windows
             DevicePlatform.MACOS -> Res.string.platform_macos
             DevicePlatform.WEB -> Res.string.platform_web
+            DevicePlatform.LINUX -> Res.string.platform_linux
         }
 
 /** 链路类型的界面文案（docs/02 §5.1）。 */

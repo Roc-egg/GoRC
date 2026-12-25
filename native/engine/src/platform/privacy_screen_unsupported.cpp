@@ -7,6 +7,7 @@ namespace gorc::privacy {
 bool supported() { return false; }
 int show(const std::vector<Cover> &) { return GORC_ERR_NOT_SUPPORTED; }
 int hide() { return GORC_ERR_NOT_SUPPORTED; }
+bool lockSupported() { return false; }
 int lockSession() { return GORC_ERR_NOT_SUPPORTED; }
 
 }  // namespace gorc::privacy

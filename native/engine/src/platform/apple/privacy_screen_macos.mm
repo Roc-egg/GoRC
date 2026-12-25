@@ -204,6 +204,8 @@ int hide() {
                : GORC_ERR_TIMEOUT;
 }
 
+bool lockSupported() { return true; }
+
 int lockSession() {
     // 系统没有公开的锁屏接口；这个函数与“苹果菜单 → 锁定屏幕”走的是同一条路，各版本一直都在，找不到就如实返回失败。
     void *library = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY);

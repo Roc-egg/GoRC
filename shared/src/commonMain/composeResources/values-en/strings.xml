@@ -185,6 +185,7 @@
     <string name="platform_harmonyos">HarmonyOS</string>
     <string name="platform_windows">Windows</string>
     <string name="platform_macos">macOS</string>
+    <string name="platform_linux">Linux</string>
     <string name="platform_web">Browser</string>
     <!-- LAN direct connections and copying / pasting connection info (docs/01 §7.5, §8.1, ADR-024) -->
     <string name="home_local_lan_address">LAN</string>

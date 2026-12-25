@@ -22,7 +22,7 @@ interface EngineRtc {
      */
     fun screenCapturePermission(request: Boolean): Boolean?
 
-    /** 会话真正结束时收回屏幕共享（engine.h 的 `gorc_screen_capture_stop`）；只有鸿蒙的授权由引擎持有，其他平台什么也不做。 */
+    /** 会话真正结束时收回屏幕共享（engine.h 的 `gorc_screen_capture_stop`）；鸿蒙与 Linux 的 Wayland 会话由引擎持有授权，其他平台什么也不做。 */
     fun stopScreenCapture() = Unit
 
     /** 被控端的输入注入（engine.h 的 `gorc_input_*`）；本平台引擎没有实现时为 null（ADR-023 先做 macOS）。 */
@@ -37,8 +37,11 @@ interface EngineRtc {
     /** 引擎单调时钟（微秒，engine.h 的 `gorc_clock_now_us`）：与采集时间戳同源，clock-ping/pong 用它。 */
     fun clockMicros(): Long
 
-    /** 隐私屏与锁屏（engine.h 的 `gorc_privacy_screen_*`，ADR-034）；本系统不能提供时为 null。 */
+    /** 隐私屏（engine.h 的 `gorc_privacy_screen_*`，ADR-034）；本系统不能提供时为 null。 */
     val privacyScreen: EnginePrivacyScreen? get() = null
+
+    /** 锁屏（engine.h 的 `gorc_session_lock`）；本系统不能提供时为 null。 */
+    val sessionLock: EngineSessionLock? get() = null
 
     /** 自动解锁（engine.h 的 `gorc_session_*`，ADR-035）；只有 macOS 能做到，其他平台为 null。 */
     val sessionUnlock: EngineSessionUnlock? get() = null
@@ -57,15 +60,17 @@ interface EngineSessionUnlock {
     fun unlock(password: ByteArray): Boolean
 }
 
-/** 隐私屏与锁屏；失败抛 [EngineException]。都要等系统更新采集的内容，不要在界面线程上调用。 */
+/** 锁定当前用户的会话；失败抛 [EngineException]。 */
+fun interface EngineSessionLock {
+    fun lock()
+}
+
+/** 隐私屏；失败抛 [EngineException]。都要等系统更新采集的内容，不要在界面线程上调用。 */
 interface EnginePrivacyScreen {
     /** 盖住 [covers] 里的显示器，其余的撤掉；返回时主控端的画面里已经没有它。 */
     fun show(covers: List<EnginePrivacyCover>)
 
     fun hide()
-
-    /** 锁定当前用户的会话。 */
-    fun lockSession()
 }
 
 /** 盖住一块显示器的图：[bgra] 为 [width] × [height] × 4 字节，不透明。 */

@@ -142,4 +142,5 @@ internal fun DevicePlatform.defaultDeviceName(): String =
         DevicePlatform.WINDOWS -> "Windows"
         DevicePlatform.MACOS -> "macOS"
         DevicePlatform.WEB -> "Web"
+        DevicePlatform.LINUX -> "Linux"
     }

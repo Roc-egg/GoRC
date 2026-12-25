@@ -426,7 +426,8 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
 GORC_API int gorc_screen_capture_permission(int request);
 
 /**
- * 结束本次会话的屏幕共享，系统的共享提示随之消失（鸿蒙：授权由引擎持有，断线重连时不能停，只有会话真正结束才调用）。
+ * 结束本次会话的屏幕共享，系统的共享提示随之消失（鸿蒙、Linux 的 Wayland 会话：授权由引擎持有，断线重连时不能停，
+ * 只有会话真正结束才调用）。
  * 不需要这一步的平台返回 GORC_ERR_NOT_SUPPORTED。
  */
 GORC_API int gorc_screen_capture_stop(void);
@@ -654,6 +655,9 @@ GORC_API int gorc_privacy_screen_show(const gorc_privacy_cover *covers, size_t c
 
 /** 撤掉隐私屏；没有显示时也返回 GORC_OK。 */
 GORC_API int gorc_privacy_screen_hide(void);
+
+/** 本系统能不能由应用锁屏：1 能、0 不能。 */
+GORC_API int gorc_session_lock_supported(void);
 
 /** 锁定当前用户的会话，等同于用户自己锁屏。 */
 GORC_API int gorc_session_lock(void);

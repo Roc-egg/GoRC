@@ -44,8 +44,11 @@ interface RtcEngine {
      */
     fun clockMicros(): Long
 
-    /** 被控端的隐私屏与锁屏（ADR-034）；本系统不能提供时为 null。 */
+    /** 被控端的隐私屏（ADR-034）；本系统不能提供时为 null。 */
     val privacyScreen: PrivacyScreen? get() = null
+
+    /** 被控端锁定当前用户的会话，等同于用户自己锁屏；本系统不能提供时为 null。能锁屏的不一定有隐私屏（Linux，ADR-036）。 */
+    val sessionLock: SessionLock? get() = null
 
     /** 被控端的自动解锁（ADR-035）；只有 macOS 能做到，其他平台为 null。 */
     val sessionUnlock: SessionUnlock? get() = null
@@ -84,9 +87,11 @@ interface PrivacyScreen {
     fun show(covers: List<PrivacyCover>): Boolean
 
     fun hide(): Boolean
+}
 
-    /** 锁定当前用户的会话，等同于用户自己锁屏。 */
-    fun lockSession(): Boolean
+/** 锁屏；会等系统响应，不要在界面线程上调用。失败只返回 false。 */
+fun interface SessionLock {
+    fun lock(): Boolean
 }
 
 /** 盖住一块显示器的图：[bgra] 为 [width] × [height] × 4 字节，不透明。 */

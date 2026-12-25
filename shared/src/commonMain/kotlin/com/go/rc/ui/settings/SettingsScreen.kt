@@ -144,6 +144,8 @@ internal fun SettingsScreen(
     systemAsksForScreen: Boolean,
     /** 隐私屏（ADR-034）；本机不能提供时为 null，不显示。 */
     privacyHost: PrivacyHost?,
+    /** 本机能不能锁屏（断开后锁定电脑）。 */
+    canLock: Boolean,
     /** 自动解锁（ADR-035）；本机不支持时为 null，不显示。 */
     autoUnlock: AutoUnlockControls?,
     modifier: Modifier = Modifier,
@@ -198,6 +200,7 @@ internal fun SettingsScreen(
                                     onTrustController,
                                     systemAsksForScreen,
                                     privacyHost,
+                                    canLock,
                                     autoUnlock,
                                 )
                             }
@@ -360,6 +363,7 @@ private fun SecuritySection(
     onTrust: (TrustedController) -> Unit,
     systemAsksForScreen: Boolean,
     privacyHost: PrivacyHost?,
+    canLock: Boolean,
     autoUnlock: AutoUnlockControls?,
 ) {
     SectionCard(title = stringResource(Res.string.settings_security_title)) {
@@ -372,6 +376,7 @@ private fun SecuritySection(
         if (systemAsksForScreen) HintText(stringResource(Res.string.settings_require_approval_hint_screen))
         // canTrust 为 false 就是正在被控，这时同样不能改隐私屏。
         if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost, enabled = canTrust)
+        if (canLock) LockOption(settings, onChange, enabled = canTrust)
         if (autoUnlock != null) AutoUnlockOption(autoUnlock, enabled = canTrust, needsApproval = settings.requireApproval)
         Text(stringResource(Res.string.settings_trusted_title), style = MaterialTheme.typography.labelLarge)
         if (trustedControllers.isEmpty()) {

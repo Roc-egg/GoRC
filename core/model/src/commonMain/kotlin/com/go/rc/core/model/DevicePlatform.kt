@@ -23,6 +23,10 @@ enum class DevicePlatform {
 
     @SerialName("web")
     WEB,
+
+    /** 桌面 Linux（ADR-036）。旧版本不认识它，会丢弃带有它的消息：信令服务端要先更新。 */
+    @SerialName("linux")
+    LINUX,
 }
 
 /**
@@ -87,6 +91,17 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canShareScreen = true,
                     canAcceptInput = true,
                     canRunUnattended = true,
+                    supportsLanDiscovery = true,
+                )
+            }
+
+            // 登录界面与锁屏界面要另外的系统服务，无人值守还没有方案（ADR-036）。
+            DevicePlatform.LINUX -> {
+                PlatformCapabilities(
+                    canControlOthers = true,
+                    canShareScreen = true,
+                    canAcceptInput = true,
+                    canRunUnattended = false,
                     supportsLanDiscovery = true,
                 )
             }

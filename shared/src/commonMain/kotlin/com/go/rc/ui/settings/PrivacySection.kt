@@ -49,7 +49,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * 隐私屏与断开后锁屏（docs/01 §8.4、§8.5），“安全”分组的一部分。[enabled] 为 false 表示正在被控：对方的键鼠也点得到
+ * 隐私屏（docs/01 §8.4、§8.5），“安全”分组的一部分。[enabled] 为 false 表示正在被控：对方的键鼠也点得到
  * 这里，这时改了就等于由对方决定本机屏幕上显示什么。
  */
 @Composable
@@ -67,6 +67,15 @@ internal fun PrivacyOptions(
         onCheckedChange = { onChange(settings.copy(privacyScreen = it)) },
     )
     if (settings.privacyScreen) PrivacyContentOptions(settings, onChange, host, enabled)
+}
+
+/** 断开后锁定电脑（docs/01 §8.4）；没有隐私屏的 Linux 也有。 */
+@Composable
+internal fun LockOption(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+    enabled: Boolean,
+) {
     SwitchRow(
         title = stringResource(Res.string.settings_lock_after_control),
         hint = stringResource(Res.string.settings_lock_after_control_hint),

@@ -23,6 +23,9 @@ bool supported();
 int show(const std::vector<Cover> &covers);
 int hide();
 
+/** 能不能锁定当前用户的会话；能锁屏的不一定有隐私屏（Linux，ADR-036）。 */
+bool lockSupported();
+
 /** 锁定当前用户的会话（等同于用户自己锁屏）。 */
 int lockSession();
 

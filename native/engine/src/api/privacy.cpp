@@ -57,6 +57,10 @@ GORC_API int gorc_privacy_screen_hide(void) {
     return guarded("撤掉隐私屏", [] { return gorc::privacy::hide(); });
 }
 
+GORC_API int gorc_session_lock_supported(void) {
+    return guarded("查询锁屏能力", [] { return gorc::privacy::lockSupported() ? 1 : 0; });
+}
+
 GORC_API int gorc_session_lock(void) {
     return guarded("锁定会话", [] {
         const int result = gorc::privacy::lockSession();
