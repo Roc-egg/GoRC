@@ -580,7 +580,7 @@ internal class AppServices(
         mutableTrustOffer.value = null
     }
 
-    /** “被控时需要我确认”（docs/03 §8）。 */
+    /** 被控时的确认（docs/03 §8）、隐私屏与断开后锁屏（ADR-034）；可以重复调用。 */
     fun applySecuritySettings(settings: AppSettings) {
         requireApproval.value = settings.requireApproval
         privacy?.applySettings(settings)

@@ -50,8 +50,13 @@ internal class PrivacyGuard(
     private var failures = 0
     private var watch: Job? = null
 
+    /** 正在进行的会话不受影响，下一次会话起按新的设置。 */
     fun applySettings(next: AppSettings) {
+        val previous = settings.value
         settings.value = next
+        if (previous.privacyScreen != next.privacyScreen || previous.lockAfterControl != next.lockAfterControl) {
+            Log.i(LOG_TAG) { "隐私屏${if (next.privacyScreen) "开" else "关"}，断开后锁屏${if (next.lockAfterControl) "开" else "关"}" }
+        }
     }
 
     /** 会话开始：先盖好再返回，调用方随后才让对方看到画面、开始操作。盖不上时会话照常，主控端看得到“没有盖上”。 */

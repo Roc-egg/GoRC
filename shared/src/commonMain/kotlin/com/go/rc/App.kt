@@ -148,8 +148,9 @@ fun App(
         LaunchedEffect(services, yielding, settingsLoaded) {
             if (settingsLoaded) services.yieldToSharing(yielding, settings)
         }
-        // “被控时需要我确认”（docs/03 §8）；设置读完之前按“需要确认”处理。
-        LaunchedEffect(services, settings.requireApproval, settingsLoaded) {
+        // 被控时的确认、隐私屏与断开后锁屏；设置读完之前按“需要确认”处理。整份设置一变就生效：只盯着其中几项，
+        // 以后加了新的就会漏掉，要重启应用才起作用。
+        LaunchedEffect(services, settings, settingsLoaded) {
             if (settingsLoaded) services.applySecuritySettings(settings)
         }
         val visibleDevices by services.lanDevices.collectAsState()
