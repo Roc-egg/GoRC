@@ -62,7 +62,7 @@ GoRC/
 ├── webApp/               Kotlin/Wasm 浏览器入口
 ├── server/               Ktor 信令服务
 ├── native/               原生引擎 libgorc_engine（CMake）
-├── deploy/               docker compose：信令 + coturn
+├── deploy/               docker compose：信令 + Caddy + coturn，一键安装与更新脚本
 ├── docs/                 产品、架构、协议、规范、计划、ADR
 └── tools/                构建、打包、测试脚本
 ```
@@ -266,7 +266,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 - 默认 `iceTransportPolicy = all`，同时收集 host、srflx、relay 候选，Trickle ICE（候选经 Sealed 消息逐条发送）。
 - 优先 IPv6：IPv6 普及后大多数家庭宽带可直接互通，绕过 NAT。
-- TURN 至少提供 UDP 3478、TCP 3478、TLS 5349（或 443）三种，覆盖封锁 UDP 的办公网络。
+- TURN 至少提供 UDP 3478、TCP 3478、TLS 5349（或 443）三种，覆盖封锁 UDP 的办公网络。目前只有 Web 端能用后两种：原生端的 libjuice 只支持 UDP 中继。
 - “强制中继”模式使用 `relay` 策略，只收集中继候选。
 - 已连上中继后 ICE 继续检查直连候选，成功即切换（界面链路标识随之变化）。
 - 连接中断：在同一加密会话里重建整条 WebRTC 连接（ADR-025，libdatachannel 不支持 ICE restart），最多 5 次，间隔 1/2/4/8/8 秒，每次 10 秒内建不起来算失败；“断开”状态先等 3 秒看能否自行恢复。被控端 30 秒等不到新的 offer 则结束会话。
@@ -346,15 +346,23 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 ### 7.5 部署
 
-`deploy/docker-compose.yml`：信令服务 + coturn（host 网络）。端口汇总：
+`deploy/docker-compose.yml`：信令服务 + Caddy + coturn，后两者用 host 网络。安装与更新用 `deploy/gorc-server.sh`，步骤见 `deploy/README.md`。
+
+- 信令端口只绑 `127.0.0.1`，对外只有 Caddy 的 443：直接暴露会绕过 TLS，还能伪造 `X-Forwarded-For` 躲开限流。
+- `.env` 是唯一的配置：coturn 的配置由 compose 用同一份变量生成，密钥与域名不会两边不一致。
+- 信令与中继共用一个域名；Caddy 申请的证书每天检查一次，有变化时复制给 coturn 供 `turns:` 使用。
+- 服务端安装包 `GoRC-<版本>-server.tar.gz`（`tools/server/package-server.sh`）带编译好的信令服务与部署文件，镜像在服务器上构建，服务器不需要 JDK 与源码。更新前备份设备登记库，新版本启动失败时退回。
+
+端口汇总：
 
 | 端口 | 协议 | 用途 |
 |---|---|---|
 | 443 → 21880 | TCP | 信令 wss（经 TLS 反代） |
+| 80 | TCP | Caddy 申请证书、跳转到 HTTPS |
 | 21881 | TCP | Prometheus 指标（仅内网，不对公网开放） |
 | 3478 | UDP/TCP | STUN / TURN |
 | 5349 | TCP | TURN over TLS |
-| 49160–49200 | UDP | TURN 中继端口段 |
+| 49160–49999 | UDP | TURN 中继端口段 |
 | 21900 | TCP | 被控端局域网直连信令（客户端监听） |
 
 ### 7.6 官方公共服务（ADR-020）

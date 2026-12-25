@@ -1,31 +1,98 @@
-# Go远程自托管部署：信令服务 + TURN 中继（docs/02-architecture.md §7）。
-# 使用前：cp .env.example .env、cp turnserver.conf.example turnserver.conf，并替换其中的占位值。
+# Go远程自托管部署：信令服务 + Caddy（TLS 反向代理）+ TURN 中继 coturn（docs/02-architecture.md §7.5）。
+# 一般用 gorc-server.sh 安装与更新（见 README.md）；所有可调的值都在 .env，这里不需要改。
+
+# Docker 默认不限制日志大小，长期运行会写满小硬盘。
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   signal:
     build: ../server
+    image: gorc-signal
     restart: unless-stopped
+    logging: *logging
     environment:
       GORC_PORT: "21880"
-      # 与 turnserver.conf 的 static-auth-secret 相同，信令服务据此签发临时 TURN 凭据（TURN REST API）。
-      GORC_TURN_SECRET: ${GORC_TURN_SECRET}
-      GORC_TURN_URLS: ${GORC_TURN_URLS}
-      GORC_STUN_URLS: ${GORC_STUN_URLS:-}
-      GORC_TRUST_PROXY: ${GORC_TRUST_PROXY:-false}
+      # 只能经本机的反向代理访问（见下面的 ports），X-Forwarded-For 可信；不设的话所有客户端会被当成同一个 IP 一起限流。
+      GORC_TRUST_PROXY: "true"
+      # 信令服务据此签发临时 TURN 凭据（TURN REST API），与下面 coturn 的 static-auth-secret 是同一个值。
+      GORC_TURN_SECRET: ${GORC_TURN_SECRET:?请在 .env 里填写}
+      GORC_TURN_URLS: ${GORC_TURN_URLS:-turn:${GORC_DOMAIN}:3478?transport=udp,turn:${GORC_DOMAIN}:3478?transport=tcp,turns:${GORC_DOMAIN}:5349?transport=tcp}
+      GORC_STUN_URLS: ${GORC_STUN_URLS:-stun:${GORC_DOMAIN}:3478}
     volumes:
       # 设备码与身份公钥的绑定；丢失后所有设备会被分配新设备码。
       - signal-data:/data
     ports:
-      # 生产环境请在前面加 TLS 反向代理（wss://，保留原始 Host 头），只对公网暴露 443。
-      - "21880:21880"
+      # 只绑本机：直接对公网开放会绕过 TLS，还能伪造 X-Forwarded-For 躲开限流。
       # 指标端口 21881 只给同一网络里的 Prometheus 抓取，不映射到宿主机。
+      - "127.0.0.1:21880:21880"
+
+  # 已有 Nginx 等占用 443 时，把 .env 的 COMPOSE_PROFILES 留空即可不启动它（README.md“已有 Nginx”）。
+  caddy:
+    image: caddy:2.11.9
+    profiles: [caddy]
+    restart: unless-stopped
+    logging: *logging
+    # host 网络：经 Docker 端口映射时 IPv6 客户端的来源地址会变成网关地址，每 IP 限流会误伤。
+    network_mode: host
+    environment:
+      GORC_DOMAIN: ${GORC_DOMAIN:?请在 .env 里填写}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,z
+      # 证书与 ACME 账户；丢失后会重新申请，频繁重申会碰到 Let's Encrypt 的次数限制。
+      - caddy-data:/data
+      - caddy-config:/config
 
   turn:
     image: coturn/coturn:4.19.2
     restart: unless-stopped
+    logging: *logging
     # TURN 需要大段 UDP 中继端口，host 网络避免 Docker 端口映射的性能与数量问题。
     network_mode: host
+    # 配置放在环境变量里、启动时写成文件：.env 或下面的内容一变，compose 就会重建容器（内联 configs 的内容变了它不管）；
+    # 不写成命令行参数，否则服务器上的任何用户都能用 ps 看到密钥。
+    entrypoint: ["sh", "-c", "umask 077 && printf '%s' \"$$TURN_CONFIG\" >/tmp/turnserver.conf && exec turnserver -c /tmp/turnserver.conf --log-file=stdout"]
     volumes:
-      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      # turns: 用的证书，由 gorc-server.sh 从 Caddy 复制；没有证书时 coturn 只是不监听 5349，其余照常。
+      - ./certs:/etc/coturn/certs:ro,z
+    environment:
+      # 中继只转发 DTLS-SRTP / SCTP 密文，无法看到画面和输入内容（docs/03-protocol-and-security.md §1）。
+      TURN_CONFIG: |
+        listening-port=3478
+        tls-listening-port=5349
+        external-ip=${GORC_EXTERNAL_IP:?请在 .env 里填写}
+        realm=${GORC_DOMAIN}
+        # 中继端口范围，防火墙与云安全组都要放行这段 UDP。每个连接要占几个端口，异常断开的约 10 分钟后才释放，
+        # 范围太小时反复重连就会用光（coturn 返回 508），新连接走不了中继。
+        min-port=49160
+        max-port=49999
+        # TURN REST API 临时凭据，由信令服务签发。
+        use-auth-secret
+        static-auth-secret=${GORC_TURN_SECRET}
+        cert=/etc/coturn/certs/fullchain.pem
+        pkey=/etc/coturn/certs/privkey.pem
+        fingerprint
+        # 单个会话的带宽上限（字节/秒），0 表示不限。
+        max-bps=${GORC_TURN_MAX_BPS:-0}
+        # 安全加固：WebRTC 只用 UDP 中继；禁止中继到内网与回环地址，防止被当作跳板访问服务器所在内网。
+        # 例外：external-ip 里的本机内网 IP 由 coturn 自动放行（两端都走中继时需要），所以别在这台服务器上开没有鉴权的 UDP 服务。
+        no-tcp-relay
+        no-multicast-peers
+        denied-peer-ip=0.0.0.0-0.255.255.255
+        denied-peer-ip=10.0.0.0-10.255.255.255
+        denied-peer-ip=100.64.0.0-100.127.255.255
+        denied-peer-ip=127.0.0.0-127.255.255.255
+        denied-peer-ip=169.254.0.0-169.254.255.255
+        denied-peer-ip=172.16.0.0-172.31.255.255
+        denied-peer-ip=192.168.0.0-192.168.255.255
+        denied-peer-ip=::1
+        denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+        denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 
 volumes:
   signal-data:
+  caddy-data:
+  caddy-config:

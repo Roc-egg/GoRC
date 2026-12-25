@@ -47,3 +47,4 @@ MPL-2.0 组件未作修改，源码随本仓库子模块公开。libdatachannel 
 | 组件 | 许可证 |
 |---|---|
 | coturn（独立进程，以 Docker 镜像使用） | BSD-3-Clause |
+| Caddy（独立进程，以 Docker 镜像使用） | Apache-2.0 |

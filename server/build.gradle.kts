@@ -6,6 +6,8 @@ plugins {
 
 application {
     mainClass = "com.go.rc.server.MainKt"
+    // 服务端版本与客户端共用 gradle/libs.versions.toml 的 app-versionName；写进启动脚本，部署后 /v1/info 才能看出装的是哪一版。
+    applicationDefaultJvmArgs = listOf("-Dgorc.version=${libs.versions.app.versionName.get()}")
 }
 
 dependencies {
@@ -22,15 +24,6 @@ dependencies {
     testImplementation(libs.ktor.server.testHost)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.client.websockets)
-}
-
-// 服务端版本与客户端共用 gradle/libs.versions.toml 的 app-versionName。
-tasks.named<JavaExec>("run") {
-    systemProperty(
-        "gorc.version",
-        libs.versions.app.versionName
-            .get(),
-    )
 }
 
 // 压测程序（docs/06 B2 闸门）：独立源集，不进入生产 jar 与镜像。

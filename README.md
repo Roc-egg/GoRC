@@ -53,7 +53,7 @@ shared/        Compose 界面与装配       native/      C++ 原生引擎
 androidApp/    Android 宿主            iosApp/      Xcode 工程
 harmonyApp/    DevEco 工程             desktopApp/  Windows / macOS（JVM）
 webApp/        Kotlin/Wasm 入口        server/      Ktor 信令服务
-deploy/        docker compose 部署     docs/        文档
+deploy/        服务器一键部署          docs/        文档
 ```
 
 ## 构建
