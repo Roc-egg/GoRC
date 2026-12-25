@@ -165,6 +165,12 @@ fun App(
         LaunchedEffect(services, settings, settingsLoaded) {
             if (settingsLoaded) services.applySecuritySettings(settings)
         }
+        LaunchedEffect(environment.autostart, settingsLoaded) {
+            if (!settingsLoaded || settings.autostartDecided) return@LaunchedEffect
+            val decided = applyAutostartDefault(settings, environment.autostart).autostartDecided
+            // 登记要等一会儿系统，期间用户可能改了别的设置：只更新这一项。
+            settings = settings.copy(autostartDecided = settings.autostartDecided || decided)
+        }
         // 检查更新（ADR-037）：启动后稍等一会儿查一次，之后每天一次。“仅局域网”承诺不连任何服务器，不自动检查。
         val updates = services.updates
         val updateState by (updates?.state ?: NoUpdates).collectAsState()

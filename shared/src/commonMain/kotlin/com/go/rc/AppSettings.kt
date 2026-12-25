@@ -50,6 +50,8 @@ data class AppSettings(
     val autoCheckUpdate: Boolean = true,
     /** 用户选了“跳过这个版本”：自动检查到它时不再弹窗，更新的版本照常提醒。 */
     val skippedUpdate: String = "",
+    /** 自启动已经按默认打开过，或用户自己动过开关：不再自动打开（[Autostart]）。 */
+    val autostartDecided: Boolean = false,
 )
 
 /** 隐私屏的背景。 */

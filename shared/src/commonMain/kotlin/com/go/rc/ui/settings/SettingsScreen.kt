@@ -286,7 +286,7 @@ private fun GeneralSection(
     autostart: Autostart?,
 ) {
     SectionCard(title = stringResource(Res.string.settings_general_title)) {
-        if (autostart != null) AutostartOption(autostart)
+        if (autostart != null) AutostartOption(autostart, onDecide = { onChange(settings.copy(autostartDecided = true)) })
         OptionRow(stringResource(Res.string.settings_theme)) {
             val names =
                 ThemeMode.entries.map {
@@ -305,7 +305,11 @@ private fun GeneralSection(
 
 /** 开关显示系统里的实际状态：打开设置页时查一次，改动之后再查一次。 */
 @Composable
-private fun AutostartOption(autostart: Autostart) {
+private fun AutostartOption(
+    autostart: Autostart,
+    /** 用户自己动过开关，以后不再按默认打开。 */
+    onDecide: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -320,6 +324,7 @@ private fun AutostartOption(autostart: Autostart) {
         enabled = ready,
         onCheckedChange = { on ->
             ready = false
+            onDecide()
             scope.launch {
                 enabled = autostart.setEnabled(on)
                 ready = true

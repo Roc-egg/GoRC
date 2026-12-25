@@ -78,6 +78,42 @@ class AutostartTest {
             assertFalse(autostart.setEnabled(false))
         }
 
+    /** 默认只打开一次：之后关掉，重启应用也不会再打开；没有登记成功的下次再试。 */
+    @Test
+    fun turnsItselfOnOnlyOnce() =
+        runBlocking {
+            val autostart = mac()
+            val first = applyAutostartDefault(AppSettings(), autostart)
+            assertTrue(first.autostartDecided && autostart.isEnabled())
+            autostart.setEnabled(false)
+            assertEquals(first, applyAutostartDefault(first, autostart))
+            assertFalse(autostart.isEnabled())
+
+            var works = false
+            val flaky = FakeAutostart(onByDefault = true) { works }
+            assertFalse(applyAutostartDefault(AppSettings(), flaky).autostartDecided)
+            works = true
+            assertTrue(applyAutostartDefault(AppSettings(), flaky).autostartDecided)
+
+            val portable = FakeAutostart(onByDefault = false) { true }
+            assertTrue(applyAutostartDefault(AppSettings(), portable).autostartDecided)
+            assertFalse(portable.isEnabled(), "免安装版不默认打开")
+        }
+
+    private class FakeAutostart(
+        override val onByDefault: Boolean,
+        private val works: () -> Boolean,
+    ) : Autostart {
+        private var enabled = false
+
+        override suspend fun isEnabled() = enabled
+
+        override suspend fun setEnabled(enabled: Boolean): Boolean {
+            if (works()) this.enabled = enabled
+            return this.enabled
+        }
+    }
+
     @Test
     fun onlyInstalledAppsOfferIt() {
         assertNull(desktopAutostart(appPath = null))

@@ -22,8 +22,8 @@ const val AUTOSTART_ARGUMENT = "--autostart"
  */
 fun desktopAutostart(appPath: String? = System.getProperty("jpackage.app-path")): Autostart? {
     val launcher = appPath?.let(::File)?.takeIf { it.isFile } ?: return null
-    // 从下载目录直接打开时，系统在一个随机的临时位置运行它，下次登录就不在了。
-    if ("/AppTranslocation/" in launcher.path) return null
+    // 从下载目录直接打开时，系统在一个随机的临时位置运行它；从安装盘里打开的，推出后就没有了。下次登录都找不到。
+    if ("/AppTranslocation/" in launcher.path || launcher.path.startsWith("/Volumes/")) return null
     val home = File(System.getProperty("user.home"))
     val os = System.getProperty("os.name").orEmpty().lowercase()
     return when {
@@ -51,6 +51,8 @@ internal abstract class FileAutostart(
     private val file: File,
     private val content: String,
 ) : Autostart {
+    override val onByDefault: Boolean = true
+
     /** 用户在系统设置里关掉了，但文件还在。 */
     protected open fun disabledBySystem(): Boolean = false
 
@@ -164,6 +166,7 @@ internal class LinuxAutostart(
 
 internal class WindowsAutostart(
     private val launcher: File,
+    override val onByDefault: Boolean = installedByMsi(launcher),
 ) : Autostart {
     override suspend fun isEnabled(): Boolean = run(CHECK)
 
@@ -194,6 +197,12 @@ internal class WindowsAutostart(
                 "  'on'\n" +
                 "} else { 'off' }\n"
     }
+}
+
+/** MSI 按用户安装在 `%LOCALAPPDATA%\GoRC`；别处运行的是免安装版。 */
+internal fun installedByMsi(launcher: File): Boolean {
+    val home = System.getenv("LOCALAPPDATA") ?: return false
+    return launcher.parentFile?.canonicalFile == File(home, "GoRC").canonicalFile
 }
 
 private const val LOG_TAG = "autostart"

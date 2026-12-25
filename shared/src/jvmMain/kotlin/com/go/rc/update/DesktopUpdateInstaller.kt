@@ -1,6 +1,7 @@
 package com.go.rc.update
 
 import com.go.rc.core.log.Log
+import com.go.rc.system.installedByMsi
 import com.go.rc.system.powerShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -26,7 +27,10 @@ fun desktopUpdateInstaller(
     val arm = System.getProperty("os.arch") == "aarch64"
     return when {
         os.startsWith("mac") && arm -> macBundle(launcher)?.let { MacUpdateInstaller(it, downloads) }
+
+        // 免安装版装 MSI 会变成两份。
         os.startsWith("windows") && !arm && installedByMsi(launcher) -> WindowsUpdateInstaller(launcher, downloads)
+
         else -> null
     }
 }
@@ -43,12 +47,6 @@ internal fun macBundle(launcher: File): File? {
             "/build/compose/binaries/" !in it.path &&
             Files.isWritable(parent.toPath())
     }
-}
-
-/** MSI 按用户安装在 `%LOCALAPPDATA%\GoRC`；别处运行的是免安装版，装 MSI 会变成两份。 */
-private fun installedByMsi(launcher: File): Boolean {
-    val home = System.getenv("LOCALAPPDATA") ?: return false
-    return launcher.parentFile?.canonicalFile == File(home, "GoRC").canonicalFile
 }
 
 /**
