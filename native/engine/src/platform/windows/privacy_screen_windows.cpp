@@ -177,7 +177,8 @@ private:
         windowClass.cbSize = sizeof(windowClass);
         windowClass.lpfnWndProc = windowProcedure;
         windowClass.hInstance = GetModuleHandleW(nullptr);
-        windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        // 32512 即 IDC_ARROW：工程没有定义 UNICODE，那个宏展开成窄字符指针，传不进 LoadCursorW。
+        windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         windowClass.lpszClassName = kWindowClass;
         RegisterClassExW(&windowClass);
         {
