@@ -221,7 +221,8 @@
     <string name="approval_trust_hint">以后它连接本机时不再需要密码，仍会先问你。</string>
     <string name="settings_require_approval_hint">关闭后不再询问：有临时密码的人和信任的设备都能直接连接。不要把密码告诉陌生人。</string>
     <string name="settings_require_approval_hint_screen">系统每次都会另外询问是否共享屏幕，应用无法跳过。</string>
-    <string name="settings_trusted_title">可以免密连接本机的设备</string>
+    <string name="settings_trusted_title">信任的设备</string>
+    <string name="settings_trusted_hint">这些设备连接本机时不用输入密码。</string>
     <string name="settings_trusted_empty">还没有。对方用密码连接时，在确认窗口里勾选“信任此设备”即可添加。</string>
     <string name="settings_trusted_empty_unattended">还没有。对方用密码控制过本机后，会出现在下面，点“信任”即可添加。</string>
     <string name="settings_recent_controllers_title">最近控制过本机的设备</string>

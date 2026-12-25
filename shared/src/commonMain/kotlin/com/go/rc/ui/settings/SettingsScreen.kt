@@ -63,9 +63,7 @@ import com.go.rc.ui.components.HintText
 import com.go.rc.ui.components.LabeledField
 import com.go.rc.ui.components.SectionCard
 import com.go.rc.ui.components.Segmented
-import com.go.rc.ui.components.TextAction
 import com.go.rc.ui.components.card
-import com.go.rc.ui.components.formatLocalTime
 import com.go.rc.ui.components.hint
 import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.AccentGradient
@@ -90,9 +88,6 @@ import gorc.shared.generated.resources.settings_license
 import gorc.shared.generated.resources.settings_max_fps
 import gorc.shared.generated.resources.settings_network_title
 import gorc.shared.generated.resources.settings_quality_title
-import gorc.shared.generated.resources.settings_recent_controllers_blocked
-import gorc.shared.generated.resources.settings_recent_controllers_hint
-import gorc.shared.generated.resources.settings_recent_controllers_title
 import gorc.shared.generated.resources.settings_relay_credential
 import gorc.shared.generated.resources.settings_relay_server
 import gorc.shared.generated.resources.settings_relay_server_hint
@@ -114,11 +109,6 @@ import gorc.shared.generated.resources.settings_theme
 import gorc.shared.generated.resources.settings_theme_dark
 import gorc.shared.generated.resources.settings_theme_light
 import gorc.shared.generated.resources.settings_theme_system
-import gorc.shared.generated.resources.settings_trust
-import gorc.shared.generated.resources.settings_trusted_empty
-import gorc.shared.generated.resources.settings_trusted_empty_unattended
-import gorc.shared.generated.resources.settings_trusted_last
-import gorc.shared.generated.resources.settings_trusted_revoke
 import gorc.shared.generated.resources.settings_trusted_title
 import gorc.shared.generated.resources.settings_version
 import kotlinx.coroutines.launch
@@ -127,7 +117,7 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
 /**
- * 设置页（docs/01-product-design.md §8.5）：宽屏左侧是分组目录，窄屏从上到下排列。[trustedControllers] 为可以免密连接本机的设备，本机不能被控时为 null，不显示“安全”分组。
+ * 设置页（docs/01-product-design.md §8.5）：宽屏左侧是分组目录，窄屏从上到下排列。[trustedControllers] 为可以免密连接本机的设备，本机不能被控时为 null，不显示“安全”与“信任的设备”分组。
  * [systemAsksForScreen]：系统每次都会另外弹窗询问是否共享屏幕（Android），在开关下说明，免得以为关掉确认就什么都不用点。
  */
 @Composable
@@ -148,7 +138,7 @@ internal fun SettingsScreen(
     autoUnlock: AutoUnlockControls?,
     modifier: Modifier = Modifier,
 ) {
-    val groups = SettingsGroup.entries.filter { it != SettingsGroup.SECURITY || trustedControllers != null }
+    val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     // 各分组在滚动内容里的纵向位置：点左侧目录滚过去，滚动时目录跟着高亮。
@@ -188,17 +178,18 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.SECURITY -> {
-                                SecuritySection(
-                                    settings,
-                                    onChange,
+                                // canTrust 为 false 就是正在被控，这时也不能改隐私屏与自动解锁。
+                                SecuritySection(settings, onChange, canTrust, systemAsksForScreen, privacyHost, autoUnlock)
+                            }
+
+                            SettingsGroup.TRUSTED -> {
+                                TrustedSection(
                                     trustedControllers.orEmpty(),
                                     onRevokeController,
                                     recentControllers,
                                     canTrust,
                                     onTrustController,
-                                    systemAsksForScreen,
-                                    privacyHost,
-                                    autoUnlock,
+                                    settings.requireApproval,
                                 )
                             }
 
@@ -224,9 +215,13 @@ private enum class SettingsGroup(
     QUALITY(Res.string.settings_quality_title),
     NETWORK(Res.string.settings_network_title),
     SECURITY(Res.string.settings_security_title),
+    TRUSTED(Res.string.settings_trusted_title),
     APPEARANCE(Res.string.settings_appearance_title),
     ABOUT(Res.string.settings_about_title),
 }
+
+/** 只与被控有关的分组，本机不能被控时不显示。 */
+private val ControlledGroups = setOf(SettingsGroup.SECURITY, SettingsGroup.TRUSTED)
 
 /** 左侧放得下目录的最小宽度。 */
 private val SideListWidth = 760.dp
@@ -353,11 +348,8 @@ internal fun OptionRow(
 private fun SecuritySection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
-    trustedControllers: List<TrustedController>,
-    onRevoke: (TrustedController) -> Unit,
-    recentControllers: List<TrustedController>,
-    canTrust: Boolean,
-    onTrust: (TrustedController) -> Unit,
+    /** 正在被控时为 false：对方的键鼠也点得到这里。 */
+    editable: Boolean,
     systemAsksForScreen: Boolean,
     privacyHost: PrivacyHost?,
     autoUnlock: AutoUnlockControls?,
@@ -370,47 +362,8 @@ private fun SecuritySection(
             onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
         )
         if (systemAsksForScreen) HintText(stringResource(Res.string.settings_require_approval_hint_screen))
-        // canTrust 为 false 就是正在被控，这时同样不能改隐私屏。
-        if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost, enabled = canTrust)
-        if (autoUnlock != null) AutoUnlockOption(autoUnlock, enabled = canTrust, needsApproval = settings.requireApproval)
-        Text(stringResource(Res.string.settings_trusted_title), style = MaterialTheme.typography.labelLarge)
-        if (trustedControllers.isEmpty()) {
-            // 关闭确认后没有窗口可以勾选，信任要在会话结束后选（ADR-029）。
-            val hint = if (settings.requireApproval) Res.string.settings_trusted_empty else Res.string.settings_trusted_empty_unattended
-            HintText(stringResource(hint))
-        }
-        trustedControllers.forEach { controller ->
-            ControllerRow(controller) { TextAction(stringResource(Res.string.settings_trusted_revoke), onClick = { onRevoke(controller) }) }
-        }
-        if (recentControllers.isNotEmpty()) {
-            Text(stringResource(Res.string.settings_recent_controllers_title), style = MaterialTheme.typography.labelLarge)
-            HintText(
-                stringResource(
-                    if (canTrust) Res.string.settings_recent_controllers_hint else Res.string.settings_recent_controllers_blocked,
-                ),
-            )
-            recentControllers.forEach { controller ->
-                ControllerRow(controller) {
-                    TextAction(stringResource(Res.string.settings_trust), enabled = canTrust, onClick = { onTrust(controller) })
-                }
-            }
-        }
-    }
-}
-
-/** 一台控制过本机的设备：名称、平台与上次连接的时间，右侧是操作。 */
-@Composable
-private fun ControllerRow(
-    controller: TrustedController,
-    action: @Composable () -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(controller.name, style = MaterialTheme.typography.bodyLarge)
-            val platform = stringResource(controller.platform.label)
-            HintText(stringResource(Res.string.settings_trusted_last, platform, formatLocalTime(controller.lastConnectedAtMillis)))
-        }
-        action()
+        if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost, enabled = editable)
+        if (autoUnlock != null) AutoUnlockOption(autoUnlock, enabled = editable, needsApproval = settings.requireApproval)
     }
 }
 

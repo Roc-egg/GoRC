@@ -543,7 +543,7 @@ fun App(
                                     services.engine,
                                     onRunSelfTest = services::runConnectionSelfTest,
                                     onChange = { settings = it },
-                                    // 不能被控的平台没有需要确认的连接，不显示“安全”分组。
+                                    // 不能被控的平台没有需要确认的连接，不显示“安全”与“信任的设备”分组。
                                     trustedControllers = trustedDevices.controllers.takeIf { canBeControlled },
                                     recentControllers = trustedDevices.recentControllers,
                                     // 被控期间不能添加：对方也能点到这个按钮（ADR-029）。
