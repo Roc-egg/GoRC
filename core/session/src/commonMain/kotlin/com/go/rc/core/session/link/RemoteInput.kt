@@ -10,6 +10,8 @@ import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.RtcDataChannel
 import com.go.rc.core.rtc.RtcPeer
 import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 
@@ -43,12 +45,27 @@ class InputSender internal constructor(
     private val pointerSequence = AtomicInt(0)
     private val clock = TimeSource.Monotonic.markNow()
 
+    /** 还没松开的按键（用法码）与按钮（负的位掩码）。 */
+    private val held = AtomicReference(emptySet<Int>())
+    private val lastInputAt = AtomicLong(0)
+
+    /**
+     * 此刻换到另一条连接不会打断操作：没有按住的键或按钮，最近的输入也已经送达——新连接更快，否则后发的会先到
+     * （抬起先于按下，键就卡住了）。有的平台偶尔收不到抬起事件，所以按着但很久没有动静也算。
+     */
+    internal val quiet: Boolean
+        get() {
+            val idle = clock.elapsedNow().inWholeMilliseconds - lastInputAt.load()
+            return idle >= if (held.load().isEmpty()) QUIET_MILLIS else HELD_QUIET_MILLIS
+        }
+
     /** 指针移动；[buttons] 为此刻按着的按钮位图（被控端以 gorc-input 上的按钮事件为准，见 [InputReceiver]）。 */
     fun pointerMove(
         x: Int,
         y: Int,
         buttons: Int,
     ) {
+        noteInput()
         // 发送缓冲积压时丢弃这次位置：下一次移动会带来更新的位置，排队只会增加延迟（docs/04）。
         if (pointer.bufferedAmount > POINTER_BACKLOG_BYTES) return
         pointer.send(encode(pointerSequence, RealtimeEvent.PointerMove(x, y, buttons)))
@@ -60,6 +77,7 @@ class InputSender internal constructor(
         x: Int,
         y: Int,
     ) {
+        noteHeld(-button.mask, pressed)
         input.send(encode(inputSequence, RealtimeEvent.PointerButtonChange(button, pressed, x, y)))
     }
 
@@ -69,6 +87,7 @@ class InputSender internal constructor(
         deltaY: Int,
     ) {
         if (deltaX == 0 && deltaY == 0) return
+        noteInput()
         input.send(encode(inputSequence, RealtimeEvent.Wheel(deltaX.toI16(), deltaY.toI16())))
     }
 
@@ -79,13 +98,28 @@ class InputSender internal constructor(
         repeat: Boolean,
         modifiers: Int,
     ) {
+        noteHeld(usage, pressed)
         input.send(encode(inputSequence, RealtimeEvent.Key(usage, pressed, repeat, modifiers)))
     }
 
     /** 输入法上屏的文字；超过单帧上限时按字符边界拆成多帧。 */
     fun text(text: String) {
+        noteInput()
         for (part in splitUtf8(text, RealtimeEvent.MAX_TEXT_BYTES)) {
             input.send(encode(inputSequence, RealtimeEvent.Text(part)))
+        }
+    }
+
+    private fun noteInput() = lastInputAt.store(clock.elapsedNow().inWholeMilliseconds)
+
+    private fun noteHeld(
+        id: Int,
+        pressed: Boolean,
+    ) {
+        noteInput()
+        while (true) {
+            val current = held.load()
+            if (held.compareAndSet(current, if (pressed) current + id else current - id)) return
         }
     }
 
@@ -106,6 +140,10 @@ class InputSender internal constructor(
     private companion object {
         /** 指针通道的积压上限：约 500 个位置帧，正常网络下不会到达。 */
         const val POINTER_BACKLOG_BYTES = 8 * 1024L
+
+        /** 大于一般的中继往返：停这么久，之前的输入应该都到了。 */
+        const val QUIET_MILLIS = 500L
+        const val HELD_QUIET_MILLIS = 5_000L
     }
 }
 
@@ -133,12 +171,12 @@ internal class InputReceiver(
         pointer.setListener(listener(::onPointer))
     }
 
-    /** 停止接收并抬起仍按着的按钮与按键（会话结束、连接关闭时调用）。 */
-    fun detach() {
+    /** 停止接收并抬起仍按着的按钮与按键（会话结束、连接关闭时调用）；输入已由另一条连接接手时不抬（[releaseKeys] 为 false）。 */
+    fun detach(releaseKeys: Boolean = true) {
         input.setListener(null)
         pointer.setListener(null)
         buttons.store(0)
-        injector.releaseAll()
+        if (releaseKeys) injector.releaseAll()
     }
 
     private fun onPointer(frame: RealtimeFrame) {

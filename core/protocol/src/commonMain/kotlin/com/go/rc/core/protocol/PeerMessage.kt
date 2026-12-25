@@ -202,6 +202,11 @@ sealed interface SealedBody {
     data class Offer(
         val sdp: String,
         val generation: Int = 0,
+        /**
+         * 走中继时试直连（ADR-033）：并行建立，不替换正在用的连接，双方都不使用 TURN。只发给在 `caps` 里声明了
+         * [ControlMessage.Capabilities.switchesLink] 的被控端——旧版本会把它当成断线重连，换掉好好的连接。
+         */
+        val direct: Boolean = false,
     ) : SealedBody
 
     /** 被控端的 SDP answer；[generation] 与所答复的 offer 相同。 */

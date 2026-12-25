@@ -26,6 +26,7 @@ import com.go.rc.core.rtc.PeerListener
 import com.go.rc.core.rtc.PeerRole
 import com.go.rc.core.rtc.PeerState
 import com.go.rc.core.rtc.RtcEngine
+import com.go.rc.core.rtc.RtcException
 import com.go.rc.core.rtc.RtcPeer
 import com.go.rc.core.rtc.VideoSenderConfig
 import com.go.rc.core.rtc.VideoSource
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.time.TimeSource
 
@@ -120,6 +122,9 @@ class LinkConnection(
  *    间隔 1/2/4/8/8 秒；被控端收到更新一代的 offer 就换上新连接，等不到（30 秒）则结束会话。被控端不需要再次确认：
  *    对方还是同一个已认证的会话对端。画质偏好、所看的显示器、剪贴板状态跨连接保留。
  *
+ * 11. 走中继时继续试直连（ADR-033）：主控端隔一段时间并行建一条不带 TURN 的连接，原来的照常使用；建成后等操作停顿一下，
+ *    在新连接上发 `switch-link`，两端把输入与推流移过去，界面等新连接解出第一帧才换，看不到中断。
+ *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。来自旧连接的事件按 generation 丢弃。
  * 会话结束（任一方 bye、篡改、本方断开、重连失败）时关闭连接。
@@ -140,6 +145,8 @@ class PeerLink(
     private val clipboard: ClipboardAccess? = null,
     /** 被控端读取本机光标；默认用引擎的实现，测试换成假实现。 */
     private val cursorReader: CursorReader? = engine.cursorReader,
+    /** 走中继时再试直连的节奏；测试缩短。 */
+    private val directRetry: DirectRetryTiming = DirectRetryTiming(),
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -223,6 +230,20 @@ class PeerLink(
     private var loopScope: CoroutineScope? = null
     private var capturePermissionPoll: Job? = null
 
+    /** 用过的最大代数：重连与试直连都从这里往后编号，两者的消息不会混淆。 */
+    private var lastGeneration = 0
+
+    /** 走中继时并行建立、还没有换过去的直连（ADR-033）。 */
+    private var direct: Connection? = null
+
+    /** 主控端：已经换走、等界面切到新连接后再关的旧连接——上面还留着最后一帧画面。 */
+    private var retiring: Connection? = null
+    private var directTimer: Job? = null
+    private var directAttempts = 0
+
+    /** 主控端：对方在 `caps` 里声明支持换到直连。 */
+    private var peerSwitchesLink = false
+
     private var connection = Connection(0).also { it.attach() }
     private val mutableConnection = MutableStateFlow(connection.exposed())
 
@@ -283,11 +304,12 @@ class PeerLink(
      */
     private inner class Connection(
         val generation: Int,
+        direct: Boolean = false,
     ) {
         val peer: RtcPeer =
             engine.createPeer(
                 PeerConfig(
-                    iceServers = iceServers,
+                    iceServers = if (direct) iceServers.withoutRelay() else iceServers,
                     role = if (role == SessionRole.CONTROLLER) PeerRole.CONTROLLER else PeerRole.CONTROLLED,
                     bindAddress = bindAddress,
                 ),
@@ -345,12 +367,12 @@ class PeerLink(
             }
         }
 
-        /** 停止接收并关闭连接；被控端抬起仍按着的键（重连期间不会卡键）。 */
-        fun close() {
+        /** 停止接收并关闭连接；被控端抬起仍按着的键（重连期间不会卡键），输入在另一条连接上时不抬。 */
+        fun close(releaseKeys: Boolean = true) {
             control.detach()
             cursorReceiver?.detach()
             aux.detach()
-            receiver?.detach()
+            receiver?.detach(releaseKeys)
             receiver = null
             peer.close()
         }
@@ -422,6 +444,7 @@ class PeerLink(
             loopScope = null
             withContext(NonCancellable) {
                 val hadReceiver = connection.receiver != null
+                closeSpares()
                 connection.close()
                 // 输入映射是引擎里的全局状态，交还时回到主显示器。
                 if (hadReceiver) inputInjector?.setDisplay(0L)
@@ -430,9 +453,12 @@ class PeerLink(
         }
     }
 
-    /** 处理一个事件；返回 false 表示连接应结束。来自旧连接（generation 不是当前这一代）的事件丢弃。 */
+    /** 处理一个事件；返回 false 表示连接应结束。来自旧连接（既不是当前这一代、也不是正在试的直连）的事件丢弃。 */
     private suspend fun handle(event: Event): Boolean {
-        if (event is Event.FromConnection && event.generation != connection.generation) return true
+        if (event is Event.FromConnection && event.generation != connection.generation) {
+            val attempt = direct?.takeIf { it.generation == event.generation } ?: return true
+            return handleDirect(attempt, event)
+        }
         when (event) {
             is Event.CaptureGranted -> {
                 onCaptureGranted()
@@ -451,6 +477,8 @@ class PeerLink(
                 val current = mutableState.value
                 if (current is LinkState.Connected) mutableState.value = current.copy(path = event.path)
                 applyQuality()
+                // 浏览器的 ICE 会自己从中继换到直连：已经不走中继就不用再试。
+                if (event.path == ConnectionPath.RELAY) scheduleDirect() else stopDirect()
             }
 
             is Event.Control -> {
@@ -523,6 +551,22 @@ class PeerLink(
                 }
             }
 
+            is Event.TryDirect -> {
+                directTimer = null
+                tryDirect()
+            }
+
+            is Event.FirstFrame -> {
+                showCurrent()
+            }
+
+            is Event.Retire -> {
+                closeRetiring()
+            }
+
+            // 只对还没有换过去的直连有意义，见 handleDirect。
+            is Event.SwitchCheck -> {}
+
             Event.SessionEnded -> {
                 return false
             }
@@ -537,20 +581,19 @@ class PeerLink(
             }
 
             is SealedBody.Answer -> {
-                val current = connection
-                if (role != SessionRole.CONTROLLER || body.generation != current.generation || current.remoteSdp != null) {
+                val target = connectionOf(body.generation)
+                if (role != SessionRole.CONTROLLER || target == null || target.remoteSdp != null) {
                     log.w { "忽略多余或过期的 answer" }
                     return
                 }
-                current.remoteSdp = body.sdp
-                current.peer.setRemoteAnswer(body.sdp)
+                target.remoteSdp = body.sdp
+                guardDirect(target) { target.peer.setRemoteAnswer(body.sdp) }
             }
 
             is SealedBody.Candidate -> {
                 // 空候选表示对方收集结束，引擎不需要；旧连接的候选丢弃。
-                if (body.generation == connection.generation && body.candidate.isNotBlank()) {
-                    connection.peer.addRemoteCandidate(body.candidate, body.mid)
-                }
+                val target = connectionOf(body.generation) ?: return
+                if (body.candidate.isNotBlank()) guardDirect(target) { target.peer.addRemoteCandidate(body.candidate, body.mid) }
             }
 
             else -> {
@@ -566,6 +609,10 @@ class PeerLink(
     private suspend fun onOffer(offer: SealedBody.Offer) {
         if (role != SessionRole.CONTROLLED) {
             log.w { "主控端忽略 offer" }
+            return
+        }
+        if (offer.direct) {
+            answerDirect(offer)
             return
         }
         val current = connection
@@ -603,6 +650,9 @@ class PeerLink(
 
     /** 关掉当前连接，换上第 [generation] 代的新连接。 */
     private fun replaceConnection(generation: Int): Connection {
+        lastGeneration = maxOf(lastGeneration, generation)
+        directAttempts = 0 // 断线多半是换了网络，直连重新从最短的间隔试起
+        closeSpares()
         connection.close()
         val next = Connection(generation).also { it.attach() }
         connection = next
@@ -696,9 +746,236 @@ class PeerLink(
             reconnectAttempts = 0
             return
         }
-        val next = replaceConnection(connection.generation + 1)
+        val next = replaceConnection(lastGeneration + 1)
         sendOffer(next)
         after(CONNECT_TIMEOUT_MILLIS, Event.LinkLost(next.generation))
+    }
+
+    // ---- 走中继时继续试直连（ADR-033）----
+
+    private fun connectionOf(generation: Int): Connection? =
+        connection.takeIf { it.generation == generation } ?: direct?.takeIf { it.generation == generation }
+
+    /** 试直连只是锦上添花：[target] 是它时出错就放弃这一次，不影响正在用的连接。 */
+    private suspend fun guardDirect(
+        target: Connection,
+        block: suspend () -> Unit,
+    ) {
+        try {
+            block()
+        } catch (e: RtcException) {
+            if (target !== direct) throw e
+            log.w(e) { "试直连出错（第 ${target.generation} 代）" }
+            dropDirect()
+        }
+    }
+
+    /** 主控端：正在走中继、对方也支持时，安排下一次尝试；已经安排或正在试就不重复。 */
+    private fun scheduleDirect() {
+        if (role != SessionRole.CONTROLLER || !peerSwitchesLink || connection.path != ConnectionPath.RELAY) return
+        if (direct != null || directTimer != null) return
+        val generation = connection.generation
+        directTimer =
+            loopScope?.launch {
+                delay(directRetry.delayAfter(directAttempts))
+                events.send(Event.TryDirect(generation))
+            }
+    }
+
+    private suspend fun tryDirect() {
+        if (connection.path != ConnectionPath.RELAY) return
+        // 对方还没有在推流（等用户允许共享屏幕）时换过去会重新申请一次权限，等有画面了再试。
+        if (connection.peerState != PeerState.CONNECTED || mutableRemoteCapture.value != CaptureStateKind.STREAMING) {
+            scheduleDirect()
+            return
+        }
+        directAttempts += 1
+        val attempt = openDirect(lastGeneration + 1) ?: return
+        log.i { "走中继，第 $directAttempts 次试直连（第 ${attempt.generation} 代）" }
+        guardDirect(attempt) { secure.send(SealedBody.Offer(attempt.peer.createOffer(), attempt.generation, direct = true)) }
+    }
+
+    /** 被控端：并行答复，不动正在用的连接；同一时间只留最新的一次尝试。 */
+    private suspend fun answerDirect(offer: SealedBody.Offer) {
+        if (offer.generation <= lastGeneration) {
+            log.w { "忽略多余或过期的 offer" }
+            return
+        }
+        val attempt = openDirect(offer.generation) ?: return
+        guardDirect(attempt) { answer(attempt, offer.sdp) }
+    }
+
+    private fun openDirect(generation: Int): Connection? {
+        direct?.close(releaseKeys = false)
+        direct = null
+        lastGeneration = generation
+        val attempt =
+            try {
+                Connection(generation, direct = true).also { it.attach() }
+            } catch (e: RtcException) {
+                log.w(e) { "无法创建直连" }
+                scheduleDirect()
+                return null
+            }
+        direct = attempt
+        after(directRetry.attemptMillis, Event.LinkLost(generation))
+        return attempt
+    }
+
+    /** 正在试的直连上的事件；换过去之后它就是当前连接，走 [handle]。 */
+    private suspend fun handleDirect(
+        attempt: Connection,
+        event: Event.FromConnection,
+    ): Boolean {
+        when (event) {
+            is Event.LocalCandidate -> {
+                secure.send(SealedBody.Candidate(event.candidate, event.mid, event.generation))
+            }
+
+            is Event.Path -> {
+                attempt.path = event.path
+            }
+
+            is Event.State -> {
+                attempt.peerState = event.state
+                when (event.state) {
+                    PeerState.CONNECTED -> {
+                        return verifyDirect(attempt)
+                    }
+
+                    PeerState.DISCONNECTED, PeerState.FAILED, PeerState.CLOSED -> {
+                        dropDirect()
+                    }
+
+                    PeerState.NEW, PeerState.CONNECTING -> {}
+                }
+            }
+
+            is Event.Control -> {
+                val control = event.event
+                if (control is ControlEvent.Opened) {
+                    attempt.controlOpen = true
+                    if (role == SessionRole.CONTROLLER) events.send(Event.SwitchCheck(attempt.generation))
+                } else if (role == SessionRole.CONTROLLED && (control as? ControlEvent.Received)?.message == ControlMessage.SwitchLink) {
+                    if (!attempt.verified && !verifyDirect(attempt)) return false
+                    followSwitch(attempt)
+                }
+            }
+
+            is Event.SwitchCheck -> {
+                switchWhenQuiet(attempt)
+            }
+
+            is Event.LinkLost -> {
+                if (!attempt.verified) dropDirect()
+            }
+
+            else -> {}
+        }
+        return true
+    }
+
+    /** 与其他连接一样核对 DTLS 指纹（docs/03 §6.6），不一致按安全违规结束会话。 */
+    private suspend fun verifyDirect(attempt: Connection): Boolean {
+        if (attempt.verified) return true
+        if (!fingerprintMatches(attempt)) {
+            log.w { "直连的 DTLS 指纹与已认证 SDP 不一致，按安全违规中止" }
+            secure.abort(CloseReason.SECURITY_VIOLATION, "security-violation")
+            return false
+        }
+        attempt.verified = true
+        // 主控端换过来时输入先到，可能早于 switch-link：两条通道之间没有先后保证，所以现在就开始接收。
+        val injector = inputInjector
+        if (role == SessionRole.CONTROLLED && controlGranted && injector != null) {
+            attempt.receiver = InputReceiver(injector, attempt.peer).also { it.attach() }
+        }
+        return true
+    }
+
+    /** 主控端：直连已经可用，等操作停顿一下再换；中继已经断了就不用等。 */
+    private suspend fun switchWhenQuiet(attempt: Connection) {
+        val current = connection
+        val quiet = current.peerState != PeerState.CONNECTED || (current.input?.quiet != false && current.aux.idle)
+        // 链路类型可能晚一点才报告（浏览器每秒查一次）。
+        if (!attempt.verified || attempt.path == null || !quiet) {
+            after(SWITCH_CHECK_MILLIS, Event.SwitchCheck(attempt.generation))
+            return
+        }
+        log.i { "直连已通（${attempt.path}），从中继换过去（第 ${attempt.generation} 代）" }
+        direct = null
+        closeRetiring()
+        retiring = current
+        makeCurrent(attempt)
+        // 画面先留在旧连接的最后一帧，输入立即走新连接。
+        mutableConnection.value = LinkConnection(current.peer, attempt.input, attempt.generation)
+        val result = withContext(Dispatchers.Default) { attempt.peer.startVideoReceiver() }
+        if (result != VideoStartResult.STARTED) log.w { "视频接收未启动：$result" }
+        attempt.control.send(ControlMessage.SwitchLink)
+        onControlOpened()
+        loopScope?.launch {
+            withTimeoutOrNull(FIRST_FRAME_WAIT_MILLIS) {
+                while (attempt.peer.videoStats().framesDecoded == 0L) delay(FIRST_FRAME_POLL_MILLIS)
+            }
+            events.send(Event.FirstFrame(attempt.generation))
+        }
+    }
+
+    /** 被控端：主控端已经换到这条直连，采集与光标跟过去。输入已在两条连接上同时接收，不用重新开始。 */
+    private suspend fun followSwitch(attempt: Connection) {
+        log.i { "主控端从中继换到直连（${attempt.path}，第 ${attempt.generation} 代）" }
+        val previous = connection
+        direct = null
+        makeCurrent(attempt)
+        mutableConnection.value = attempt.exposed()
+        previous.close(releaseKeys = false)
+        startCapture()
+        if (activeDisplayId != 0L && !switchDisplay(activeDisplayId)) {
+            activeDisplayId = 0L
+            if (attempt.receiver != null) inputInjector?.setDisplay(0L)
+        }
+        onControlOpened()
+    }
+
+    private fun makeCurrent(next: Connection) {
+        connection = next
+        everConnected = true
+        reconnectAttempts = 0
+        directAttempts = 0
+        mutableState.value = LinkState.Connected(next.path)
+    }
+
+    /** 主控端：新连接有画面了（或等得够久），界面换过去；旧连接稍后再关，等界面先把图层摘下来。 */
+    private fun showCurrent() {
+        if (retiring == null) return
+        mutableConnection.value = connection.exposed()
+        after(RETIRE_MILLIS, Event.Retire(connection.generation))
+    }
+
+    private fun closeRetiring() {
+        retiring?.close(releaseKeys = false)
+        retiring = null
+    }
+
+    /** 放弃这一次尝试；还在走中继就安排下一次。 */
+    private fun dropDirect() {
+        val attempt = direct ?: return
+        log.i { "直连没有成功（第 ${attempt.generation} 代）" }
+        direct = null
+        attempt.close(releaseKeys = false)
+        scheduleDirect()
+    }
+
+    private fun stopDirect() {
+        directTimer?.cancel()
+        directTimer = null
+        direct?.close(releaseKeys = false)
+        direct = null
+    }
+
+    /** 关掉当前连接之外的连接：正在试的直连与等着关的旧连接。 */
+    private fun closeSpares() {
+        stopDirect()
+        closeRetiring()
     }
 
     /** 稍后把 [event] 投进事件队列；会话结束时随事件循环一起取消。 */
@@ -728,7 +1005,7 @@ class PeerLink(
             SessionRole.CONTROLLED -> {
                 refreshDisplays()
                 val list = displayListMessage(displays, activeDisplayId)
-                current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays))
+                current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays, switchesLink = true))
                 current.control.send(list)
                 captureStateMessage()?.let(current.control::send)
             }
@@ -771,6 +1048,11 @@ class PeerLink(
                 viewerRefreshRate = message.displayRefreshRate
                 applyQuality()
                 if (message.drawsCursor) startCursor()
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.Capabilities -> {
+                peerSwitchesLink = message.switchesLink
+                scheduleDirect()
             }
 
             role == SessionRole.CONTROLLED && message is ControlMessage.SetQuality -> {
@@ -1066,6 +1348,26 @@ class PeerLink(
             override val generation: Int,
         ) : FromConnection
 
+        /** 主控端：走中继，该试一次直连了（ADR-033）。 */
+        class TryDirect(
+            override val generation: Int,
+        ) : FromConnection
+
+        /** 主控端：直连已经建好，看看现在能不能换过去。 */
+        class SwitchCheck(
+            override val generation: Int,
+        ) : FromConnection
+
+        /** 主控端：换到的直连已经解出画面。 */
+        class FirstFrame(
+            override val generation: Int,
+        ) : FromConnection
+
+        /** 主控端：界面已经换到新连接，可以关掉旧的。 */
+        class Retire(
+            override val generation: Int,
+        ) : FromConnection
+
         class Remote(
             val body: SealedBody,
         ) : Event
@@ -1156,6 +1458,16 @@ private val RECONNECT_BACKOFF_MILLIS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000
 
 /** 一次重连建立连接的时限：超过按又一次中断处理。 */
 private const val CONNECT_TIMEOUT_MILLIS = 10_000L
+
+/** 直连建好后，每隔多久看一次操作有没有停顿。 */
+private const val SWITCH_CHECK_MILLIS = 100L
+
+/** 换到直连后等第一帧的时限：超过也换界面，此时旧连接上已经没有新画面了。 */
+private const val FIRST_FRAME_WAIT_MILLIS = 2_000L
+private const val FIRST_FRAME_POLL_MILLIS = 30L
+
+/** 界面换到新连接后，旧连接留多久再关。 */
+private const val RETIRE_MILLIS = 500L
 
 /** 被控端等主控端重连的时限：主控端两次尝试之间最长约 18 秒（等 8 秒 + 建连 10 秒）。 */
 private const val RECONNECT_WAIT_MILLIS = 30_000L

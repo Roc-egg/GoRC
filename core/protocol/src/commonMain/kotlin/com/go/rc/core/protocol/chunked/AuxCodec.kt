@@ -105,6 +105,9 @@ class AuxAssembler(
     private var received = 0
     private var broken = false
 
+    /** 有一个对象只收到了一部分。 */
+    val receiving: Boolean get() = transferId != null
+
     /** 收到一块；对象完整时返回它，否则返回 null。 */
     fun accept(chunk: AuxChunk): AuxObject? {
         if (chunk.transferId != transferId) start(chunk)

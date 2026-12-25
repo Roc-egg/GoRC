@@ -74,6 +74,7 @@ class MessageJsonTest {
                 SealedBody.IdentityProof("sig"),
                 SealedBody.Accepted(SessionPermission.ATTENDED_DEFAULT),
                 SealedBody.Offer("v=0"),
+                SealedBody.Offer("v=0", generation = 2, direct = true),
                 SealedBody.Candidate("candidate:1 1 udp 2122260223 192.168.1.2 54400 typ host", "0"),
                 SealedBody.Bye("hangup"),
             )
@@ -99,6 +100,21 @@ class MessageJsonTest {
         val json = Json.parseToJsonElement(ProtocolJson.encodeToString(PeerMessage.serializer(), connect)).jsonObject
         assertEquals(false, "ephemeral" in json)
         assertEquals("password", json["method"]?.jsonPrimitive?.content)
+    }
+
+    /** 走中继时试直连（ADR-033）只追加字段：旧版本的 caps 没有声明就不去试，没有标明的 offer 照旧是首次连接或断线重连。 */
+    @Test
+    fun directLinkFieldsAreOptional() {
+        val caps = ProtocolJson.decodeFromString(ControlMessage.serializer(), """{"type":"caps","platform":"windows"}""")
+        assertEquals(ControlMessage.Capabilities(DevicePlatform.WINDOWS, switchesLink = false), caps)
+        assertEquals(
+            SealedBody.Offer("v=0", generation = 1, direct = false),
+            ProtocolJson.decodeFromString(SealedBody.serializer(), """{"type":"offer","sdp":"v=0","generation":1}"""),
+        )
+        assertEquals(
+            """{"type":"switch-link"}""",
+            ProtocolJson.encodeToString(ControlMessage.serializer(), ControlMessage.SwitchLink),
+        )
     }
 
     @Test

@@ -269,6 +269,14 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 - `offer`、`answer`、`candidate` 带 `generation`（第一次为 0，每重建一次加 1；缺省按 0）。被控端收到比当前更新一代的 offer 时关闭旧连接、建新连接并答复同一代的 answer；主控端只接受当前这一代的 answer；双方只把当前这一代的候选交给引擎。
 - 每一代都按 §6.6 核对 DTLS 指纹。重连次数、间隔与超时见 docs/02 §5.2。
 
+### 6.8 走中继时换到直连（ADR-033）
+
+1. 被控端在 `caps` 里声明 `switchesLink`。没有声明的是旧版本，会把第二个 offer 当成断线重连，主控端不去试。
+2. 主控端发 `offer{generation, direct: true}`，代数接着已用过的最大值往后编（与断线重连共用编号，没有成功的尝试也占一个）。被控端并行建一条新连接并答复，正在用的连接不动；双方都只给它配 STUN，连得上就说明直连通了。
+3. 双方按 §6.6 核对指纹，不一致按安全违规结束会话。被控端核对后就在新连接上接收输入（授权规则与 §8 相同）。
+4. 主控端等操作停顿后，在新连接的 `gorc-control` 上发 `switch-link`，随后像新连接刚打开时一样发 `caps`、`quality`。从这时起输入只走新连接；被控端收到后把采集与光标移过来，关闭旧连接。
+5. 10 秒内没有连上就放弃，双方各自关闭，不影响正在用的连接。
+
 ## 7. 访问密码与防暴力破解
 
 | 项 | 规则（实现：`AccessPassword`、`LockoutPolicy`） |
@@ -310,13 +318,14 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor |
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink |
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
 | `clock-ping` / `clock-pong` | C→S / S→C | t0 / t0, t1, t2（各自引擎单调时钟的微秒数） |
 | `video-state` | S→C | codec, width, height, fps, bitrateKbps |
 | `capture-state` | S→C，通道打开时一次、变化时再发 | state（streaming / permission-required / unsupported / failed） |
+| `switch-link` | C→S，在并行建好的直连上发 | 无；之后画面与输入走这条连接（§6.8） |
 | `permissions` | S→C | granted[] |
 
 实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`/`clock-pong` 已实现（见下）；`capture-state` 已实现：被控端没有开始推流（最常见的是 macOS 没有屏幕录制权限）时主控端不再只给一块黑屏，而是在画面区说明原因与对方该怎么做，旧版本被控端不发这条消息、主控端照旧等画面；`permissions` 随权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。

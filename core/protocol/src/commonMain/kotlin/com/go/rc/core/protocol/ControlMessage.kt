@@ -27,6 +27,8 @@ sealed interface ControlMessage {
          * 旧版本没有这个字段，按 false 处理（docs/04 §7 光标分离）。
          */
         val drawsCursor: Boolean = false,
+        /** 被控端支持在会话中另建一条直连、收到 [SwitchLink] 后换过去（ADR-033）；旧版本没有这个字段，主控端就不去试。 */
+        val switchesLink: Boolean = false,
     ) : ControlMessage
 
     /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */
@@ -88,6 +90,11 @@ sealed interface ControlMessage {
     data class CaptureState(
         val state: CaptureStateKind,
     ) : ControlMessage
+
+    /** 主控端在并行建好的直连上发出：之后画面与输入都走这条连接，原来的（中继）连接作废（ADR-033）。 */
+    @Serializable
+    @SerialName("switch-link")
+    data object SwitchLink : ControlMessage
 
     /** 被控端用户在会话中调整了授权。 */
     @Serializable

@@ -456,50 +456,6 @@ class PeerLinkTest {
             const val SHAPE_ID = 0xCAFEBABEL
         }
     }
-
-    /** 记录注入事件的假注入器：测试不弹系统授权、不动真实键鼠。回调来自引擎线程，用同步列表。 */
-    private class RecordingInjector : InputInjector {
-        val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
-
-        override fun hasPermission(request: Boolean) = true
-
-        override fun pointer(
-            x: Int,
-            y: Int,
-            buttons: Int,
-        ) = events.add("pointer $x,$y $buttons")
-
-        override fun wheel(
-            deltaX: Int,
-            deltaY: Int,
-        ) = events.add("wheel $deltaX,$deltaY")
-
-        override fun key(
-            usage: Int,
-            pressed: Boolean,
-            modifiers: Int,
-        ) = events.add("key $usage $pressed $modifiers")
-
-        override fun text(text: String) = events.add("text")
-
-        override fun releaseAll() {
-            events.add("releaseAll")
-        }
-
-        override fun setDisplay(displayId: Long) = events.add("display $displayId")
-    }
-
-    private fun rtcEngine(): RtcEngine? {
-        val path = System.getProperty("gorc.engine.library").orEmpty()
-        if (path.isNotEmpty() && File(path).isFile) return platformRtcEngine()
-        if (System.getProperty("gorc.engine.required").toBoolean()) fail("要求运行引擎测试，但找不到 $path")
-        println("跳过主路径测试：本机未构建引擎（$path）")
-        return null
-    }
-
-    private companion object {
-        const val LOOPBACK = "127.0.0.1"
-    }
 }
 
 /** 用户允许之前不能推流的引擎，其余照常。 */
@@ -535,4 +491,46 @@ private suspend fun awaitNetwork(link: PeerLink): NetworkState {
         link.peer.networkState()?.let { return it }
         delay(50)
     }
+}
+
+internal const val LOOPBACK = "127.0.0.1"
+
+internal fun rtcEngine(): RtcEngine? {
+    val path = System.getProperty("gorc.engine.library").orEmpty()
+    if (path.isNotEmpty() && File(path).isFile) return platformRtcEngine()
+    if (System.getProperty("gorc.engine.required").toBoolean()) fail("要求运行引擎测试，但找不到 $path")
+    println("跳过主路径测试：本机未构建引擎（$path）")
+    return null
+}
+
+/** 记录注入事件的假注入器：测试不弹系统授权、不动真实键鼠。回调来自引擎线程，用同步列表。 */
+internal class RecordingInjector : InputInjector {
+    val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    override fun hasPermission(request: Boolean) = true
+
+    override fun pointer(
+        x: Int,
+        y: Int,
+        buttons: Int,
+    ) = events.add("pointer $x,$y $buttons")
+
+    override fun wheel(
+        deltaX: Int,
+        deltaY: Int,
+    ) = events.add("wheel $deltaX,$deltaY")
+
+    override fun key(
+        usage: Int,
+        pressed: Boolean,
+        modifiers: Int,
+    ) = events.add("key $usage $pressed $modifiers")
+
+    override fun text(text: String) = events.add("text")
+
+    override fun releaseAll() {
+        events.add("releaseAll")
+    }
+
+    override fun setDisplay(displayId: Long) = events.add("display $displayId")
 }

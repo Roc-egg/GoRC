@@ -117,7 +117,8 @@ internal fun RemoteScreen(
     val current = link?.current?.collectAsState()?.value
     val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
     val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
-    var firstFrame by remember(current) { mutableStateOf(false) }
+    // 从中继换到直连（ADR-033）时新连接已经有画面，不能先闪一下“等待画面”。
+    var firstFrame by remember(current) { mutableStateOf((current?.peer?.videoStats()?.framesDecoded ?: 0L) > 0) }
     // 对方采集没有开始（多半是 macOS 没有屏幕录制权限）：画面区说明原因，不只给一块黑屏。
     val remoteCapture by (link?.remoteCapture ?: NoCapture).collectAsState()
     val captureProblem =

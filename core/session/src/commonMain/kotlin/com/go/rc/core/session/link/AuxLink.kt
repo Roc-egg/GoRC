@@ -24,6 +24,9 @@ internal class AuxLink(
     private val assembler = AuxAssembler(maxObjectSize)
     private var nextTransferId = 0L
 
+    /** 两个方向都没有传到一半的对象：此时换掉连接不会丢剪贴板内容。 */
+    val idle: Boolean get() = !assembler.receiving && channel.bufferedAmount == 0L
+
     fun listen(onChunk: (ByteArray) -> Unit) {
         channel.setListener(
             object : DataChannelListener {
