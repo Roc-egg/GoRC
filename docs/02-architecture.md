@@ -58,7 +58,7 @@ GoRC/
 ├── androidApp/           Android 宿主（com.go.rc）
 ├── iosApp/               Xcode 工程（SwiftUI 宿主；V1 增加 ReplayKit 广播扩展）
 ├── harmonyApp/           DevEco 工程（ArkTS 宿主 + NAPI 胶水）
-├── desktopApp/           Compose Desktop（Windows / macOS）
+├── desktopApp/           Compose Desktop（Windows / macOS / Linux）
 ├── webApp/               Kotlin/Wasm 浏览器入口
 ├── server/               Ktor 信令服务
 ├── native/               原生引擎 libgorc_engine（CMake）
@@ -138,7 +138,7 @@ GoRC/
 - 被控（只共享画面，ADR-031）：`screen_share_ohos` 用 `OH_AVScreenCapture` 采集、GPU 缩放，`video_source_ohos` 用 `OH_VideoEncoder` 编码；`OhosScreenShareHost` 在用户允许后申请长时任务，用户从系统胶囊停止时结束会话。远程触控与按键（ADR-013）的注入 API、受限权限申请与上架要求由 Spike S4 落实。
 - 权限：局域网发现只需已有的 `ohos.permission.INTERNET`（2026-12-18 真机验证，不需要 `GET_WIFI_INFO`）；屏幕采集与输入注入权限随被控端一起申请。
 
-### 3.4 桌面 JVM 宿主（Windows / macOS 共用）
+### 3.4 桌面 JVM 宿主（Windows / macOS / Linux 共用）
 
 - Compose Desktop 应用，jpackage 打包为 MSI / DMG，内置 JRE 21。
 - 引擎经 JNI 加载（`System.load` 从应用目录加载对应平台的动态库），JNI 绑定类与 Android 共用一份 Kotlin 代码（`jvmAndAndroidMain` 中间源集，B1 建立）。
@@ -151,7 +151,7 @@ GoRC/
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
 
-### 3.5 Windows 与 macOS 平台层
+### 3.5 Windows、macOS 与 Linux 平台层
 
 **Windows**
 - 采集：DXGI Desktop Duplication（低延迟、可配合 SYSTEM 服务采集安全桌面），按脏矩形判断是否有变化；Windows.Graphics.Capture 作为兼容兜底。光标单独获取形状与位置，不画进画面。
@@ -171,6 +171,15 @@ GoRC/
 - 编码：VideoToolbox H.264（`EnableLowLatencyRateControl`、`RealTime`、禁止帧重排即无 B 帧、GOP 无限长只按需出 IDR），输出由 AVCC 改写为 Annex-B，关键帧前带 SPS/PPS，送 libdatachannel 的 `H264RtpPacketizer`（另挂 `RtcpSrReporter`、`RtcpNackResponder`、`PliHandler`）。HEVC 以系统实际支持为准（后续）。
 - 解码与呈现：`H264RtpDepacketizer` 组帧 → 专用串行队列上的 `VTDecompressionSession`（硬件、实时）→ NV12 IOSurface 以 `DisplayImmediately` 送 `AVSampleBufferDisplayLayer`；从关键帧起播，等待关键帧期间与解码失败时丢帧并发 PLI（间隔 ≥ 300 ms）。`CAMetalLayer` 呈现（可关垂直同步）作为后续延迟优化项。
 - 输入：`CGEventPost`，需要“辅助功能”授权；屏幕采集需要“屏幕录制”授权，引导用户到系统设置开启。
+
+**Linux**（ADR-036，`native/engine/src/platform/linux`）
+- 会话类型按 `XDG_SESSION_TYPE` 与 `WAYLAND_DISPLAY` 判断；两条路径取得的画面都是 BGRx，经同一条编码管线。
+- X11：MIT-SHM 取整块显示器，XDamage 通知变化，按目标帧率限速，静止时每秒用最后一帧保活；光标由 XFixes 读取，主控端没有声明自己绘制时画进画面。显示器来自 XRandR。
+- Wayland：`PortalSession`（GDBus）在一个门户会话里同时申请屏幕与输入。`gorc_screen_capture_permission(1)` 弹出系统授权，会话层每半秒查询一次，允许后自动开始推流（与 Android 相同）。每块显示器是一路 PipeWire 流，换显示器就是换流；会话真正结束时才关闭门户会话。授权凭据（restore token）存在应用数据目录，只能用一次，每次连接后换成新的。
+- 编码：`appsrc → videoscale → videoconvert → 编码器 → h264parse → appsink`，输出 Annex-B，无 B 帧，去掉分隔符与附加信息，关键帧以 SPS 开头（发送端按此认关键帧）；改码率直接设属性，改尺寸或帧率重建管线。编码器逐个试启动，第一个成功的留用。
+- 解码与呈现：`appsrc → h264parse → 解码器 → glimagesink / ximagesink`，不按时间戳等待；经 `GstVideoOverlay` 画进 JAWT 取得的 X11 窗口。没有渲染目标时只解码；换渲染目标只重建呈现的那条管线。
+- 输入：X11 用 XTest，按键为 evdev 键码 + 8；Wayland 用门户的 `NotifyKeyboardKeycode`。门户的事件由一个线程逐个发送，等到答复再发下一个，避免乱序。文本：布局里有的字符按键输入，其余经剪贴板粘贴（`paste_text.cpp`）。
+- 编译要在对应架构的 Linux 上进行（`tools/native/build.sh linux-x86_64 / linux-arm64`），以 Ubuntu 22.04 为基准，保证 glibc 与 GStreamer 的最低版本。
 
 ### 3.6 Web
 
@@ -217,7 +226,7 @@ native/engine/
 |---|---|---|
 | 生命周期 | `gorc_engine_init(config)`、`gorc_engine_shutdown()`、`gorc_set_log_callback(cb, user, min_level)` ✅、`gorc_engine_api_version()` ✅、`gorc_engine_version()` ✅ | 全部 |
 | 诊断 | `gorc_diag_datachannel_loopback(timeout_ms, elapsed_ms)` ✅：127.0.0.1 上两个 PeerConnection 回显一条消息（Spike S1） | 全部 |
-| 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
+| 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、Linux 钥匙环、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）；`gorc_display_list(out, capacity, count)` ✅（显示器 id、桌面位置、像素尺寸、刷新率、缩放、是否主显示器、名称；macOS、Windows） | 全部 |
 | 对端连接 | `gorc_peer_create(config, callbacks, user, out)`、`gorc_peer_create_offer`（主控端）、`gorc_peer_create_answer`（被控端）、`gorc_peer_set_remote_answer`、`gorc_peer_add_remote_candidate`（远端描述前到达的候选由引擎暂存）、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy`、`gorc_free` ✅（ADR-023 P1）；回调：本地候选、状态、链路类型（prflx 按已收到的远端候选还原类型）、通道打开/关闭/消息 | 原生端 |
 | 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |
@@ -387,7 +396,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 实现（`core:storage`）：
 
-- 目录由宿主提供（`AppDirectories`）：Android `filesDir`/`cacheDir`；iOS 沙箱的 Application Support/Caches；鸿蒙应用上下文的 filesDir/cacheDir；Windows `%APPDATA%\GoRC` 与 `%LOCALAPPDATA%\GoRC\Cache`；macOS `~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`。
+- 目录由宿主提供（`AppDirectories`）：Android `filesDir`/`cacheDir`；iOS 沙箱的 Application Support/Caches；鸿蒙应用上下文的 filesDir/cacheDir；Windows `%APPDATA%\GoRC` 与 `%LOCALAPPDATA%\GoRC\Cache`；macOS `~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`；Linux `$XDG_DATA_HOME/GoRC` 与 `$XDG_CACHE_HOME/GoRC`（缺省为 `~/.local/share` 与 `~/.cache`）。
 - 文件读写用 kotlinx-io（鸿蒙用社区版）；写入先写 `.tmp` 再原子改名，进程中途被杀时旧内容保持完整。
 - 文档格式 `{"version":N,"data":…}`（`VersionedStore`）：旧版本按迁移函数逐级升级；遇到更高版本（用户装回旧版应用）时读默认值且不覆盖；内容损坏时读默认值，原文另存为 `<名称>-corrupt`。
 - 本机多开（桌面）：系统属性 `gorc.profile`（或环境变量 `GORC_PROFILE`，1～16 位小写字母或数字）为 `<名称>` 时，目录改为 `GoRC-<名称>`，安全存储条目加 `<名称>.` 前缀（`ProfileSecretStore`），每个实例有独立的设备身份与设备码。用于在一台电脑上同时运行主控端与被控端做联调；macOS 钥匙串的服务名固定，不加前缀时两个实例会共用同一个身份。开发时用 `./gradlew :desktopApp:run -Pgorc.profile=<名称>`。同一台电脑上的 TUN 代理等虚拟网卡会让主机候选互不相通，此时两个实例都加 `-Pgorc.rtc.bindAddress=127.0.0.1`（系统属性 `gorc.rtc.bindAddress` 或环境变量 `GORC_RTC_BIND_ADDRESS`，仅诊断，只用该地址收集主机候选）。打包后的应用用环境变量，例如 `open -n GoRC.app --env GORC_PROFILE=b --env GORC_RTC_BIND_ADDRESS=127.0.0.1`；从应用包启动时 macOS 的“屏幕录制”权限记在 GoRC 名下，从终端启动则记在终端名下——在 Android Studio 的终端里 `./gradlew :desktopApp:run`，权限记在 Android Studio 名下，设置里给 GoRC 开了也不生效；这种开发运行（没有 `jpackage.app-path` 属性）缺权限时，被控提示条会多说明一句。本机打包的 GoRC.app 是临时签名（ad-hoc），macOS 把授权绑在这一次构建的签名哈希上：重新打包后设置里的开关看着还开着，实际已不算数，要在列表里移除 GoRC 再重新添加（或关掉再打开）。

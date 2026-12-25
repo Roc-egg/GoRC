@@ -291,6 +291,8 @@ int hide() {
     return windowThread().run([] { return closeAll(); });
 }
 
+bool lockSupported() { return true; }
+
 int lockSession() { return LockWorkStation() ? GORC_OK : GORC_ERR_INTERNAL; }
 
 }  // namespace gorc::privacy

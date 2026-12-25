@@ -58,7 +58,13 @@ internal class RemoteInputForwarder(
     override fun mousePressed(event: MouseEvent) {
         component.requestFocusInWindow()
         val sender = sender ?: return
-        val button = pointerButton(event) ?: return
+        val sideways = horizontalScroll(event.button, linux)
+        if (sideways != 0) {
+            sender.wheel(sideways * WHEEL_DELTA.toInt(), 0)
+            event.consume()
+            return
+        }
+        val button = pointerButton(event.button, linux) ?: return
         if (!locate(event)) return
         buttons = buttons or button.mask
         sender.pointerButton(button, pressed = true, x, y)
@@ -67,7 +73,7 @@ internal class RemoteInputForwarder(
 
     override fun mouseReleased(event: MouseEvent) {
         val sender = sender ?: return
-        val button = pointerButton(event) ?: return
+        val button = pointerButton(event.button, linux) ?: return
         if (buttons and button.mask == 0) return
         locate(event)
         buttons = buttons and button.mask.inv()
@@ -168,18 +174,38 @@ internal class RemoteInputForwarder(
         return true
     }
 
-    private fun pointerButton(event: MouseEvent): PointerButton? =
-        when (event.button) {
-            MouseEvent.BUTTON1 -> PointerButton.LEFT
-            MouseEvent.BUTTON2 -> PointerButton.MIDDLE
-            MouseEvent.BUTTON3 -> PointerButton.RIGHT
-            4 -> PointerButton.BACK
-            5 -> PointerButton.FORWARD
-            else -> null
-        }
-
     private companion object {
         /** 一格滚轮在协议里的值（docs/03 §9.3：1/120 格）。 */
         const val WHEEL_DELTA = 120.0
     }
 }
+
+private val linux = System.getProperty("os.name").orEmpty().startsWith("Linux")
+
+/**
+ * AWT 的按钮号 → 协议的按钮。侧键在 macOS、Windows 上是 4、5；Linux 上 4、5 是横向滚动（见 [horizontalScroll]），侧键往后排成 6、7。
+ */
+internal fun pointerButton(
+    button: Int,
+    linux: Boolean,
+): PointerButton? =
+    when (button) {
+        MouseEvent.BUTTON1 -> PointerButton.LEFT
+        MouseEvent.BUTTON2 -> PointerButton.MIDDLE
+        MouseEvent.BUTTON3 -> PointerButton.RIGHT
+        if (linux) 6 else 4 -> PointerButton.BACK
+        if (linux) 7 else 5 -> PointerButton.FORWARD
+        else -> null
+    }
+
+/** X11 把横向滚动当成按钮，AWT 原样交出来：Linux 上 4 为向左一格、5 为向右一格；不是横向滚动时为 0。 */
+internal fun horizontalScroll(
+    button: Int,
+    linux: Boolean,
+): Int =
+    when {
+        !linux -> 0
+        button == 4 -> -1
+        button == 5 -> 1
+        else -> 0
+    }

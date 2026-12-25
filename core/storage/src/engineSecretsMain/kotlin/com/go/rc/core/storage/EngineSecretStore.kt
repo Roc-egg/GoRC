@@ -7,9 +7,10 @@ import com.go.rc.core.engine.NativeEngine
 import kotlinx.coroutines.withContext
 
 /**
- * 桌面与鸿蒙：安全存储由原生引擎调用 macOS 钥匙串、Windows DPAPI、鸿蒙 Asset Store Kit（engine.h `gorc_secret_*`）。
+ * 桌面与鸿蒙：安全存储由原生引擎调用 macOS 钥匙串、Windows DPAPI、Linux 钥匙环、鸿蒙 Asset Store Kit（engine.h `gorc_secret_*`）。
  *
- * Windows 的 DPAPI 只加解密，密文由引擎写在 `<dataDir>/secrets/`，所以把应用数据目录交给引擎；其他平台忽略该目录。
+ * Windows 的 DPAPI 只加解密，密文由引擎写在 `<dataDir>/secrets/`，所以把应用数据目录交给引擎；
+ * Linux 在那里存共享屏幕的授权凭据（ADR-036），其他平台忽略该目录。
  * 引擎加载失败时返回的存储在使用时抛 [SecretStoreException]，调用方（如设置页）照常降级。
  */
 actual fun platformSecretStore(directories: AppDirectories?): SecretStore {

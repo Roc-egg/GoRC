@@ -65,6 +65,20 @@ internal class NativeRtcEngine(
 
     override val privacyScreen: PrivacyScreen? by lazy { engine.privacyScreen?.let(::NativePrivacyScreen) }
 
+    override val sessionLock: SessionLock? by lazy {
+        engine.sessionLock?.let { lock ->
+            SessionLock {
+                try {
+                    lock.lock()
+                    true
+                } catch (error: EngineException) {
+                    log.w(error) { "锁定会话失败" }
+                    false
+                }
+            }
+        }
+    }
+
     override val sessionUnlock: SessionUnlock? by lazy { engine.sessionUnlock?.let(::NativeSessionUnlock) }
 
     override fun displays(): List<DisplayDescriptor> =
@@ -113,8 +127,6 @@ private class NativePrivacyScreen(
         attempt("显示隐私屏") { screen.show(covers.map { EnginePrivacyCover(it.displayId, it.width, it.height, it.bgra) }) }
 
     override fun hide(): Boolean = attempt("撤掉隐私屏") { screen.hide() }
-
-    override fun lockSession(): Boolean = attempt("锁定会话") { screen.lockSession() }
 
     private inline fun attempt(
         what: String,

@@ -6,6 +6,7 @@ import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.PrivacyCover
 import com.go.rc.core.rtc.PrivacyScreen
+import com.go.rc.core.rtc.SessionLock
 import com.go.rc.core.session.link.PrivacyControl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,14 +28,17 @@ import kotlinx.coroutines.withContext
  * 隐私屏时临时撤掉、再盖上（[request]）——不能反过来由对方盖住本机，那是诈骗常用的手法。
  */
 internal class PrivacyGuard(
-    private val screen: PrivacyScreen,
-    private val host: PrivacyHost,
+    /** 隐私屏；与 [host] 有一个为 null 时本机不能提供（Linux，ADR-036），只剩断开后锁屏。 */
+    private val screen: PrivacyScreen?,
+    private val host: PrivacyHost?,
+    private val lock: SessionLock?,
     private val displays: () -> List<DisplayDescriptor>,
     /** 设置里没有改过文字时用的那一句，跟随界面语言。 */
     private val defaultText: suspend () -> String,
     private val scope: CoroutineScope,
     private val lockSettleMillis: Long = LOCK_SETTLE_MILLIS,
 ) : PrivacyControl {
+    private val coverable = screen != null && host != null
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow(ControlMessage.PrivacyState(available = false, active = false))
     override val state: StateFlow<ControlMessage.PrivacyState> = mutableState.asStateFlow()
@@ -64,7 +68,7 @@ internal class PrivacyGuard(
         mutex.withLock {
             val current = settings.value
             session = current
-            if (current.privacyScreen) cover(current)
+            if (current.privacyScreen && coverable) cover(current)
             publish()
         }
 
@@ -73,7 +77,7 @@ internal class PrivacyGuard(
         mutex.withLock {
             val ended = session ?: return@withLock
             session = null
-            if (ended.lockAfterControl && io { screen.lockSession() }) delay(lockSettleMillis)
+            if (ended.lockAfterControl && lock != null && io { lock.lock() }) delay(lockSettleMillis)
             uncover()
             publish()
         }
@@ -81,7 +85,7 @@ internal class PrivacyGuard(
     override fun request(on: Boolean) {
         scope.launch {
             mutex.withLock {
-                val current = session?.takeIf { it.privacyScreen } ?: return@withLock
+                val current = session?.takeIf { it.privacyScreen && coverable } ?: return@withLock
                 if (on == wanted) return@withLock
                 Log.i(LOG_TAG) { if (on) "主控端重新盖上隐私屏" else "主控端临时撤掉隐私屏" }
                 if (on) cover(current) else uncover()
@@ -113,6 +117,7 @@ internal class PrivacyGuard(
     }
 
     private suspend fun draw(current: AppSettings) {
+        if (screen == null || host == null) return
         val targets = io { displays() }
         if (targets.isEmpty()) {
             covered = emptyList()
@@ -144,11 +149,12 @@ internal class PrivacyGuard(
         if (!wanted) return
         wanted = false
         covered = emptyList()
-        io { screen.hide() }
+        io { screen?.hide() }
     }
 
     private fun publish() {
-        mutableState.value = ControlMessage.PrivacyState(available = session?.privacyScreen == true, active = covered.isNotEmpty())
+        mutableState.value =
+            ControlMessage.PrivacyState(available = coverable && session?.privacyScreen == true, active = covered.isNotEmpty())
     }
 
     /** 名称、刷新率变了不用重画。 */

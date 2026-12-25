@@ -588,6 +588,7 @@ fun App(
                                     onTrustController = services::trustController,
                                     systemAsksForScreen = environment.screenShareHost != null,
                                     privacyHost = environment.privacyHost.takeIf { services.privacyAvailable },
+                                    canLock = services.lockAvailable,
                                     autoUnlock =
                                         services.autoUnlock?.let { unlock ->
                                             val state by unlock.state.collectAsState()

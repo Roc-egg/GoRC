@@ -30,7 +30,7 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 
 ## 原生引擎 libgorc_engine
 
-静态链接进 Android、iOS、鸿蒙、Windows、macOS 客户端（Web 端不含）。版本以 git 子模块固定，见 `native/third_party/README.md`。
+静态链接进 Android、iOS、鸿蒙、Windows、macOS、Linux 客户端（Web 端不含）。版本以 git 子模块固定，见 `native/third_party/README.md`。
 
 | 组件 | 版本 | 许可证 |
 |---|---|---|
@@ -42,6 +42,8 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | OpenSSL | 3.5.10 | Apache-2.0 |
 
 MPL-2.0 组件未作修改，源码随本仓库子模块公开。libdatachannel 自带的 nlohmann/json 只用于其示例程序，不编入引擎。
+
+Linux 版动态链接系统自带的 GStreamer、GLib、libsecret（LGPL-2.1-or-later）与 X11 客户端库（MIT），安装包不包含它们，由 apt 从系统软件源安装；编解码插件（其中 x264 为 GPL-2.0-or-later）同样是系统软件包，运行时加载（ADR-036）。
 
 ## 部署
 

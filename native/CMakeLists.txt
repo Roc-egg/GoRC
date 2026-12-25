@@ -73,6 +73,31 @@ target_sources(gorc_engine PRIVATE
     engine/src/crypto/symmetric.cpp
     engine/src/crypto/p256.cpp)
 
+# 桌面 Linux（ADR-036）：Android 与鸿蒙的系统名另有取值，这里的 Linux 就是桌面发行版。
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(GORC_LINUX_DESKTOP ON)
+    find_package(PkgConfig REQUIRED)
+    # 以 Ubuntu 22.04 的版本为下限；开发包见 native/README.md。
+    pkg_check_modules(GORC_LINUX REQUIRED IMPORTED_TARGET gstreamer-1.0>=1.20 gstreamer-app-1.0 gstreamer-video-1.0
+        gio-2.0 gio-unix-2.0 libsecret-1 x11 xext xtst xfixes xdamage xrandr)
+    target_link_libraries(gorc_engine PRIVATE PkgConfig::GORC_LINUX ${CMAKE_DL_LIBS})
+    target_compile_definitions(gorc_engine PRIVATE GORC_LINUX_DESKTOP=1)
+    target_sources(gorc_engine PRIVATE
+        engine/src/platform/linux/gst_common.cpp
+        engine/src/platform/linux/session_linux.cpp
+        engine/src/platform/linux/x11_common.cpp
+        engine/src/platform/linux/portal_session.cpp
+        engine/src/platform/linux/screen_capture_x11.cpp
+        engine/src/platform/linux/screen_capture_portal.cpp
+        engine/src/platform/linux/h264_encoder_gst.cpp
+        engine/src/platform/linux/video_source_linux.cpp
+        engine/src/platform/linux/video_renderer_linux.cpp
+        engine/src/platform/linux/input_linux.cpp
+        engine/src/platform/linux/paste_text.cpp
+        engine/src/platform/linux/cursor_linux.cpp
+        engine/src/platform/linux/secret_store_linux.cpp)
+endif()
+
 # 平台安全存储（engine.h：gorc_secret_*）。Android、iOS 由 Kotlin 直接调用系统接口，引擎里只放占位实现。
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(gorc_engine PRIVATE engine/src/platform/apple/secret_store_macos.cpp)
@@ -83,7 +108,7 @@ elseif(WIN32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_sources(gorc_engine PRIVATE engine/src/platform/ohos/secret_store_ohos.cpp)
     target_link_libraries(gorc_engine PRIVATE asset_ndk.z)
-else()
+elseif(NOT GORC_LINUX_DESKTOP)
     target_sources(gorc_engine PRIVATE engine/src/platform/secret_store_unsupported.cpp)
 endif()
 # 视频采集、编解码与渲染（engine.h：gorc_video_*）。ADR-023 先做 macOS（ScreenCaptureKit + VideoToolbox），
@@ -143,7 +168,7 @@ elseif(ANDROID)
         engine/src/platform/android/video_source_android.cpp
         engine/src/platform/android/video_renderer_android.cpp)
     target_link_libraries(gorc_engine PRIVATE mediandk android)
-else()
+elseif(NOT GORC_LINUX_DESKTOP)
     target_sources(gorc_engine PRIVATE
         engine/src/platform/video_source_unsupported.cpp
         engine/src/platform/video_renderer_unsupported.cpp)
@@ -157,7 +182,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 elseif(WIN32)
     target_sources(gorc_engine PRIVATE engine/src/platform/windows/input_windows.cpp)
     target_link_libraries(gorc_engine PRIVATE user32)
-else()
+elseif(NOT GORC_LINUX_DESKTOP)
     target_sources(gorc_engine PRIVATE engine/src/platform/input_unsupported.cpp)
 endif()
 # 光标读取（engine.h：gorc_cursor_*，docs/04 §7 光标分离），与输入注入一样只在能被控的桌面平台实现。
@@ -167,7 +192,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 elseif(WIN32)
     target_sources(gorc_engine PRIVATE engine/src/platform/windows/cursor_windows.cpp)
     target_link_libraries(gorc_engine PRIVATE gdi32)
-else()
+elseif(NOT GORC_LINUX_DESKTOP)
     target_sources(gorc_engine PRIVATE engine/src/platform/cursor_unsupported.cpp)
 endif()
 # 隐私屏与锁屏（engine.h：gorc_privacy_screen_*、gorc_session_lock，ADR-034），只在能把窗口排除在采集之外的桌面平台实现。
@@ -176,7 +201,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_source_files_properties(engine/src/platform/apple/privacy_screen_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 elseif(WIN32)
     target_sources(gorc_engine PRIVATE engine/src/platform/windows/privacy_screen_windows.cpp)
-else()
+elseif(NOT GORC_LINUX_DESKTOP)
     target_sources(gorc_engine PRIVATE engine/src/platform/privacy_screen_unsupported.cpp)
 endif()
 # 自动解锁（engine.h：gorc_session_*，ADR-035），只有 macOS 能由普通应用完成。
@@ -200,6 +225,10 @@ if(MSVC)
 else()
     target_compile_options(gorc_engine PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC 11（Ubuntu 22.04）在 x86_64 上把空的 std::optional 误报成未初始化；Clang 与 MSVC 都不报。保留为告警。
+    target_compile_options(gorc_engine PRIVATE -Wno-error=maybe-uninitialized)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # 鸿蒙工具链给每次编译都加 --gcc-toolchain，编译阶段用不到会告警；这不是代码问题。
     target_compile_options(gorc_engine PRIVATE -Wno-unused-command-line-argument)
@@ -218,6 +247,10 @@ if(GORC_WITH_JNI)
     elseif(WIN32)
         # 桌面 Windows 经 JAWT 取画面组件的 HWND；jawt.dll 在运行时加载，不在链接期依赖。
         target_sources(gorc_engine PRIVATE engine/src/platform/windows/jawt_hwnd_windows.cpp)
+        target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
+    elseif(GORC_LINUX_DESKTOP)
+        # 桌面 Linux 经 JAWT 取画面组件的 X11 窗口；libjawt 在运行时加载。
+        target_sources(gorc_engine PRIVATE engine/src/platform/linux/jawt_x11_linux.cpp)
         target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
     endif()
     if(NOT ANDROID)
@@ -291,12 +324,20 @@ if(GORC_BUILD_TESTS)
     target_link_libraries(gorc_peer_test PRIVATE gorc_engine)
     add_test(NAME peer COMMAND gorc_peer_test)
 
-    # 丢包、乱序下的视频（docs/04 §6）：两端之间插一个本机 UDP 代理。用 POSIX 套接字，只在 macOS 主机上跑。
+    # 丢包、乱序下的视频（docs/04 §6）：两端之间插一个本机 UDP 代理。用 POSIX 套接字，在 macOS 与 Linux 主机上跑。
     if(NOT WIN32)
         add_executable(gorc_loss_test engine/test/loss_test.cpp)
         target_link_libraries(gorc_loss_test PRIVATE gorc_engine)
         add_test(NAME loss COMMAND gorc_loss_test)
         set_tests_properties(loss PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
+    # X11 上真实的屏幕采集、呈现与键鼠（ADR-036）：会占用整个屏幕，只在 GORC_TEST_DISPLAY 指明的专用 X 服务器上跑。
+    if(GORC_LINUX_DESKTOP)
+        add_executable(gorc_x11_test engine/test/x11_test.cpp)
+        target_link_libraries(gorc_x11_test PRIVATE gorc_engine PkgConfig::GORC_LINUX)
+        add_test(NAME x11 COMMAND gorc_x11_test)
+        set_tests_properties(x11 PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
     add_executable(gorc_secret_test engine/test/secret_test.c)

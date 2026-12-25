@@ -195,7 +195,7 @@ GORC_API int gorc_screen_capture_permission(int request) {
 }
 
 GORC_API int gorc_screen_capture_stop(void) {
-#if defined(__OHOS__)
+#if defined(__OHOS__) || defined(GORC_LINUX_DESKTOP)
     return guarded("结束屏幕共享", [] { return gorc::video::stopScreenCapture(); });
 #else
     return GORC_ERR_NOT_SUPPORTED;

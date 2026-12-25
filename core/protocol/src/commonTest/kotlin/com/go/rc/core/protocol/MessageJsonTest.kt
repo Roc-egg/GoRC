@@ -5,11 +5,13 @@ import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class MessageJsonTest {
     private val device = DeviceId.fromBody("12345678")
@@ -115,6 +117,19 @@ class MessageJsonTest {
             """{"type":"switch-link"}""",
             ProtocolJson.encodeToString(ControlMessage.serializer(), ControlMessage.SwitchLink),
         )
+    }
+
+    /**
+     * 平台是必填的固定取值：新平台只能追加，而且旧版本收到不认识的取值会解析失败、丢弃整条消息（ADR-036）。
+     * 所以 Linux 设备要求信令服务端与对方都已更新。
+     */
+    @Test
+    fun platformNamesAreStableAndUnknownOnesAreRejected() {
+        val names = DevicePlatform.entries.map { ProtocolJson.encodeToString(DevicePlatform.serializer(), it).trim('"') }
+        assertEquals(listOf("android", "ios", "harmonyos", "windows", "macos", "web", "linux"), names)
+        assertFailsWith<SerializationException> {
+            ProtocolJson.decodeFromString(ControlMessage.serializer(), """{"type":"caps","platform":"haiku"}""")
+        }
     }
 
     @Test

@@ -58,7 +58,7 @@ internal val DevicePlatform?.icon: DrawableResource
             DevicePlatform.MACOS -> Res.drawable.ic_laptop
             DevicePlatform.ANDROID, DevicePlatform.IOS, DevicePlatform.HARMONY_OS -> Res.drawable.ic_phone
             DevicePlatform.WEB -> Res.drawable.ic_globe
-            DevicePlatform.WINDOWS, null -> Res.drawable.ic_monitor
+            DevicePlatform.WINDOWS, DevicePlatform.LINUX, null -> Res.drawable.ic_monitor
         }
 
 /** 设备图标底色取渐变上的一段，同一台设备总是同一段颜色。 */

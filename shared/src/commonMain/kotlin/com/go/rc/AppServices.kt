@@ -321,13 +321,22 @@ internal class AppServices(
 
     /** 隐私屏与断开后锁屏（ADR-034）；本机不能提供时为 null，设置里不显示。 */
     private val privacy: PrivacyGuard? =
-        rtc?.privacyScreen?.let { screen ->
-            environment.privacyHost?.let { host ->
-                PrivacyGuard(screen, host, rtc::displays, { getString(Res.string.privacy_default_text) }, scope)
-            }
+        rtc?.takeIf { privacyAvailable || lockAvailable }?.let { engine ->
+            val host = environment.privacyHost
+            PrivacyGuard(
+                engine.privacyScreen,
+                host,
+                engine.sessionLock,
+                engine::displays,
+                { getString(Res.string.privacy_default_text) },
+                scope,
+            )
         }
 
-    val privacyAvailable: Boolean get() = privacy != null
+    val privacyAvailable: Boolean get() = rtc?.privacyScreen != null && environment.privacyHost != null
+
+    /** 断开后锁屏；Linux 只有它，没有隐私屏。 */
+    val lockAvailable: Boolean get() = canBeControlled && rtc?.sessionLock != null
 
     /** 自动解锁（ADR-035）；本机不支持时为 null，设置里不显示。 */
     val autoUnlock: AutoUnlock? =

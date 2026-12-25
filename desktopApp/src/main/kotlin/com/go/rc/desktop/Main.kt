@@ -20,6 +20,8 @@ import com.go.rc.system.desktopAutostart
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
 import com.go.rc.ui.controlled.DesktopPrivacyHost
+import com.go.rc.ui.controlled.PortalScreenShareHost
+import com.go.rc.ui.controlled.isWaylandSession
 import com.go.rc.update.desktopUpdateInstaller
 import org.jetbrains.skia.Image
 import java.awt.Dimension
@@ -28,13 +30,15 @@ import java.awt.GraphicsEnvironment
 import java.io.File
 import java.net.InetAddress
 
-/** Windows / macOS 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
+/** Windows / macOS / Linux 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main(args: Array<String>) {
     // Windows：远程画面由引擎在画面组件（重量级 Canvas）的 HWND 上直接呈现；禁止 AWT 用 GDI 擦背景，
     // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
     System.setProperty("sun.awt.noerasebackground", "true")
     val indicator = DesktopControlledIndicator()
     val base = desktopEnvironment(desktopProfile())
+    // Wayland 不许应用自己截屏和模拟输入，要用户在系统弹窗里允许（ADR-036）。
+    val portal = if (base.platform == DevicePlatform.LINUX && isWaylandSession()) PortalScreenShareHost(indicator) else null
     val environment =
         base.copy(
             // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。
@@ -47,7 +51,8 @@ fun main(args: Array<String>) {
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
-            controlledIndicator = indicator,
+            screenShareHost = portal,
+            controlledIndicator = portal ?: indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
             // 多开的实例共用同一个应用，由默认配置的那一个负责更新与自启动。
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
@@ -65,6 +70,7 @@ fun main(args: Array<String>) {
             val hosted =
                 remember {
                     window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    portal?.window = window
                     if (environment.platform == DevicePlatform.MACOS) environment.inUnifiedWindow(window) else environment
                 }
             App(hosted)
@@ -165,9 +171,8 @@ private fun computerName(): String? {
 /**
  * 按操作系统选平台与目录：
  * - Windows：数据 `%APPDATA%\GoRC`（随漫游配置），缓存 `%LOCALAPPDATA%\GoRC\Cache`（只在本机）；
- * - macOS：`~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`。
- *
- * 其他系统（如开发者的 Linux）不在支持范围（docs/01 §4），按 macOS 的能力运行，目录遵循 XDG。
+ * - macOS：`~/Library/Application Support/GoRC` 与 `~/Library/Caches/GoRC`；
+ * - Linux：`$XDG_DATA_HOME/GoRC` 与 `$XDG_CACHE_HOME/GoRC`（ADR-036）。
  */
 private fun desktopEnvironment(profile: String?): AppEnvironment {
     val home = System.getProperty("user.home")
@@ -201,7 +206,7 @@ private fun desktopEnvironment(profile: String?): AppEnvironment {
             val data = System.getenv("XDG_DATA_HOME") ?: File(home, ".local/share").path
             val cache = System.getenv("XDG_CACHE_HOME") ?: File(home, ".cache").path
             AppEnvironment(
-                platform = DevicePlatform.MACOS,
+                platform = DevicePlatform.LINUX,
                 directories = AppDirectories(File(data, appDir).path, File(cache, appDir).path),
                 profile = profile,
             )

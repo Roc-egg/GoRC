@@ -61,6 +61,7 @@ Web 端不用 WebCrypto：`CryptoProvider` 是同步接口，WebCrypto 只有 Pr
   - iOS：Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）；
   - macOS：登录钥匙串（经原生引擎）。不用 data protection 钥匙串，因为它要求带钥匙串访问组权限的签名，开发构建与未公证构建都没有；登录钥匙串由用户登录密码保护、不经 iCloud 同步；
   - Windows：DPAPI（当前用户，经原生引擎），条目名作为附加熵，密文存应用数据目录；
+  - Linux：libsecret（GNOME 钥匙环等，经原生引擎）；没有钥匙环服务或锁着时报告不可用，不退回明文文件。Wayland 共享屏幕的授权凭据不是密钥，另存在应用数据目录、只有本人可读（ADR-036）；
   - HarmonyOS：Asset Store Kit（经原生引擎，设备首次解锁后可访问）；
   - Web：不可导出的 WebCrypto `CryptoKey`（IndexedDB）加密，密文也存 IndexedDB。
 - 身份指纹 = SHA-256(公钥) 的前 8 字节十六进制，用于 mDNS 广播与日志（不暴露完整公钥）。

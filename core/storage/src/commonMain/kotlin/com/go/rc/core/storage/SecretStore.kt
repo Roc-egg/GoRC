@@ -8,7 +8,7 @@ package com.go.rc.core.storage
  * | Android | AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密，密文在应用私有目录 |
  * | iOS | Keychain 通用密码项（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`） |
  * | Web | IndexedDB 中不可导出的 WebCrypto AES-GCM 密钥加密，密文也在 IndexedDB |
- * | 桌面、鸿蒙 | 原生引擎调用 Keychain / DPAPI / Asset Store Kit（core:engine，B1） |
+ * | 桌面、鸿蒙 | 原生引擎调用 Keychain / DPAPI / libsecret / Asset Store Kit（core:engine，B1） |
  *
  * 实现不得把值写进日志或异常信息；条目名不是机密，可以出现在异常信息里。
  * 包装密钥丢失（如用户清除了系统凭据）时读取抛出 [SecretStoreException]，由调用方决定重新生成还是提示用户。

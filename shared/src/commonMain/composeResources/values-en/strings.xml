@@ -172,6 +172,8 @@
     <string name="controlled_capture_consent">The other side can’t see your screen yet: allow screen sharing in the system prompt</string>
     <string name="controlled_capture_again">Share screen</string>
     <string name="controlled_input_service">The other side can’t control this device yet: turn on the GoRC accessibility service</string>
+    <!-- Linux 的 Wayland 会话被控（ADR-036） -->
+    <string name="controlled_input_consent">The other side can’t control this device: “Allow Remote Interaction” was off in the system prompt. Disconnect and reconnect to be asked again</string>
     <string name="controlled_input_unsupported">Remote control isn’t supported on this device yet; the other side can only view your screen</string>
     <string name="controlled_reconnecting">Connection lost, waiting for the other side to reconnect</string>
     <string name="permission_view">View screen</string>
@@ -185,6 +187,7 @@
     <string name="platform_harmonyos">HarmonyOS</string>
     <string name="platform_windows">Windows</string>
     <string name="platform_macos">macOS</string>
+    <string name="platform_linux">Linux</string>
     <string name="platform_web">Browser</string>
     <!-- LAN direct connections and copying / pasting connection info (docs/01 §7.5, §8.1, ADR-024) -->
     <string name="home_local_lan_address">LAN</string>

@@ -444,6 +444,10 @@ jint privacyScreenShow(JNIEnv *env, jclass, jlongArray displays, jintArray sizes
 
 jint privacyScreenHide(JNIEnv *, jclass) { return gorc_privacy_screen_hide(); }
 
+jint screenCaptureStop(JNIEnv *, jclass) { return gorc_screen_capture_stop(); }
+
+jint sessionLockSupported(JNIEnv *, jclass) { return gorc_session_lock_supported(); }
+
 jint sessionLock(JNIEnv *, jclass) { return gorc_session_lock(); }
 
 // 自动解锁（ADR-035）。密码以 UTF-8 字节传入，用完清零。
@@ -531,6 +535,8 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(privacyScreenSupported, "()I"),
     GORC_NATIVE(privacyScreenShow, "([J[I[[B)I"),
     GORC_NATIVE(privacyScreenHide, "()I"),
+    GORC_NATIVE(screenCaptureStop, "()I"),
+    GORC_NATIVE(sessionLockSupported, "()I"),
     GORC_NATIVE(sessionLock, "()I"),
     GORC_NATIVE(sessionUnlockSupported, "()I"),
     GORC_NATIVE(sessionIsLocked, "()I"),

@@ -126,9 +126,12 @@ internal fun RemoteScreen(
     val remoteCapture by (link?.remoteCapture ?: NoCapture).collectAsState()
     val captureProblem =
         when (remoteCapture) {
-            // Android 每次都要对方在系统弹窗里允许，是正常的等待，不是缺权限。
+            // Android 每次、Linux 第一次都要对方在系统弹窗里允许，是正常的等待，不是缺权限。
             CaptureStateKind.PERMISSION_REQUIRED -> {
-                if (remotePlatform == DevicePlatform.ANDROID) Res.string.remote_capture_consent else Res.string.remote_capture_permission
+                when (remotePlatform) {
+                    DevicePlatform.ANDROID, DevicePlatform.LINUX -> Res.string.remote_capture_consent
+                    else -> Res.string.remote_capture_permission
+                }
             }
 
             CaptureStateKind.UNSUPPORTED -> {

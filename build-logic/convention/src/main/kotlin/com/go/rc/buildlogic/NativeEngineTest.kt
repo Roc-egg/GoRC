@@ -21,6 +21,7 @@ fun Project.useNativeEngineInJvmTests() {
             when {
                 os.contains("mac") -> nativeOut.file("macos-$arch/lib/libgorc_engine.dylib")
                 os.contains("win") -> nativeOut.file("windows-x64/lib/gorc_engine.dll")
+                os.contains("linux") -> nativeOut.file("linux-$arch/lib/libgorc_engine.so")
                 else -> null
             }
         if (library != null) {
