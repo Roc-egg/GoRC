@@ -1,13 +1,13 @@
 package com.go.rc.update
 
 import com.go.rc.core.log.Log
+import com.go.rc.system.powerShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
@@ -151,7 +151,6 @@ internal class MacUpdateInstaller(
 
 /**
  * Windows：应用退出后由 msiexec 升级安装（MSI 的升级标识不变，会替换旧版本），装完重新打开。
- * 路径经环境变量传给 PowerShell，不拼进命令，用户名里有空格、引号也不会出错。
  */
 internal class WindowsUpdateInstaller(
     private val launcher: File,
@@ -165,13 +164,14 @@ internal class WindowsUpdateInstaller(
         version: AppVersion,
     ): UpdateFailure =
         withContext(Dispatchers.IO) {
-            val encoded = Base64.getEncoder().encodeToString(SCRIPT.toByteArray(Charsets.UTF_16LE))
-            ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
-                .apply {
-                    environment()["GORC_UPDATE_PID"] = ProcessHandle.current().pid().toString()
-                    environment()["GORC_UPDATE_MSI"] = File(file).path
-                    environment()["GORC_UPDATE_EXE"] = launcher.path
-                }.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            powerShell(
+                SCRIPT,
+                mapOf(
+                    "GORC_UPDATE_PID" to ProcessHandle.current().pid().toString(),
+                    "GORC_UPDATE_MSI" to File(file).path,
+                    "GORC_UPDATE_EXE" to launcher.path,
+                ),
+            ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
             quit()

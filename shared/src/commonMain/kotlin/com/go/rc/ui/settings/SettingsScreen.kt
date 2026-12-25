@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.go.rc.AppSettings
+import com.go.rc.Autostart
 import com.go.rc.BuildInfo
 import com.go.rc.EngineStatus
 import com.go.rc.SelfTestResult
@@ -73,7 +75,8 @@ import com.go.rc.ui.update.UpdateOptions
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.app_name
 import gorc.shared.generated.resources.settings_about_title
-import gorc.shared.generated.resources.settings_appearance_title
+import gorc.shared.generated.resources.settings_autostart
+import gorc.shared.generated.resources.settings_autostart_hint
 import gorc.shared.generated.resources.settings_codec
 import gorc.shared.generated.resources.settings_codec_auto
 import gorc.shared.generated.resources.settings_engine_unavailable
@@ -81,6 +84,7 @@ import gorc.shared.generated.resources.settings_engine_version
 import gorc.shared.generated.resources.settings_force_relay
 import gorc.shared.generated.resources.settings_force_relay_hint
 import gorc.shared.generated.resources.settings_fps_follow
+import gorc.shared.generated.resources.settings_general_title
 import gorc.shared.generated.resources.settings_lan_direct
 import gorc.shared.generated.resources.settings_lan_direct_hint
 import gorc.shared.generated.resources.settings_lan_direct_hint_controller
@@ -140,6 +144,8 @@ internal fun SettingsScreen(
     autoUnlock: AutoUnlockControls?,
     /** 检查更新（ADR-037）；没有配置发布地址时为 null，不显示。 */
     updates: UpdateControls?,
+    /** 登录后自动启动；本机不支持时为 null，不显示。 */
+    autostart: Autostart?,
     modifier: Modifier = Modifier,
 ) {
     val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
@@ -197,8 +203,8 @@ internal fun SettingsScreen(
                                 )
                             }
 
-                            SettingsGroup.APPEARANCE -> {
-                                AppearanceSection(settings, onChange)
+                            SettingsGroup.GENERAL -> {
+                                GeneralSection(settings, onChange, autostart)
                             }
 
                             SettingsGroup.ABOUT -> {
@@ -220,7 +226,7 @@ private enum class SettingsGroup(
     NETWORK(Res.string.settings_network_title),
     SECURITY(Res.string.settings_security_title),
     TRUSTED(Res.string.settings_trusted_title),
-    APPEARANCE(Res.string.settings_appearance_title),
+    GENERAL(Res.string.settings_general_title),
     ABOUT(Res.string.settings_about_title),
 }
 
@@ -274,11 +280,13 @@ private fun GroupList(
 }
 
 @Composable
-private fun AppearanceSection(
+private fun GeneralSection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
+    autostart: Autostart?,
 ) {
-    SectionCard(title = stringResource(Res.string.settings_appearance_title)) {
+    SectionCard(title = stringResource(Res.string.settings_general_title)) {
+        if (autostart != null) AutostartOption(autostart)
         OptionRow(stringResource(Res.string.settings_theme)) {
             val names =
                 ThemeMode.entries.map {
@@ -293,6 +301,31 @@ private fun AppearanceSection(
             Segmented(names, settings.themeMode.ordinal, { onChange(settings.copy(themeMode = ThemeMode.entries[it])) })
         }
     }
+}
+
+/** 开关显示系统里的实际状态：打开设置页时查一次，改动之后再查一次。 */
+@Composable
+private fun AutostartOption(autostart: Autostart) {
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(autostart) {
+        enabled = autostart.isEnabled()
+        ready = true
+    }
+    SwitchRow(
+        title = stringResource(Res.string.settings_autostart),
+        hint = stringResource(Res.string.settings_autostart_hint),
+        checked = enabled,
+        enabled = ready,
+        onCheckedChange = { on ->
+            ready = false
+            scope.launch {
+                enabled = autostart.setEnabled(on)
+                ready = true
+            }
+        },
+    )
 }
 
 @Composable

@@ -75,7 +75,7 @@
     <string name="settings_force_relay">Always relay</string>
     <string name="settings_force_relay_hint">Hides your IP address from the partner. Adds latency.</string>
     <string name="settings_security_title">Security</string>
-    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_general_title">General</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
@@ -284,4 +284,6 @@
     <string name="update_failed_permission">Allow GoRC to install apps in the system settings that just opened, then try again.</string>
     <string name="update_failed_cancelled">Installation cancelled.</string>
     <string name="update_failed_install">Installation failed. You’re still on the current version.</string>
+    <string name="settings_autostart">Open at login</string>
+    <string name="settings_autostart_hint">Opens GoRC minimized after you log in, so you can connect to this computer at any time.</string>
 </resources>
