@@ -658,6 +658,31 @@ GORC_API int gorc_privacy_screen_hide(void);
 /** 锁定当前用户的会话，等同于用户自己锁屏。 */
 GORC_API int gorc_session_lock(void);
 
+/* ==================================================================================================
+ * 自动解锁（被控端 macOS，ADR-035）
+ *
+ * 远程连上时本机锁着，由应用输入登录密码解锁。密码由调用方存在系统安全存储里，引擎不保存、不写日志。
+ * 都会阻塞（最多约 10 秒），不要在界面线程上调用。
+ * ================================================================================================== */
+
+/** 本系统能不能由应用解锁：1 能、0 不能。Windows 的锁屏在受保护的桌面上，普通应用做不到。 */
+GORC_API int gorc_session_unlock_supported(void);
+
+/** 1 锁着、0 没有锁，< 0 为错误码。 */
+GORC_API int gorc_session_is_locked(void);
+
+/** 点亮屏幕并等显示器可用；已经亮着时立即返回。 */
+GORC_API int gorc_session_wake(void);
+
+/** 当前用户的登录密码对不对：GORC_OK 或 GORC_ERR_AUTH_FAILED。 */
+GORC_API int gorc_session_check_password(const char *password_utf8);
+
+/**
+ * 锁着时输入密码解锁，成功后返回 GORC_OK；没有锁时什么也不做并返回 GORC_OK。密码不对返回 GORC_ERR_AUTH_FAILED，
+ * 不重试。没有“辅助功能”权限返回 GORC_ERR_PERMISSION_DENIED。
+ */
+GORC_API int gorc_session_unlock(const char *password_utf8);
+
 #ifdef __cplusplus
 }
 #endif

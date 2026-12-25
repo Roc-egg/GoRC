@@ -11,6 +11,7 @@ import com.go.rc.core.engine.EnginePeerConfig
 import com.go.rc.core.engine.EnginePrivacyCover
 import com.go.rc.core.engine.EnginePrivacyScreen
 import com.go.rc.core.engine.EngineRtc
+import com.go.rc.core.engine.EngineSessionUnlock
 import com.go.rc.core.engine.EngineVideoSenderConfig
 import com.go.rc.core.engine.Engines
 import com.go.rc.core.engine.GORC_ERR_NOT_SUPPORTED
@@ -64,6 +65,8 @@ internal class NativeRtcEngine(
 
     override val privacyScreen: PrivacyScreen? by lazy { engine.privacyScreen?.let(::NativePrivacyScreen) }
 
+    override val sessionUnlock: SessionUnlock? by lazy { engine.sessionUnlock?.let(::NativeSessionUnlock) }
+
     override fun displays(): List<DisplayDescriptor> =
         try {
             engine.displays().orEmpty().map {
@@ -72,6 +75,34 @@ internal class NativeRtcEngine(
         } catch (error: EngineException) {
             log.w(error) { "枚举显示器失败" }
             emptyList()
+        }
+}
+
+private class NativeSessionUnlock(
+    private val session: EngineSessionUnlock,
+) : SessionUnlock {
+    override fun isLocked(): Boolean = attempt("查询锁屏") { session.isLocked() } ?: false
+
+    override fun wake(): Boolean = attempt("点亮屏幕") { session.wake() } != null
+
+    override fun checkPassword(password: ByteArray): Boolean? = attempt("验证登录密码") { session.checkPassword(password) }
+
+    override fun unlock(password: ByteArray): UnlockResult =
+        when (attempt("自动解锁") { session.unlock(password) }) {
+            true -> UnlockResult.UNLOCKED
+            false -> UnlockResult.WRONG_PASSWORD
+            null -> UnlockResult.FAILED
+        }
+
+    private inline fun <T : Any> attempt(
+        what: String,
+        block: () -> T,
+    ): T? =
+        try {
+            block()
+        } catch (error: EngineException) {
+            log.w(error) { "${what}失败" }
+            null
         }
 }
 

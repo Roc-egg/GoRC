@@ -56,6 +56,7 @@ target_sources(gorc_engine PRIVATE
     engine/src/api/peer.cpp
     engine/src/api/input.cpp
     engine/src/api/privacy.cpp
+    engine/src/api/session.cpp
     engine/src/cursor/cursor.cpp
     engine/src/rtp/video_receive_handler.cpp
     engine/src/rtp/video_send_handler.cpp
@@ -177,6 +178,14 @@ elseif(WIN32)
     target_sources(gorc_engine PRIVATE engine/src/platform/windows/privacy_screen_windows.cpp)
 else()
     target_sources(gorc_engine PRIVATE engine/src/platform/privacy_screen_unsupported.cpp)
+endif()
+# 自动解锁（engine.h：gorc_session_*，ADR-035），只有 macOS 能由普通应用完成。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/session_unlock_macos.mm)
+    set_source_files_properties(engine/src/platform/apple/session_unlock_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gorc_engine PRIVATE "-framework IOKit" "-framework OpenDirectory")
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/session_unlock_unsupported.cpp)
 endif()
 
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)

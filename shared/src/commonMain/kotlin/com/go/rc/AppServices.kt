@@ -323,6 +323,10 @@ internal class AppServices(
 
     val privacyAvailable: Boolean get() = privacy != null
 
+    /** 自动解锁（ADR-035）；本机不支持时为 null，设置里不显示。 */
+    val autoUnlock: AutoUnlock? =
+        rtc?.sessionUnlock?.let { system -> AutoUnlock(system, secrets, { key -> trust.controller(key) != null }, scope) }
+
     /** 正在被控的会话（被控提示条）。 */
     val controlledSession: StateFlow<SecureSession?> = endpoint?.activeSession ?: MutableStateFlow(null)
 
@@ -406,7 +410,12 @@ internal class AppServices(
                 controlled.activeSession.collect { session ->
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
                     environment.controlledIndicator?.onSessionChanged(session?.peer?.name)
-                    if (session != null) privacy?.onSessionStarted()
+                    if (session != null) {
+                        // 锁着时先点亮、盖好隐私屏，再解锁，旁边的人看不到桌面。
+                        val locked = autoUnlock?.prepare(encodePublicKey(session.peer.publicKey)) == true
+                        privacy?.onSessionStarted()
+                        if (locked) autoUnlock?.unlock()
+                    }
                     mutableControlledLink.value = session?.let(::openLink)
                     if (session == null) {
                         rtc?.stopScreenCapture()

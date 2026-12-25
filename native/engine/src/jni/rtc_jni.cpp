@@ -446,6 +446,33 @@ jint privacyScreenHide(JNIEnv *, jclass) { return gorc_privacy_screen_hide(); }
 
 jint sessionLock(JNIEnv *, jclass) { return gorc_session_lock(); }
 
+// 自动解锁（ADR-035）。密码以 UTF-8 字节传入，用完清零。
+jint sessionUnlockSupported(JNIEnv *, jclass) { return gorc_session_unlock_supported(); }
+
+jint sessionIsLocked(JNIEnv *, jclass) { return gorc_session_is_locked(); }
+
+jint sessionWake(JNIEnv *, jclass) { return gorc_session_wake(); }
+
+template <typename Call>
+jint withPassword(JNIEnv *env, jbyteArray utf8, Call call) {
+    if (utf8 == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    const jsize length = env->GetArrayLength(utf8);
+    std::vector<char> password(static_cast<size_t>(length) + 1, '\0');
+    env->GetByteArrayRegion(utf8, 0, length, reinterpret_cast<jbyte *>(password.data()));
+    const jint result = call(password.data());
+    volatile char *bytes = password.data();
+    for (size_t i = 0; i < password.size(); ++i) bytes[i] = 0;
+    return result;
+}
+
+jint sessionCheckPassword(JNIEnv *env, jclass, jbyteArray utf8) {
+    return withPassword(env, utf8, [](const char *password) { return gorc_session_check_password(password); });
+}
+
+jint sessionUnlock(JNIEnv *env, jclass, jbyteArray utf8) {
+    return withPassword(env, utf8, [](const char *password) { return gorc_session_unlock(password); });
+}
+
 // 输入注入（被控端，ADR-023 P3）：每个事件一次调用，参数都是基本类型，不分配 Java 对象。
 jint inputPermission(JNIEnv *, jclass, jboolean request) { return gorc_input_permission(request ? 1 : 0); }
 
@@ -505,6 +532,11 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(privacyScreenShow, "([J[I[[B)I"),
     GORC_NATIVE(privacyScreenHide, "()I"),
     GORC_NATIVE(sessionLock, "()I"),
+    GORC_NATIVE(sessionUnlockSupported, "()I"),
+    GORC_NATIVE(sessionIsLocked, "()I"),
+    GORC_NATIVE(sessionWake, "()I"),
+    GORC_NATIVE(sessionCheckPassword, "([B)I"),
+    GORC_NATIVE(sessionUnlock, "([B)I"),
     GORC_NATIVE(inputPermission, "(Z)I"),
     GORC_NATIVE(inputPointer, "(III)I"),
     GORC_NATIVE(inputWheel, "(II)I"),

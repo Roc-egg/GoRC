@@ -247,4 +247,13 @@
     <string name="settings_privacy_text_placeholder">不显示文字</string>
     <string name="settings_lock_after_control">断开后锁定电脑</string>
     <string name="settings_lock_after_control_hint">远程控制结束后立即锁屏，旁边的人不能接着使用。</string>
+    <string name="settings_auto_unlock">连接后自动解锁</string>
+    <string name="settings_auto_unlock_hint">信任的设备连上时，如果本机锁着，自动输入登录密码解锁。</string>
+    <string name="settings_auto_unlock_approval">锁屏时没有人能点“接受”：要关闭上面的“被控时需要我确认”，自动解锁才用得上。</string>
+    <string name="settings_auto_unlock_rejected">上次的登录密码不对，已经停用。改过密码的话，请重新打开并输入新密码。</string>
+    <string name="settings_auto_unlock_password">这台电脑的登录密码</string>
+    <string name="settings_auto_unlock_password_hint">只保存在本机的系统钥匙串里，不会发给对方。能解锁的人就能使用这台电脑，请只信任自己的设备。</string>
+    <string name="settings_auto_unlock_submit">验证并开启</string>
+    <string name="settings_auto_unlock_wrong">密码不对，请重新输入。</string>
+    <string name="settings_auto_unlock_failed">没有保存成功，请稍后再试。</string>
 </resources>

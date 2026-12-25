@@ -46,6 +46,33 @@ interface RtcEngine {
 
     /** 被控端的隐私屏与锁屏（ADR-034）；本系统不能提供时为 null。 */
     val privacyScreen: PrivacyScreen? get() = null
+
+    /** 被控端的自动解锁（ADR-035）；只有 macOS 能做到，其他平台为 null。 */
+    val sessionUnlock: SessionUnlock? get() = null
+}
+
+/** 自动解锁（ADR-035）。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，不保存、不写日志。 */
+interface SessionUnlock {
+    fun isLocked(): Boolean
+
+    /** 点亮屏幕并等显示器可用；失败返回 false。 */
+    fun wake(): Boolean
+
+    /** 当前用户的登录密码对不对；查不了返回 null。 */
+    fun checkPassword(password: ByteArray): Boolean?
+
+    fun unlock(password: ByteArray): UnlockResult
+}
+
+enum class UnlockResult {
+    /** 解开了，或本来就没有锁。 */
+    UNLOCKED,
+
+    /** 密码不对（多半是改过了）：不能再试，多次输错系统会锁定账户。 */
+    WRONG_PASSWORD,
+
+    /** 没有权限、超时等，与密码无关。 */
+    FAILED,
 }
 
 /**

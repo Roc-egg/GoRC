@@ -166,6 +166,16 @@ internal object EngineRtcJni {
 
     @JvmStatic external fun sessionLock(): Int
 
+    @JvmStatic external fun sessionUnlockSupported(): Int
+
+    @JvmStatic external fun sessionIsLocked(): Int
+
+    @JvmStatic external fun sessionWake(): Int
+
+    @JvmStatic external fun sessionCheckPassword(utf8: ByteArray): Int
+
+    @JvmStatic external fun sessionUnlock(utf8: ByteArray): Int
+
     /** 1 已授权、0 未授权，< 0 为错误码（不支持的平台为 GORC_ERR_NOT_SUPPORTED）。 */
     @JvmStatic external fun inputPermission(request: Boolean): Int
 
@@ -262,6 +272,10 @@ private object JniEngineRtc : EngineRtc {
         if (EngineRtcJni.privacyScreenSupported() == 1) JniEnginePrivacyScreen else null
     }
 
+    override val sessionUnlock: EngineSessionUnlock? by lazy {
+        if (EngineRtcJni.sessionUnlockSupported() == 1) JniEngineSessionUnlock else null
+    }
+
     override val input: EngineInput? by lazy {
         if (EngineRtcJni.inputPermission(false) == GORC_ERR_NOT_SUPPORTED) null else JniEngineInput
     }
@@ -296,6 +310,28 @@ private object JniEngineRtc : EngineRtc {
     }
 
     private const val DISPLAY_INTS = 7
+}
+
+private object JniEngineSessionUnlock : EngineSessionUnlock {
+    override fun isLocked(): Boolean = checkRtcResult(EngineRtcJni.sessionIsLocked(), "查询锁屏") == 1
+
+    override fun wake() {
+        checkRtcResult(EngineRtcJni.sessionWake(), "点亮屏幕")
+    }
+
+    override fun checkPassword(password: ByteArray): Boolean {
+        val result = EngineRtcJni.sessionCheckPassword(password)
+        if (result == GORC_ERR_AUTH_FAILED) return false
+        checkRtcResult(result, "验证登录密码")
+        return true
+    }
+
+    override fun unlock(password: ByteArray): Boolean {
+        val result = EngineRtcJni.sessionUnlock(password)
+        if (result == GORC_ERR_AUTH_FAILED) return false
+        checkRtcResult(result, "自动解锁")
+        return true
+    }
 }
 
 private object JniEnginePrivacyScreen : EnginePrivacyScreen {

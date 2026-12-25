@@ -49,6 +49,7 @@ import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.connectHint
 import com.go.rc.ui.remote.RemoteScreen
 import com.go.rc.ui.remote.touchRemote
+import com.go.rc.ui.settings.AutoUnlockControls
 import com.go.rc.ui.settings.SettingsScreen
 import com.go.rc.ui.shell.AppShell
 import com.go.rc.ui.shell.Destination
@@ -553,6 +554,11 @@ fun App(
                                     onTrustController = services::trustController,
                                     systemAsksForScreen = environment.screenShareHost != null,
                                     privacyHost = environment.privacyHost.takeIf { services.privacyAvailable },
+                                    autoUnlock =
+                                        services.autoUnlock?.let { unlock ->
+                                            val state by unlock.state.collectAsState()
+                                            AutoUnlockControls(state, unlock::enable, unlock::disable)
+                                        },
                                     modifier = contentModifier,
                                 )
                             }

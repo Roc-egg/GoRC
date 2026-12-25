@@ -247,4 +247,13 @@
     <string name="settings_privacy_text_placeholder">No text</string>
     <string name="settings_lock_after_control">Lock the computer after disconnecting</string>
     <string name="settings_lock_after_control_hint">Locks the screen as soon as remote control ends, so people nearby can’t carry on using it.</string>
+    <string name="settings_auto_unlock">Unlock automatically when connected</string>
+    <string name="settings_auto_unlock_hint">If this computer is locked when a trusted device connects, enter the login password to unlock it.</string>
+    <string name="settings_auto_unlock_approval">No one can tap “Accept” on a locked computer. Turn off “Ask me before accepting a connection” above for this to work.</string>
+    <string name="settings_auto_unlock_rejected">The login password was wrong last time, so this was turned off. If you changed it, turn this on again and enter the new one.</string>
+    <string name="settings_auto_unlock_password">Login password for this computer</string>
+    <string name="settings_auto_unlock_password_hint">Stored only in this computer’s keychain and never sent to the other side. Anyone who can unlock this computer can use it, so only trust your own devices.</string>
+    <string name="settings_auto_unlock_submit">Check and turn on</string>
+    <string name="settings_auto_unlock_wrong">That password is wrong. Try again.</string>
+    <string name="settings_auto_unlock_failed">Couldn’t save it. Try again later.</string>
 </resources>

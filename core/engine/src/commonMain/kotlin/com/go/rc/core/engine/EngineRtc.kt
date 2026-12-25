@@ -39,6 +39,22 @@ interface EngineRtc {
 
     /** 隐私屏与锁屏（engine.h 的 `gorc_privacy_screen_*`，ADR-034）；本系统不能提供时为 null。 */
     val privacyScreen: EnginePrivacyScreen? get() = null
+
+    /** 自动解锁（engine.h 的 `gorc_session_*`，ADR-035）；只有 macOS 能做到，其他平台为 null。 */
+    val sessionUnlock: EngineSessionUnlock? get() = null
+}
+
+/** 自动解锁；失败抛 [EngineException]。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，引擎不保存。 */
+interface EngineSessionUnlock {
+    fun isLocked(): Boolean
+
+    /** 点亮屏幕并等显示器可用。 */
+    fun wake()
+
+    fun checkPassword(password: ByteArray): Boolean
+
+    /** 锁着时输入密码解锁；没有锁时什么也不做。密码不对返回 false。 */
+    fun unlock(password: ByteArray): Boolean
 }
 
 /** 隐私屏与锁屏；失败抛 [EngineException]。都要等系统更新采集的内容，不要在界面线程上调用。 */
