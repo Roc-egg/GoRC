@@ -21,11 +21,16 @@ import kotlin.test.assertTrue
 
 /** 从一个本机的假发布服务器检查、下载：跳转、断点续传、校验（ADR-037）。 */
 class DownloadTest {
-    private val content = Random(7).nextBytes(900_000)
+    private val content = Random(7).nextBytes(22_000_000)
     private val folder: File = Files.createTempDirectory("gorc-update-test").toFile()
     private val ranges = CopyOnWriteArrayList<String?>()
 
-    /** 头几次只发一部分就断开，模拟连 GitHub 时断时续。 */
+    /**
+     * 头几次只发一部分（[CUT_BYTES]）就断开，模拟连 GitHub 时断时续。
+     *
+     * 断开时 Ktor 会丢掉通道里还没读走的数据，实测最多约 2 MB（读、写两个缓冲各 1 MB）。每次发的要明显比它多，
+     * 否则机器一慢就一点也没存下，下一次只能从头来，测试时过时不过。
+     */
     private var failures = 0
     private val server =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -44,7 +49,7 @@ class DownloadTest {
                 ranges += range
                 val start = range?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
                 exchange.sendResponseHeaders(if (range != null) 206 else 200, (content.size - start).toLong())
-                val end = if (failures-- > 0) start + 200_000 else content.size
+                val end = if (failures-- > 0) start + CUT_BYTES else content.size
                 runCatching { exchange.responseBody.write(content, start, end - start) }
                 exchange.close()
             }
@@ -117,5 +122,6 @@ class DownloadTest {
 
     private companion object {
         const val NAME = "GoRC-0.3.0-macos-arm64.dmg"
+        const val CUT_BYTES = 5_000_000
     }
 }
