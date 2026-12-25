@@ -351,7 +351,8 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 
 - 信令端口只绑 `127.0.0.1`，对外只有 Caddy 的 443：直接暴露会绕过 TLS，还能伪造 `X-Forwarded-For` 躲开限流。
 - `.env` 是唯一的配置：coturn 的配置由 compose 用同一份变量生成，密钥与域名不会两边不一致。
-- 信令与中继共用一个域名；Caddy 申请的证书每天检查一次，有变化时复制给 coturn 供 `turns:` 使用。
+- 信令与中继共用一个域名；Caddy 申请的证书每 6 小时检查一次，有变化时复制给 coturn 供 `turns:` 使用。
+- 也可以不用域名、直接用公网 IP（`install --ip`）：Let's Encrypt 给 IP 签约 6 天的短期证书，由 Caddy 自动续期。中国大陆的云厂商会按域名拦截未备案的访问（SNI 与 Host），用 IP 连接时没有域名可拦。客户端不需要改动：认证签名绑定的主机名就是这个 IP，不带域名的 TLS 连接由 `default_sni` 对上证书。
 - 服务端安装包 `GoRC-<版本>-server.tar.gz`（`tools/server/package-server.sh`）带编译好的信令服务与部署文件，镜像在服务器上构建，服务器不需要 JDK 与源码。更新前备份设备登记库，新版本启动失败时退回。
 
 端口汇总：

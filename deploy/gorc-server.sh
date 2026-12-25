@@ -2,6 +2,7 @@
 # Go远程服务端一键安装与更新：信令服务 + Caddy（自动 HTTPS）+ coturn 中继。说明见同目录 README.md。
 #
 #   sudo ./gorc-server.sh install --domain gorc.example.com   安装；重复执行是安全的，密钥和设备码都会保留
+#   sudo ./gorc-server.sh install --ip                        没有域名或域名没有备案：直接用公网 IP，证书也签给 IP
 #   sudo gorc-server update                                   更新到 GitHub 上的最新版本，失败自动退回
 #   sudo gorc-server update --package <安装包.tar.gz>          用本地安装包更新
 #   sudo gorc-server status                                   查看运行状态
@@ -57,6 +58,13 @@ env_set() {
 }
 
 caddy_enabled() { [[ $(env_get COMPOSE_PROFILES) == *caddy* ]]; }
+
+is_ipv4() {
+  local octet octets
+  [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  IFS=. read -ra octets <<<"$1"
+  for octet in "${octets[@]}"; do ((10#$octet <= 255)) || return 1; done
+}
 
 # ---------- 安装包 ----------
 
@@ -128,12 +136,34 @@ check_ports() {
   [[ -z $busy ]] || die "端口被占用：${busy# }（用 ss -ltnp 查看是谁）。443 已有 Nginx 时见 README.md“已有 Nginx”，加 --no-caddy 安装。"
 }
 
+public_ip() {
+  local url ip
+  for url in https://checkip.amazonaws.com https://api.ipify.org; do
+    ip="$(curl -4fsS --noproxy '*' -m 8 "$url" 2>/dev/null || true)"
+    if is_ipv4 "$ip"; then
+      echo "$ip"
+      return 0
+    fi
+  done
+}
+
+# 云服务器的公网 IP 通常不在网卡上，coturn 需要知道两者的对应关系：写成 公网IP/内网IP。
+with_local_ip() {
+  local local_ip
+  if [[ -n $(ip -4 -o addr show to "$1") ]]; then
+    echo "$1"
+  else
+    local_ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+    echo "$1${local_ip:+/$local_ip}"
+  fi
+}
+
 # 公网 IP 写进 coturn：写错时打洞和中继都会失败，而信令照样正常，很难看出原因，所以装之前先核对。
 detect_external_ip() {
-  local domain=$1 resolved public local_ip
+  local domain=$1 resolved public
   resolved="$(getent ahostsv4 "$domain" | awk '{print $1}' | sort -u || true)"
   [[ -n $resolved ]] || die "域名 $domain 还没有解析。请先添加一条 A 记录指向这台服务器，生效后再运行。"
-  public="$(curl -4fsS -m 8 https://checkip.amazonaws.com 2>/dev/null || curl -4fsS -m 8 https://api.ipify.org 2>/dev/null || true)"
+  public="$(public_ip)"
   if [[ -z $public ]]; then
     public="$(head -1 <<<"$resolved")"
     warn "查不到本机公网 IP，按域名解析结果使用 ${public}；不对的话用 --external-ip 指定"
@@ -142,13 +172,7 @@ detect_external_ip() {
 请把 A 记录改到本机；开了 CDN 代理（如 Cloudflare 的橙色云朵）要关掉，中继流量不能走 CDN。
 确认没有问题的话，用 --external-ip $public 跳过这项检查。"
   fi
-  if [[ -n $(ip -4 -o addr show to "$public") ]]; then
-    echo "$public"
-  else
-    # 云服务器的公网 IP 通常不在网卡上，coturn 需要知道两者的对应关系。
-    local_ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
-    echo "$public${local_ip:+/$local_ip}"
-  fi
+  with_local_ip "$public"
 }
 
 open_firewall() {
@@ -183,7 +207,7 @@ wait_for() {
 signal_healthy() { curl -fsS -m 3 --noproxy '*' http://127.0.0.1:21880/healthz; }
 
 # 经本机的 Caddy 访问并校验证书；不走公网 IP，因为不少云服务器从内部访问不了自己的公网地址。
-https_healthy() { curl -fsS -m 5 --noproxy '*' --resolve "$1:443:127.0.0.1" "https://$1/healthz"; }
+https_healthy() { curl -fsS -m 5 --noproxy '*' --connect-to "$1:443:127.0.0.1:443" "https://$1/healthz"; }
 
 prepare_images() { compose pull --ignore-buildable && compose build --pull signal; }
 
@@ -194,7 +218,7 @@ start_services() {
   wait_for 60 signal_healthy
 }
 
-# 把 Caddy 申请到的证书交给 coturn（turns:，端口 5349）。证书约 60 天续期一次，由定时任务每天检查。
+# 把 Caddy 申请到的证书交给 coturn（turns:，端口 5349）。域名的证书约 60 天续期一次，IP 的约 4 天，由定时任务检查。
 sync_certs() {
   local cert dir=$DEPLOY_DIR/certs had_cert=false
   if ! caddy_enabled; then return 0; fi
@@ -221,7 +245,7 @@ install_command_and_timer() {
   ln -sfn "$DEPLOY_DIR/gorc-server.sh" /usr/local/bin/gorc-server
   if ! caddy_enabled; then return 0; fi
   if [[ ! -d /run/systemd/system ]]; then
-    warn "没有 systemd，请自行每天执行一次 gorc-server sync-certs，否则中继的 TLS 证书会过期"
+    warn "没有 systemd，请自行每 6 小时执行一次 gorc-server sync-certs，否则中继的 TLS 证书会过期"
     return 0
   fi
   cat >/etc/systemd/system/gorc-certs.service <<EOF
@@ -235,11 +259,12 @@ ExecStart=$DEPLOY_DIR/gorc-server.sh sync-certs
 EOF
   cat >/etc/systemd/system/gorc-certs.timer <<EOF
 [Unit]
-Description=GoRC: daily TLS certificate sync
+Description=GoRC: periodic TLS certificate sync
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=1h
+# IP 证书只有约 6 天，剩两天左右时续期；多检查几次，错过一次也不会过期。
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=30m
 Persistent=true
 
 [Install]
@@ -252,7 +277,7 @@ EOF
 # ---------- 命令 ----------
 
 cmd_install() {
-  local domain="" external_ip="" package="" mirror="" caddy=true source name
+  local domain="" external_ip="" package="" mirror="" caddy=true cert="" source name public
   # 重复安装时沿用上次的选择，否则会去抢你自己的反向代理的 443。
   if [[ -f $ENV_FILE ]] && ! caddy_enabled; then caddy=false; fi
   while (($#)); do
@@ -267,6 +292,10 @@ cmd_install() {
         esac
         shift 2
         ;;
+      --ip)
+        cert=ip
+        shift
+        ;;
       --no-caddy)
         caddy=false
         shift
@@ -275,13 +304,28 @@ cmd_install() {
     esac
   done
 
-  [[ -n $domain ]] || domain="$(env_get GORC_DOMAIN)"
-  if [[ -z $domain && -t 0 ]]; then read -rp "指向这台服务器的域名（如 gorc.example.com）：" domain; fi
-  domain="${domain,,}"
-  [[ $domain =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$ ]] ||
-    die "请用 --domain 给出域名（只写域名，不带 wss:// 和端口）"
-  [[ -z $external_ip || $external_ip =~ ^[0-9.]+(/[0-9.]+)?$ ]] || die "--external-ip 的格式是 公网IP 或 公网IP/内网IP"
-  if [[ -z $external_ip ]]; then external_ip="$(detect_external_ip "$domain")"; fi
+  [[ $cert != ip || -z $domain ]] || die "--domain 和 --ip 只能用一个"
+  if [[ -n $external_ip ]] && ! { is_ipv4 "${external_ip%%/*}" && is_ipv4 "${external_ip#*/}"; }; then
+    die "--external-ip 的格式是 公网IP 或 公网IP/内网IP"
+  fi
+  # 重复安装时没有给出 --domain 或 --ip，就沿用上次的。
+  if [[ -z $domain && -z $cert ]]; then
+    if [[ $(env_get GORC_CERT) == ip ]]; then cert=ip; else domain="$(env_get GORC_DOMAIN)"; fi
+  fi
+  if [[ $cert == ip ]]; then
+    public="${external_ip%%/*}"
+    [[ -n $public ]] || public="$(public_ip)"
+    [[ -n $public ]] || die "查不到本机的公网 IP，请用 --external-ip 指定"
+    domain=$public # 证书、信令与中继的地址都用这个 IP
+    [[ -n $external_ip ]] || external_ip="$(with_local_ip "$public")"
+  else
+    cert=domain
+    if [[ -z $domain && -t 0 ]]; then read -rp "指向这台服务器的域名（如 gorc.example.com）：" domain; fi
+    domain="${domain,,}"
+    [[ $domain =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$ ]] ||
+      die "请用 --domain 给出域名（只写域名，不带 wss:// 和端口）；没有域名时用 --ip"
+    [[ -n $external_ip ]] || external_ip="$(detect_external_ip "$domain")"
+  fi
 
   source="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
   if [[ -n $package ]]; then
@@ -301,6 +345,7 @@ cmd_install() {
   fi
 
   env_set GORC_DOMAIN "$domain"
+  env_set GORC_CERT "$cert"
   env_set GORC_EXTERNAL_IP "$external_ip"
   if [[ -z $(env_get GORC_TURN_SECRET) ]]; then env_set GORC_TURN_SECRET "$(od -An -vtx1 -N32 /dev/urandom | tr -d ' \n')"; fi
   if $caddy; then
@@ -321,12 +366,16 @@ cmd_install() {
   install_command_and_timer
 
   if $caddy; then
-    info "等待 HTTPS 证书（最多 2 分钟）"
+    info "为 $domain 申请 HTTPS 证书（最多 2 分钟）"
     if wait_for 120 https_healthy "$domain"; then
       sync_certs || warn "没有找到证书文件，中继的 TLS 端口暂时不可用"
     else
       compose logs --no-log-prefix caddy 2>&1 | grep '"level":"error"' | tail -3 >&2 || true
-      die "HTTPS 证书没有申请下来，客户端还连不上。常见原因：云安全组没有放行 TCP 80 和 443、域名没有指到本机、大陆服务器没有备案。
+      if [[ $cert == ip ]]; then
+        die "HTTPS 证书没有申请下来，客户端还连不上。常见原因：云安全组没有放行 TCP 80 和 443、$domain 不是这台服务器的公网 IP（可用 --external-ip 指定）。
+处理好以后重新运行同一条命令即可。"
+      fi
+      die "HTTPS 证书没有申请下来，客户端还连不上。常见原因：云安全组没有放行 TCP 80 和 443、域名没有指到本机、大陆服务器没有备案（可以改用 install --ip）。
 处理好以后重新运行同一条命令即可。"
     fi
   fi

@@ -1,11 +1,29 @@
-# 信令的 TLS 入口：对外 wss://<域名>/v1/signal，转给只监听本机的信令服务（docs/02-architecture.md §7.2）。
+# 信令的 TLS 入口：对外 wss://<域名或 IP>/v1/signal，转给只监听本机的信令服务（docs/02-architecture.md §7.2）。
 # Caddy 自动申请和续期证书、转发 WebSocket 升级、保留原始 Host 头（认证签名绑定主机名，docs/03 §5.1），
 # 并丢弃客户端自带的 X-Forwarded-For，不需要另外配置。
 {
 	# host 网络下管理接口会开在宿主机的 2019 端口上，用不到就关掉；改完本文件要重启 caddy 容器。
 	admin off
+	# 用 IP 连接的客户端不发 SNI，而云服务器网卡上只有内网 IP，Caddy 对不上该用哪张证书，这里直接指定。
+	default_sni {$GORC_DOMAIN}
+}
+
+# 域名：Caddy 的默认做法，长期证书，Let's Encrypt 不可用时换 ZeroSSL。
+(cert-domain) {
+}
+
+# 公网 IP：Let's Encrypt 只给 IP 签约 6 天的短期证书，Caddy 会提前续期。
+# 不用 443 上的验证方式：它的 SNI 是 IP 的反向域名，未备案拦截会把它当成域名拦下来。
+(cert-ip) {
+	tls {
+		issuer acme {
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
 }
 
 {$GORC_DOMAIN} {
+	import cert-{$GORC_CERT:domain}
 	reverse_proxy 127.0.0.1:21880
 }

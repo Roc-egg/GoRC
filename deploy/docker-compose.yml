@@ -40,6 +40,7 @@ services:
     network_mode: host
     environment:
       GORC_DOMAIN: ${GORC_DOMAIN:?请在 .env 里填写}
+      GORC_CERT: ${GORC_CERT:-domain}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro,z
       # 证书与 ACME 账户；丢失后会重新申请，频繁重申会碰到 Let's Encrypt 的次数限制。

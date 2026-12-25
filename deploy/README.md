@@ -13,10 +13,10 @@
 ## 1. 准备
 
 1. **服务器**：1 核 1 GB 内存起，Ubuntu 22.04+ 或 Debian 12+（其他带 systemd 的发行版只要能装 Docker 也可以）。中继流量走服务器带宽，4 Mbps 的画面每小时约 1.8 GB 出站。
-2. **域名**：添加一条 A 记录指向服务器公网 IP，如 `gorc.example.com`。用 Cloudflare 时要关掉代理（灰色云朵），中继流量不能走 CDN。
+2. **域名**：添加一条 A 记录指向服务器公网 IP，如 `gorc.example.com`。用 Cloudflare 时要关掉代理（灰色云朵），中继流量不能走 CDN。没有域名也可以，直接用公网 IP，见下面的说明。
 3. **云安全组**：在云厂商控制台放行上表的端口。服务器自己的 ufw / firewalld 由脚本放行，云安全组脚本改不了。
 
-> 中国大陆的服务器，域名没有备案时 80 和 443 会被拦截，证书申请不下来。没有备案就选香港或海外的服务器。
+> 中国大陆的服务器，域名没有备案时会被云厂商拦截：证书可能碰巧申请下来，但客户端的连接会被重置。拦截认的是域名，没有备案时可以改用公网 IP（安装时用 `--ip`），或者选香港、海外的服务器。换成 80、443 以外的端口不能代替备案，云厂商同样会监测，随时可能被拦。
 
 ## 2. 安装
 
@@ -33,6 +33,14 @@ scp build/server/GoRC-*-server.tar.gz root@<服务器IP>:
 tar xzf GoRC-*-server.tar.gz
 sudo ./GoRC-*-server/deploy/gorc-server.sh install --domain gorc.example.com
 ```
+
+没有域名，或域名没有备案时，直接用公网 IP：
+
+```bash
+sudo ./GoRC-*-server/deploy/gorc-server.sh install --ip
+```
+
+证书由 Let's Encrypt 签给这个 IP，有效期约 6 天，自动续期，所以 80 端口要一直放行。下文的域名都换成这个 IP。
 
 脚本会依次核对域名解析、安装 Docker（没有时）、生成密钥、放行防火墙、启动服务、申请证书。中途失败时按提示处理，再运行同一条命令即可，密钥和设备码不会变。
 
@@ -65,8 +73,11 @@ sudo gorc-server update --package GoRC-<版本>-server.tar.gz      # 用自己�
 | 查看状态 | `sudo gorc-server status` |
 | 看日志 | `sudo gorc-server compose logs -f signal`（或 `caddy`、`turn`） |
 | 改配置 | 编辑 `/opt/gorc/deploy/.env`，再运行 `sudo gorc-server compose up -d` |
-| 换域名 | `sudo gorc-server install --domain <新域名>` |
+| 换域名，或从 IP 换成域名 | `sudo gorc-server install --domain <新域名>` |
+| 改用公网 IP，或 IP 变了 | `sudo gorc-server install --ip` |
 | 停止 / 启动 | `sudo gorc-server compose stop` / `sudo gorc-server compose up -d` |
+
+换了域名或 IP 后，客户端里填的地址也要改；设备码不变。
 
 找不到 `gorc-server` 命令时（部分发行版的 sudo 不搜索 `/usr/local/bin`），用完整路径 `/opt/gorc/deploy/gorc-server.sh`。
 
@@ -92,6 +103,7 @@ sudo rm -rf /opt/gorc /usr/local/bin/gorc-server /etc/systemd/system/gorc-certs.
 |---|---|
 | 提示域名没有解析，或解析到别的 IP | 检查 A 记录；关掉 CDN 代理；刚改的解析等几分钟 |
 | 证书申请不下来 | 安全组放行 TCP 80 和 443；大陆服务器检查备案。日志：`sudo gorc-server compose logs caddy` |
+| 装好时能连，重启客户端后连不上 | 用浏览器打开 `http://<域名>`，跳到云厂商的拦截页就是域名没有备案。改用 `sudo gorc-server install --ip`，客户端填 `wss://<公网IP>` |
 | 国内下载 Docker 失败 | 安装时加 `--docker-mirror Aliyun` |
 | 国内拉取镜像失败 | 在 `/etc/docker/daemon.json` 配置云厂商提供的 `registry-mirrors`，`sudo systemctl restart docker` 后重试 |
 | 设备在线，但连不上或一直“正在连接” | 多半是 UDP 没放行：检查安全组的 UDP 3478 和 49160–49999 |
@@ -132,7 +144,8 @@ server {
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `GORC_DOMAIN` | 必填 | 信令与中继共用的域名 |
+| `GORC_DOMAIN` | 必填 | 信令与中继共用的域名；没有域名时为公网 IP |
+| `GORC_CERT` | `domain` | 证书签给域名（`domain`）还是 IP（`ip`），要与上一项一致 |
 | `GORC_EXTERNAL_IP` | 必填 | 公网 IP；网卡上只有内网 IP 时为 `公网IP/内网IP` |
 | `GORC_TURN_SECRET` | 必填 | 信令与 coturn 共用的密钥，脚本随机生成 |
 | `COMPOSE_PROFILES` | `caddy` | 留空则不启动 Caddy |
