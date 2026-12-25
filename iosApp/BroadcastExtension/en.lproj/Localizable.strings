@@ -1,0 +1,4 @@
+"approval.title" = "%@ wants to view your screen";
+"approval.body" = "Open Go远程 to allow or decline.";
+"share.stopped" = "Screen sharing stopped.";
+"share.unavailable" = "Open Go远程 once before you start sharing your screen.";

@@ -4,6 +4,8 @@ DEVELOPMENT_TEAM_ID=
 
 PRODUCT_NAME=GoRC
 PRODUCT_BUNDLE_IDENTIFIER=com.go.rc$(TEAM_ID)
+// 主应用与屏幕广播扩展共用的钥匙串访问组（ADR-031）。
+GORC_KEYCHAIN_GROUP=com.go.rc$(TEAM_ID).shared
 
 // 与 gradle/libs.versions.toml 中的 app-versionCode / app-versionName 保持一致。
 CURRENT_PROJECT_VERSION=2

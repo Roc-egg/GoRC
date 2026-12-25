@@ -71,6 +71,8 @@ ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "kto
 ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "ktor" }
 ktor-client-js = { module = "io.ktor:ktor-client-js", version.ref = "ktor" }
 ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
+# iOS 主应用与广播扩展之间的本地连接（ADR-031），也是各 CIO 引擎的底层。
+ktor-network = { module = "io.ktor:ktor-network", version.ref = "ktor" }
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
 ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }
 # 局域网直连信令（被控端监听 /v1/lan，ADR-024），只在 core:signal 的 jvm 源集。

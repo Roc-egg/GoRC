@@ -2,18 +2,26 @@
 <!-- 默认（回退）语言为简体中文，见 ADR-019；英文在 values-en。 -->
 <resources>
     <string name="app_name">Go远程</string>
-    <string name="nav_home">远程控制</string>
+    <string name="nav_home">连接</string>
     <string name="nav_devices">设备</string>
     <string name="nav_settings">设置</string>
-    <string name="home_local_title">允许远程控制本机</string>
-    <string name="home_local_device_id">本机设备码</string>
+    <string name="home_local_name">本机 · %1$s</string>
+    <string name="home_remote_peer">对方</string>
+    <string name="home_remote_peer_named">对方 · %1$s</string>
+    <string name="home_remote_intro">输入对方首页显示的设备码或局域网地址，对方接受后就能看到画面。</string>
+    <string name="home_remote_ask_input">先填写对方的设备码或局域网地址</string>
+    <string name="home_devices_title">常用设备</string>
+    <string name="home_devices_all">全部 %1$d 台</string>
+    <string name="home_trust_offer_title">“%1$s”刚刚控制过本机</string>
+    <string name="home_trust_offer_hint">信任后，它以后不用密码、也不会先问你，就能直接控制本机。只信任你自己的设备。</string>
+    <string name="home_trust_offer_dismiss">不用了</string>
     <string name="home_local_password">临时密码</string>
     <string name="home_status_offline">未连接服务器</string>
-    <string name="home_status_online">在线 · 已连接服务器</string>
+    <string name="home_status_online">已连接服务器</string>
     <string name="home_status_connecting">正在连接服务器…</string>
-    <string name="home_status_not_configured">未配置服务器，可在设置中填写</string>
+    <string name="home_status_not_configured">未配置服务器</string>
     <string name="home_status_lan_only">仅局域网模式</string>
-    <string name="home_status_invalid_server">服务器地址不可用，请检查设置</string>
+    <string name="home_status_invalid_server">服务器地址有误</string>
     <string name="home_connect_resolving">正在查找设备…</string>
     <string name="home_connect_peer_offline">对方不在线，请确认设备码</string>
     <string name="home_connect_not_connected">未连接服务器，暂时无法发起连接</string>
@@ -23,10 +31,19 @@
     <string name="home_remote_id_invalid">设备码有误，请核对后重试</string>
     <string name="home_action_control">远程控制</string>
     <string name="home_action_view">仅查看</string>
-    <string name="home_recent_title">最近连接</string>
-    <string name="devices_lan_title">局域网设备</string>
     <string name="devices_lan_empty">正在查找同一局域网内打开了 Go远程的设备…</string>
-    <string name="devices_recent_empty">暂无连接记录</string>
+    <string name="devices_lan_none">没有发现其他设备。对方要在同一局域网内打开 Go远程，并保持屏幕亮着。</string>
+    <string name="devices_none">还没有连接过的设备。</string>
+    <string name="devices_no_match">没有符合条件的设备。</string>
+    <string name="devices_search">按名称或设备码查找</string>
+    <string name="devices_filter_all">全部</string>
+    <string name="device_passwordless">免密</string>
+    <string name="device_never_connected">还没连接过</string>
+    <string name="device_controller_only">只能控制别的设备</string>
+    <string name="device_not_controllable">不能被连接</string>
+    <string name="device_nearby_view_only">在局域网内 · 只能看画面</string>
+    <string name="home_local_name_view_only">本机 · %1$s · 别人只能看画面</string>
+    <string name="devices_controller_only_hint">这类 iPhone 的安装方式不支持共享画面，只能控制别的设备。</string>
     <string name="path_lan">局域网</string>
     <string name="path_p2p">P2P</string>
     <string name="path_relay">中继</string>
@@ -36,9 +53,10 @@
     <string name="quality_auto">自动</string>
     <string name="quality_smooth">流畅</string>
     <string name="quality_original">原画</string>
+    <string name="quality_auto_hint">按网络平衡清晰与流畅</string>
+    <string name="quality_smooth_hint">优先帧率与低延迟</string>
+    <string name="quality_original_hint">始终保持原始分辨率</string>
     <string name="settings_quality_title">画质</string>
-    <string name="settings_quality_mode">默认画质</string>
-    <string name="settings_quality_mode_hint">自动：按网络平衡清晰与流畅；流畅：优先帧率与低延迟；原画：始终保持原始分辨率。</string>
     <string name="settings_max_fps">帧率上限</string>
     <string name="settings_fps_follow">跟随屏幕</string>
     <string name="settings_codec">编码格式</string>
@@ -57,6 +75,11 @@
     <string name="settings_force_relay">强制中继</string>
     <string name="settings_force_relay_hint">向对方隐藏本机 IP 地址，延迟会增加。</string>
     <string name="settings_security_title">安全</string>
+    <string name="settings_appearance_title">外观</string>
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
     <string name="settings_require_approval">被控时需要我确认</string>
     <string name="settings_about_title">关于</string>
     <string name="settings_version">版本 %1$s</string>
@@ -73,11 +96,15 @@
     <string name="home_password_refresh">刷新</string>
     <string name="home_password_unavailable">此设备暂时不能被控</string>
     <!-- Android 被控（ADR-026） -->
+    <string name="home_sharing_on">正在共享本机屏幕</string>
+    <string name="home_sharing_on_hint">用设备码或局域网地址加临时密码就能看到画面。可以切到别的应用，共享不会断。</string>
+    <string name="home_sharing_stop">停止</string>
     <string name="home_input_off">对方只能查看，还不能操控本机</string>
     <string name="home_input_explain">开启“Go远程”无障碍服务后，对方才能点按和输入。服务只在被控会话中执行对方的操作，不读取屏幕内容。</string>
     <string name="home_input_enable">去开启</string>
     <string name="home_connect_authenticating">正在验证身份…</string>
     <string name="home_connect_awaiting_approval">等待对方接受…</string>
+    <string name="home_connect_negotiating">正在建立加密连接…</string>
     <string name="home_connect_cancel">取消</string>
     <string name="home_connect_bad_password">密码错误，请向对方确认</string>
     <string name="home_connect_locked_out">尝试次数过多，请 %1$d 分钟后再试</string>
@@ -95,11 +122,11 @@
     <string name="home_connect_insecure_page">浏览器只允许 HTTPS 网页或本机 localhost 使用加密功能，用当前地址打开时不能连接。请改用 https:// 地址打开，或使用 Go远程 客户端</string>
     <string name="connect_password_title">连接 %1$s</string>
     <string name="connect_password_label">对方的临时密码</string>
-    <string name="connect_password_hint">密码显示在对方首页“允许远程控制本机”中。</string>
+    <string name="connect_password_hint">密码显示在对方首页的“本机”卡片上。</string>
     <string name="connect_password_submit">连接</string>
     <string name="common_cancel">取消</string>
     <string name="remote_secure_established">已建立端到端加密会话</string>
-    <string name="remote_safety_number">安全码 %1$s</string>
+    <string name="safety_number_label">安全码</string>
     <string name="remote_link_connecting">正在建立连接…</string>
     <string name="remote_waiting_video">等待画面…</string>
     <string name="remote_capture_unavailable">对方没有共享画面</string>
@@ -108,22 +135,32 @@
     <string name="remote_capture_failed">对方的屏幕采集没能启动，请对方重新打开 GoRC 后再连接。</string>
     <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
     <string name="remote_stats">统计</string>
+    <string name="remote_picture_menu">画质与显示器</string>
+    <string name="remote_collapse">收起工具栏</string>
+    <string name="remote_expand">展开工具栏</string>
+    <string name="remote_stat_latency">端到端延迟</string>
+    <string name="remote_stat_round_trip">往返</string>
+    <string name="remote_stat_seconds_ago">%1$d 秒前</string>
+    <string name="remote_stat_range">最近 1 分钟</string>
+    <string name="remote_stat_picture">画面</string>
+    <string name="remote_stat_decoded">解码</string>
+    <string name="remote_stat_target">目标</string>
+    <string name="remote_stat_bitrate">码率</string>
+    <string name="remote_stat_codec">编码</string>
     <string name="remote_keyboard">键盘</string>
     <string name="remote_mode_trackpad">触控板</string>
     <string name="remote_mode_direct">直接触控</string>
     <string name="remote_special_keys">特殊按键</string>
-    <string name="remote_stats_line">%1$s · %2$s · 解码 %3$s fps · 目标 %4$s fps · %5$s Mbps</string>
-    <string name="remote_stats_pending">%1$s · 解码 %2$s fps · 等待对方报告编码参数</string>
-    <string name="remote_stats_latency">延迟 %1$s ms（P95 %2$s）· 往返 %3$s ms</string>
-    <string name="remote_stats_round_trip">往返 %1$s ms</string>
     <string name="approval_title">“%1$s”请求远程控制本机</string>
     <string name="approval_subtitle">%1$s · 设备码 %2$s</string>
-    <string name="approval_safety_number">安全码 %1$s</string>
+    <string name="approval_this_device">本机</string>
     <string name="approval_warning">如果对方自称客服、公检法或银行人员，要求你提供设备码和密码，请立即拒绝。</string>
     <string name="approval_decline">拒绝</string>
     <string name="approval_accept_countdown">接受（%1$d）</string>
     <string name="controlled_banner">正在被 %1$s 控制</string>
     <string name="controlled_disconnect">断开</string>
+    <string name="controlled_collapsed">被控中</string>
+    <string name="controlled_collapse">收起</string>
     <string name="controlled_capture_permission">对方暂时看不到画面：请在“系统设置 → 隐私与安全性 → 录屏与系统录音”（旧版 macOS 为“屏幕录制”）中允许 GoRC，然后重启应用</string>
     <string name="controlled_permission_dev_launch">当前不是从 GoRC.app 启动（开发运行）：系统把屏幕录制与辅助功能权限记在启动它的终端或 IDE 名下，要给那个程序授权，或改用打包好的 GoRC.app</string>
     <string name="controlled_capture_unsupported">本机暂不支持共享屏幕，对方看不到画面</string>
@@ -150,10 +187,10 @@
     <string name="platform_macos">macOS</string>
     <string name="platform_web">浏览器</string>
     <!-- 局域网直连与连接信息复制、粘贴（docs/01 §7.5、§8.1，ADR-024） -->
-    <string name="home_local_lan_address">局域网地址</string>
+    <string name="home_local_lan_address">局域网</string>
     <string name="home_copy_connection">复制连接信息</string>
     <string name="home_copied">已复制</string>
-    <string name="home_remote_placeholder">123 456 789 或 192.168.1.20</string>
+    <string name="home_remote_placeholder">设备码或局域网地址</string>
     <!-- 浏览器没有局域网设备列表，不说明的话首页只剩一个空输入框（docs/01 §8.1） -->
     <string name="home_web_hint_lan">浏览器不能自动发现设备，请输入对方首页显示的局域网地址</string>
     <string name="home_web_hint_server">网页经 HTTPS 打开时不能连接局域网地址，请先在设置中填写信令服务器，再输入对方的设备码</string>
@@ -167,6 +204,7 @@
     <string name="share_password">临时密码：%1$s</string>
     <string name="settings_lan_direct">允许局域网发现与直连</string>
     <string name="settings_lan_direct_hint">同一局域网内的设备可以发现本机并直接连接，不经过服务器；除信任的设备外，连接仍需临时密码。</string>
+    <string name="settings_lan_direct_hint_controller">同一局域网内的设备可以在列表里看到本机。本机不能共享画面，不接受连接。</string>
     <string name="approval_subtitle_lan">%1$s · 局域网 %2$s</string>
     <!-- 多显示器切换（docs/04 §7）：1 为主显示器，其余按桌面上从左到右 -->
     <string name="remote_displays">显示器</string>
@@ -176,7 +214,6 @@
     <string name="remote_nav_home">主页</string>
     <string name="remote_nav_recents">最近任务</string>
     <!-- 信任设备（docs/01 §7.3，ADR-027）。开关下的说明必须写清只对信任的设备生效，否则像是没有作用 -->
-    <string name="trusted_hosts_title">信任的设备</string>
     <string name="trusted_nearby">在局域网内</string>
     <string name="trusted_remove">移除</string>
     <string name="connect_password_trust_refused">对方没有信任本机，或已取消信任，需要输入密码。</string>
@@ -186,7 +223,11 @@
     <string name="settings_require_approval_hint_screen">系统每次都会另外询问是否共享屏幕，应用无法跳过。</string>
     <string name="settings_trusted_title">可以免密连接本机的设备</string>
     <string name="settings_trusted_empty">还没有。对方用密码连接时，在确认窗口里勾选“信任此设备”即可添加。</string>
-    <string name="settings_trusted_add_needs_approval">要添加新设备，先打开“被控时需要我确认”，对方用密码连接时在确认窗口里勾选“信任此设备”。</string>
+    <string name="settings_trusted_empty_unattended">还没有。对方用密码控制过本机后，会出现在下面，点“信任”即可添加。</string>
+    <string name="settings_recent_controllers_title">最近控制过本机的设备</string>
+    <string name="settings_recent_controllers_hint">信任后，它以后不用密码就能连接本机。只信任你自己的设备。</string>
+    <string name="settings_recent_controllers_blocked">正在被控制，结束后才能添加信任，以免对方自己操作。</string>
+    <string name="settings_trust">信任</string>
     <string name="settings_trusted_last">%1$s · 上次连接 %2$s</string>
     <string name="settings_trusted_revoke">取消信任</string>
 </resources>

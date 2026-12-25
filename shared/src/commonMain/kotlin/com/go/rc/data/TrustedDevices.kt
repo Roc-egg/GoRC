@@ -19,7 +19,8 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 /**
- * 信任了本机的设备：本机可以免密控制它（docs/03 §6.4）。[publicKey] 是认定它的唯一依据，其余只用来显示与找到它。
+ * 本机用密码连上过的设备，[confirmed] 时对方信任本机、可以免密控制它（docs/03 §6.4）。[publicKey] 是认定它的唯一依据，
+ * 其余只用来显示与找到它。
  */
 @Serializable
 data class TrustedHost(
@@ -33,6 +34,11 @@ data class TrustedHost(
     /** 上次直连用的局域网地址（`host[:port]`）；发现列表里没有它时先试这个。 */
     val lanAddress: String? = null,
     val lastConnectedAtMillis: Long,
+    /**
+     * 对方上次说过信任本机。为 false 时也先试免密：对方可能在会话结束后才点了信任（ADR-029），被拒绝再问密码。
+     * 界面只给 true 的标“免密”。早期记录都是对方确认过的。
+     */
+    val confirmed: Boolean = true,
 )
 
 /** 本机信任的设备：它可以免密控制本机，授权范围见 [reviewed]、[granted]（docs/03 §6.4）。 */
@@ -53,6 +59,10 @@ data class TrustedController(
 data class TrustedDevices(
     val hosts: List<TrustedHost> = emptyList(),
     val controllers: List<TrustedController> = emptyList(),
+    /**
+     * 最近控制过本机、还**没有**信任的设备，供用户事后选择信任（ADR-029）；内容与信任记录相同，但不给任何权限。
+     */
+    val recentControllers: List<TrustedController> = emptyList(),
 )
 
 /**
@@ -82,11 +92,29 @@ internal class TrustedDevicesRepository(
 
     suspend fun load(): TrustedDevices = mutex.withLock { loadLocked() }
 
+    /** 重新读取：iOS 的主应用与广播扩展共用这份记录，另一个进程可能改过（ADR-031）。 */
+    suspend fun reload(): TrustedDevices =
+        mutex.withLock {
+            loaded = false
+            loadLocked()
+        }
+
     suspend fun controller(publicKey: String): TrustedController? = load().controllers.firstOrNull { it.publicKey == publicKey }
 
     suspend fun rememberController(controller: TrustedController): Boolean =
         update { devices ->
-            devices.copy(controllers = listOf(controller) + devices.controllers.filterNot { it.publicKey == controller.publicKey })
+            devices.copy(
+                controllers = listOf(controller) + devices.controllers.filterNot { it.publicKey == controller.publicKey },
+                recentControllers = devices.recentControllers.filterNot { it.publicKey == controller.publicKey },
+            )
+        }
+
+    /** 记下刚控制过本机的设备；已经信任的不记。只留最近几台。 */
+    suspend fun noteRecentController(controller: TrustedController): Boolean =
+        update { devices ->
+            if (devices.controllers.any { it.publicKey == controller.publicKey }) return@update devices
+            val others = devices.recentControllers.filterNot { it.publicKey == controller.publicKey }
+            devices.copy(recentControllers = (listOf(controller) + others).take(MAX_RECENT_CONTROLLERS))
         }
 
     suspend fun removeController(publicKey: String): Boolean =
@@ -122,6 +150,8 @@ internal class TrustedDevicesRepository(
 
     private suspend fun update(transform: (TrustedDevices) -> TrustedDevices): Boolean =
         mutex.withLock {
+            // 改动前重新读一遍，免得用旧的内容盖掉另一个进程写下的记录。
+            loaded = false
             val current = loadLocked()
             val next = transform(current)
             if (next == current) return@withLock true
@@ -150,5 +180,8 @@ internal class TrustedDevicesRepository(
     companion object {
         const val KEY = "trusted-devices"
         private const val LOG_TAG = "trust"
+
+        /** 只为了事后能选“信任”，不是连接历史。 */
+        const val MAX_RECENT_CONTROLLERS = 5
     }
 }

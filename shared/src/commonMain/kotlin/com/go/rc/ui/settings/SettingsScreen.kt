@@ -1,34 +1,46 @@
 package com.go.rc.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -36,15 +48,31 @@ import com.go.rc.AppSettings
 import com.go.rc.BuildInfo
 import com.go.rc.EngineStatus
 import com.go.rc.SelfTestResult
+import com.go.rc.ThemeMode
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.FrameRateLimit
+import com.go.rc.core.model.QualityMode
 import com.go.rc.data.TrustedController
-import com.go.rc.ui.components.QualityModeSelector
+import com.go.rc.ui.components.AppButton
+import com.go.rc.ui.components.ButtonTone
+import com.go.rc.ui.components.ChoicePill
+import com.go.rc.ui.components.GoRcLogo
+import com.go.rc.ui.components.GradientSwitch
+import com.go.rc.ui.components.HintText
+import com.go.rc.ui.components.LabeledField
 import com.go.rc.ui.components.SectionCard
+import com.go.rc.ui.components.Segmented
+import com.go.rc.ui.components.TextAction
+import com.go.rc.ui.components.card
 import com.go.rc.ui.components.formatLocalTime
+import com.go.rc.ui.components.hint
 import com.go.rc.ui.components.label
+import com.go.rc.ui.theme.AccentGradient
+import com.go.rc.ui.theme.GoRcTheme
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.app_name
 import gorc.shared.generated.resources.settings_about_title
+import gorc.shared.generated.resources.settings_appearance_title
 import gorc.shared.generated.resources.settings_codec
 import gorc.shared.generated.resources.settings_codec_auto
 import gorc.shared.generated.resources.settings_engine_unavailable
@@ -54,14 +82,16 @@ import gorc.shared.generated.resources.settings_force_relay_hint
 import gorc.shared.generated.resources.settings_fps_follow
 import gorc.shared.generated.resources.settings_lan_direct
 import gorc.shared.generated.resources.settings_lan_direct_hint
+import gorc.shared.generated.resources.settings_lan_direct_hint_controller
 import gorc.shared.generated.resources.settings_lan_only
 import gorc.shared.generated.resources.settings_lan_only_hint
 import gorc.shared.generated.resources.settings_license
 import gorc.shared.generated.resources.settings_max_fps
 import gorc.shared.generated.resources.settings_network_title
-import gorc.shared.generated.resources.settings_quality_mode
-import gorc.shared.generated.resources.settings_quality_mode_hint
 import gorc.shared.generated.resources.settings_quality_title
+import gorc.shared.generated.resources.settings_recent_controllers_blocked
+import gorc.shared.generated.resources.settings_recent_controllers_hint
+import gorc.shared.generated.resources.settings_recent_controllers_title
 import gorc.shared.generated.resources.settings_relay_credential
 import gorc.shared.generated.resources.settings_relay_server
 import gorc.shared.generated.resources.settings_relay_server_hint
@@ -79,17 +109,24 @@ import gorc.shared.generated.resources.settings_selftest_running
 import gorc.shared.generated.resources.settings_signal_server
 import gorc.shared.generated.resources.settings_signal_server_hint
 import gorc.shared.generated.resources.settings_signal_server_hint_required
-import gorc.shared.generated.resources.settings_trusted_add_needs_approval
+import gorc.shared.generated.resources.settings_theme
+import gorc.shared.generated.resources.settings_theme_dark
+import gorc.shared.generated.resources.settings_theme_light
+import gorc.shared.generated.resources.settings_theme_system
+import gorc.shared.generated.resources.settings_trust
 import gorc.shared.generated.resources.settings_trusted_empty
+import gorc.shared.generated.resources.settings_trusted_empty_unattended
 import gorc.shared.generated.resources.settings_trusted_last
 import gorc.shared.generated.resources.settings_trusted_revoke
 import gorc.shared.generated.resources.settings_trusted_title
 import gorc.shared.generated.resources.settings_version
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.roundToInt
 
 /**
- * 设置页（docs/01-product-design.md §8.5）。[trustedControllers] 为可以免密连接本机的设备，本机不能被控时为 null，不显示“安全”分组。
+ * 设置页（docs/01-product-design.md §8.5）：宽屏左侧是分组目录，窄屏从上到下排列。[trustedControllers] 为可以免密连接本机的设备，本机不能被控时为 null，不显示“安全”分组。
  * [systemAsksForScreen]：系统每次都会另外弹窗询问是否共享屏幕（Android），在开关下说明，免得以为关掉确认就什么都不用点。
  */
 @Composable
@@ -100,36 +137,208 @@ internal fun SettingsScreen(
     onChange: (AppSettings) -> Unit,
     trustedControllers: List<TrustedController>?,
     onRevokeController: (TrustedController) -> Unit,
+    recentControllers: List<TrustedController>,
+    canTrust: Boolean,
+    onTrustController: (TrustedController) -> Unit,
     systemAsksForScreen: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()).padding(24.dp).widthIn(max = 840.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        QualitySection(settings, onChange)
-        NetworkSection(settings, onChange)
-        if (trustedControllers != null) {
-            SecuritySection(settings, onChange, trustedControllers, onRevokeController, systemAsksForScreen)
-        }
-        SectionCard(title = stringResource(Res.string.settings_about_title)) {
-            Text(stringResource(Res.string.settings_version, BuildInfo.VERSION_NAME))
-            when (engine) {
-                is EngineStatus.Loaded -> {
-                    Text(stringResource(Res.string.settings_engine_version, engine.version))
-                    SelfTestRow(onRunSelfTest)
+    val groups = SettingsGroup.entries.filter { it != SettingsGroup.SECURITY || trustedControllers != null }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    // 各分组在滚动内容里的纵向位置：点左侧目录滚过去，滚动时目录跟着高亮。
+    val tops = remember { mutableStateMapOf<SettingsGroup, Int>() }
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= SideListWidth
+        Row(
+            modifier = Modifier.widthIn(max = 1040.dp).fillMaxSize().padding(horizontal = if (wide) 24.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            if (wide) {
+                val current by remember(groups) {
+                    derivedStateOf {
+                        // 滚到底时最后一组可能到不了顶部，直接算它是当前分组。
+                        if (scroll.value > 0 && scroll.value == scroll.maxValue) {
+                            groups.last()
+                        } else {
+                            groups.lastOrNull { (tops[it] ?: 0) <= scroll.value + GROUP_SNAP_PX } ?: groups.first()
+                        }
+                    }
                 }
+                GroupList(groups, current) { group -> scope.launch { scroll.animateScrollTo(tops[group] ?: 0) } }
+            }
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(scroll).padding(top = 6.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                groups.forEach { group ->
+                    Box(modifier = Modifier.onPlaced { tops[group] = it.positionInParent().y.roundToInt() }) {
+                        when (group) {
+                            SettingsGroup.QUALITY -> {
+                                QualitySection(settings, onChange, wide)
+                            }
 
-                EngineStatus.Unavailable -> {
-                    Text(stringResource(Res.string.settings_engine_unavailable), color = MaterialTheme.colorScheme.error)
-                }
+                            SettingsGroup.NETWORK -> {
+                                NetworkSection(settings, onChange, canBeControlled = trustedControllers != null)
+                            }
 
-                EngineStatus.NotApplicable -> {
-                    // 浏览器没有原生引擎，不显示这一行。
+                            SettingsGroup.SECURITY -> {
+                                SecuritySection(
+                                    settings,
+                                    onChange,
+                                    trustedControllers.orEmpty(),
+                                    onRevokeController,
+                                    recentControllers,
+                                    canTrust,
+                                    onTrustController,
+                                    systemAsksForScreen,
+                                )
+                            }
+
+                            SettingsGroup.APPEARANCE -> {
+                                AppearanceSection(settings, onChange)
+                            }
+
+                            SettingsGroup.ABOUT -> {
+                                AboutSection(engine, onRunSelfTest)
+                            }
+                        }
+                    }
                 }
             }
-            Text(stringResource(Res.string.settings_license), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/** 设置的分组，顺序就是页面上的顺序。 */
+private enum class SettingsGroup(
+    val title: StringResource,
+) {
+    QUALITY(Res.string.settings_quality_title),
+    NETWORK(Res.string.settings_network_title),
+    SECURITY(Res.string.settings_security_title),
+    APPEARANCE(Res.string.settings_appearance_title),
+    ABOUT(Res.string.settings_about_title),
+}
+
+/** 左侧放得下目录的最小宽度。 */
+private val SideListWidth = 760.dp
+
+/** 分组标题离顶部还有这么多像素时就算进入该分组。 */
+private const val GROUP_SNAP_PX = 48
+
+@Composable
+private fun GroupList(
+    groups: List<SettingsGroup>,
+    current: SettingsGroup,
+    onSelect: (SettingsGroup) -> Unit,
+) {
+    Column(modifier = Modifier.width(148.dp).padding(top = 34.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        groups.forEach { group ->
+            val selected = group == current
+            val shape = RoundedCornerShape(14.dp)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            when {
+                                !selected -> Modifier
+
+                                // 深色下卡片与页面底色太接近，看不出选中。
+                                GoRcTheme.palette.dark -> Modifier.background(MaterialTheme.colorScheme.surfaceVariant, shape)
+
+                                else -> Modifier.card(shape)
+                            },
+                        ).clip(shape)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(group) })
+                        .heightIn(min = 40.dp)
+                        .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    stringResource(group.title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSection(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+) {
+    SectionCard(title = stringResource(Res.string.settings_appearance_title)) {
+        OptionRow(stringResource(Res.string.settings_theme)) {
+            val names =
+                ThemeMode.entries.map {
+                    stringResource(
+                        when (it) {
+                            ThemeMode.SYSTEM -> Res.string.settings_theme_system
+                            ThemeMode.LIGHT -> Res.string.settings_theme_light
+                            ThemeMode.DARK -> Res.string.settings_theme_dark
+                        },
+                    )
+                }
+            Segmented(names, settings.themeMode.ordinal, { onChange(settings.copy(themeMode = ThemeMode.entries[it])) })
+        }
+    }
+}
+
+@Composable
+private fun AboutSection(
+    engine: EngineStatus,
+    onRunSelfTest: suspend () -> SelfTestResult,
+) {
+    SectionCard(title = stringResource(Res.string.settings_about_title)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            GoRcLogo(size = 44.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(Res.string.app_name), style = MaterialTheme.typography.titleSmall)
+                HintText(stringResource(Res.string.settings_version, BuildInfo.VERSION_NAME))
+                if (engine is EngineStatus.Loaded) HintText(stringResource(Res.string.settings_engine_version, engine.version))
+            }
+        }
+        when (engine) {
+            is EngineStatus.Loaded -> {
+                SelfTestRow(onRunSelfTest)
+            }
+
+            EngineStatus.Unavailable -> {
+                Text(
+                    stringResource(Res.string.settings_engine_unavailable),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            EngineStatus.NotApplicable -> {
+                // 浏览器没有原生引擎，也就没有自检。
+            }
+        }
+        HintText(stringResource(Res.string.settings_license))
+    }
+}
+
+/** 一行一个设置：左边名称，右边选项；放不下时选项换到下一行。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OptionRow(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = 16.dp))
+        content()
     }
 }
 
@@ -139,6 +348,9 @@ private fun SecuritySection(
     onChange: (AppSettings) -> Unit,
     trustedControllers: List<TrustedController>,
     onRevoke: (TrustedController) -> Unit,
+    recentControllers: List<TrustedController>,
+    canTrust: Boolean,
+    onTrust: (TrustedController) -> Unit,
     systemAsksForScreen: Boolean,
 ) {
     SectionCard(title = stringResource(Res.string.settings_security_title)) {
@@ -148,24 +360,45 @@ private fun SecuritySection(
             checked = settings.requireApproval,
             onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
         )
-        if (systemAsksForScreen) Hint(stringResource(Res.string.settings_require_approval_hint_screen))
+        if (systemAsksForScreen) HintText(stringResource(Res.string.settings_require_approval_hint_screen))
         Text(stringResource(Res.string.settings_trusted_title), style = MaterialTheme.typography.labelLarge)
-        // 信任只能在确认窗口里建立，关闭确认后没有这个窗口，要说明怎么添加（docs/01 §7.3）。
-        if (!settings.requireApproval) {
-            Hint(stringResource(Res.string.settings_trusted_add_needs_approval))
-        } else if (trustedControllers.isEmpty()) {
-            Hint(stringResource(Res.string.settings_trusted_empty))
+        if (trustedControllers.isEmpty()) {
+            // 关闭确认后没有窗口可以勾选，信任要在会话结束后选（ADR-029）。
+            val hint = if (settings.requireApproval) Res.string.settings_trusted_empty else Res.string.settings_trusted_empty_unattended
+            HintText(stringResource(hint))
         }
         trustedControllers.forEach { controller ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(controller.name, style = MaterialTheme.typography.bodyLarge)
-                    val platform = stringResource(controller.platform.label)
-                    Hint(stringResource(Res.string.settings_trusted_last, platform, formatLocalTime(controller.lastConnectedAtMillis)))
+            ControllerRow(controller) { TextAction(stringResource(Res.string.settings_trusted_revoke), onClick = { onRevoke(controller) }) }
+        }
+        if (recentControllers.isNotEmpty()) {
+            Text(stringResource(Res.string.settings_recent_controllers_title), style = MaterialTheme.typography.labelLarge)
+            HintText(
+                stringResource(
+                    if (canTrust) Res.string.settings_recent_controllers_hint else Res.string.settings_recent_controllers_blocked,
+                ),
+            )
+            recentControllers.forEach { controller ->
+                ControllerRow(controller) {
+                    TextAction(stringResource(Res.string.settings_trust), enabled = canTrust, onClick = { onTrust(controller) })
                 }
-                TextButton(onClick = { onRevoke(controller) }) { Text(stringResource(Res.string.settings_trusted_revoke)) }
             }
         }
+    }
+}
+
+/** 一台控制过本机的设备：名称、平台与上次连接的时间，右侧是操作。 */
+@Composable
+private fun ControllerRow(
+    controller: TrustedController,
+    action: @Composable () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(controller.name, style = MaterialTheme.typography.bodyLarge)
+            val platform = stringResource(controller.platform.label)
+            HintText(stringResource(Res.string.settings_trusted_last, platform, formatLocalTime(controller.lastConnectedAtMillis)))
+        }
+        action()
     }
 }
 
@@ -174,43 +407,76 @@ private fun SecuritySection(
 private fun QualitySection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
+    wide: Boolean,
 ) {
     SectionCard(title = stringResource(Res.string.settings_quality_title)) {
-        Text(stringResource(Res.string.settings_quality_mode), style = MaterialTheme.typography.labelLarge)
-        QualityModeSelector(selected = settings.qualityMode, onSelect = { onChange(settings.copy(qualityMode = it)) })
-        Hint(stringResource(Res.string.settings_quality_mode_hint))
-
-        Text(stringResource(Res.string.settings_max_fps), style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FrameRateLimit.OPTIONS.forEach { fps ->
-                FilterChip(
-                    selected = settings.maxFps == fps,
-                    onClick = { onChange(settings.copy(maxFps = fps)) },
-                    label = {
-                        Text(if (fps == FrameRateLimit.FOLLOW_DISPLAY) stringResource(Res.string.settings_fps_follow) else "$fps")
-                    },
-                )
+        val options: @Composable (Modifier) -> Unit = { itemModifier ->
+            QualityMode.entries.forEach { mode ->
+                QualityOption(mode, selected = settings.qualityMode == mode, { onChange(settings.copy(qualityMode = mode)) }, itemModifier)
             }
         }
-
-        Text(stringResource(Res.string.settings_codec), style = MaterialTheme.typography.labelLarge)
-        SingleChoiceSegmentedButtonRow {
-            CodecPreference.entries.forEachIndexed { index, preference ->
-                SegmentedButton(
-                    selected = settings.codecPreference == preference,
-                    onClick = { onChange(settings.copy(codecPreference = preference)) },
-                    shape = SegmentedButtonDefaults.itemShape(index, CodecPreference.entries.size),
-                ) {
-                    Text(
-                        when (preference) {
-                            CodecPreference.AUTO -> stringResource(Res.string.settings_codec_auto)
-                            CodecPreference.H265 -> "H.265"
-                            CodecPreference.H264 -> "H.264"
-                        },
+        if (wide) {
+            Row(
+                modifier = Modifier.height(IntrinsicSize.Min).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) { options(Modifier.weight(1f).fillMaxHeight()) }
+        } else {
+            Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options(Modifier.fillMaxWidth())
+            }
+        }
+        OptionRow(stringResource(Res.string.settings_max_fps)) {
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FrameRateLimit.OPTIONS.forEach { fps ->
+                    ChoicePill(
+                        text = if (fps == FrameRateLimit.FOLLOW_DISPLAY) stringResource(Res.string.settings_fps_follow) else "$fps",
+                        selected = settings.maxFps == fps,
+                        onClick = { onChange(settings.copy(maxFps = fps)) },
                     )
                 }
             }
         }
+        OptionRow(stringResource(Res.string.settings_codec)) {
+            val names =
+                CodecPreference.entries.map {
+                    when (it) {
+                        CodecPreference.AUTO -> stringResource(Res.string.settings_codec_auto)
+                        CodecPreference.H265 -> "H.265"
+                        CodecPreference.H264 -> "H.264"
+                    }
+                }
+            Segmented(names, settings.codecPreference.ordinal, { onChange(settings.copy(codecPreference = CodecPreference.entries[it])) })
+        }
+    }
+}
+
+/** 一个画质档位：名称与一句话说明，选中的用渐变。 */
+@Composable
+private fun QualityOption(
+    mode: QualityMode,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier,
+) {
+    Column(
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(18.dp))
+                .then(if (selected) Modifier.background(AccentGradient) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant))
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            stringResource(mode.label),
+            style = MaterialTheme.typography.titleSmall,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+        )
+        HintText(stringResource(mode.hint), color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -218,6 +484,7 @@ private fun QualitySection(
 private fun NetworkSection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
+    canBeControlled: Boolean,
 ) {
     // 官方域名未定时 gorc.defaultSignalServer 留空（ADR-020），“留空用默认服务器”的提示就不成立，改为要求填写。
     val signalServerHint =
@@ -227,40 +494,36 @@ private fun NetworkSection(
             Res.string.settings_signal_server_hint
         }
     SectionCard(title = stringResource(Res.string.settings_network_title)) {
-        OutlinedTextField(
+        LabeledField(
             value = settings.signalServer,
             onValueChange = { onChange(settings.copy(signalServer = it.trim())) },
-            label = { Text(stringResource(Res.string.settings_signal_server)) },
-            supportingText = { Text(stringResource(signalServerHint)) },
-            singleLine = true,
+            label = stringResource(Res.string.settings_signal_server),
+            hint = stringResource(signalServerHint),
             enabled = !settings.lanOnly,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        LabeledField(
             value = settings.relayServer,
             onValueChange = { onChange(settings.copy(relayServer = it.trim())) },
-            label = { Text(stringResource(Res.string.settings_relay_server)) },
-            placeholder = { Text(stringResource(Res.string.settings_relay_server_hint)) },
-            supportingText = { Text(stringResource(Res.string.settings_relay_server_hint_own)) },
-            singleLine = true,
+            label = stringResource(Res.string.settings_relay_server),
+            placeholder = stringResource(Res.string.settings_relay_server_hint),
+            hint = stringResource(Res.string.settings_relay_server_hint_own),
             enabled = !settings.lanOnly,
             modifier = Modifier.fillMaxWidth(),
         )
         if (settings.relayServer.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
+                LabeledField(
                     value = settings.relayUsername,
                     onValueChange = { onChange(settings.copy(relayUsername = it.trim())) },
-                    label = { Text(stringResource(Res.string.settings_relay_username)) },
-                    singleLine = true,
+                    label = stringResource(Res.string.settings_relay_username),
                     enabled = !settings.lanOnly,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = settings.relayCredential,
                     onValueChange = { onChange(settings.copy(relayCredential = it)) },
-                    label = { Text(stringResource(Res.string.settings_relay_credential)) },
-                    singleLine = true,
+                    label = stringResource(Res.string.settings_relay_credential),
                     enabled = !settings.lanOnly,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -276,7 +539,10 @@ private fun NetworkSection(
         )
         SwitchRow(
             title = stringResource(Res.string.settings_lan_direct),
-            hint = stringResource(Res.string.settings_lan_direct_hint),
+            hint =
+                stringResource(
+                    if (canBeControlled) Res.string.settings_lan_direct_hint else Res.string.settings_lan_direct_hint_controller,
+                ),
             checked = settings.lanDirect,
             onCheckedChange = { onChange(settings.copy(lanDirect = it)) },
         )
@@ -301,15 +567,10 @@ private fun SwitchRow(
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            hint?.let { Hint(it) }
+            hint?.let { HintText(it) }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        GradientSwitch(checked = checked, onCheckedChange = onCheckedChange, label = title, enabled = enabled)
     }
-}
-
-@Composable
-private fun Hint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 网络诊断：连接自检（docs/01 §8.5）。结果只在本页显示，不持久化。 */
@@ -319,7 +580,10 @@ private fun SelfTestRow(run: suspend () -> SelfTestResult) {
     var running by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<SelfTestResult?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(
+        AppButton(
+            text = stringResource(Res.string.settings_selftest_action),
+            tone = ButtonTone.SOFT,
+            height = 40.dp,
             enabled = !running,
             onClick = {
                 running = true
@@ -328,25 +592,23 @@ private fun SelfTestRow(run: suspend () -> SelfTestResult) {
                     running = false
                 }
             },
-        ) {
-            Text(stringResource(Res.string.settings_selftest_action))
-        }
+        )
         val current = result
         when {
             running -> {
-                Text(stringResource(Res.string.settings_selftest_running), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HintText(stringResource(Res.string.settings_selftest_running))
             }
 
             current is SelfTestResult.Passed -> {
-                Text(stringResource(Res.string.settings_selftest_passed, current.elapsedMillis))
+                HintText(stringResource(Res.string.settings_selftest_passed, current.elapsedMillis))
             }
 
             current is SelfTestResult.Failed -> {
-                Text(stringResource(Res.string.settings_selftest_failed, current.code), color = MaterialTheme.colorScheme.error)
+                HintText(stringResource(Res.string.settings_selftest_failed, current.code), color = MaterialTheme.colorScheme.error)
             }
 
             else -> {
-                Text(stringResource(Res.string.settings_selftest_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HintText(stringResource(Res.string.settings_selftest_hint))
             }
         }
     }

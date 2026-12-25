@@ -21,6 +21,10 @@
       {
         // 判断当前网络类型，用于选择局域网直连或公网链路。
         "name": "ohos.permission.GET_NETWORK_INFO"
+      },
+      {
+        // 共享屏幕时切到别的应用，画面与连接要继续（ADR-031）。
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
       }
     ],
     "abilities": [
@@ -33,6 +37,10 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        // 录屏退后台用“录制”类型的长时任务；没有采集声音，也不申请麦克风权限。
+        "backgroundModes": [
+          "audioRecording"
+        ],
         "orientation": "auto_rotation_restricted",
         "skills": [
           {

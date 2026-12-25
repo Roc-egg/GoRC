@@ -1,4 +1,8 @@
 // C API 入口：对端连接、数据通道与视频（engine.h）。参数校验与异常拦截在这里，C++ 异常不得穿过 C 边界。
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -188,6 +192,32 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out) {
 
 GORC_API int gorc_screen_capture_permission(int request) {
     return guarded("查询屏幕采集权限", [&] { return gorc::video::screenCapturePermission(request != 0); });
+}
+
+GORC_API int gorc_screen_capture_stop(void) {
+#if defined(__OHOS__)
+    return guarded("结束屏幕共享", [] { return gorc::video::stopScreenCapture(); });
+#else
+    return GORC_ERR_NOT_SUPPORTED;
+#endif
+}
+
+GORC_API int gorc_screen_feed_set_state([[maybe_unused]] int state) {
+#if defined(__APPLE__) && TARGET_OS_IOS
+    if (state < GORC_SCREEN_FEED_NONE || state > GORC_SCREEN_FEED_ACTIVE) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("设置屏幕画面来源", [&] { return gorc::video::setScreenFeedState(state); });
+#else
+    return GORC_ERR_NOT_SUPPORTED;
+#endif
+}
+
+GORC_API int gorc_screen_frame_submit([[maybe_unused]] void *pixel_buffer, [[maybe_unused]] int orientation) {
+#if defined(__APPLE__) && TARGET_OS_IOS
+    if (pixel_buffer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("送入屏幕画面", [&] { return gorc::video::submitScreenFrame(pixel_buffer, orientation); });
+#else
+    return GORC_ERR_NOT_SUPPORTED;
+#endif
 }
 
 GORC_API int gorc_video_sender_set_target(gorc_peer *peer, int max_long_side, int fps, int bitrate_kbps) {

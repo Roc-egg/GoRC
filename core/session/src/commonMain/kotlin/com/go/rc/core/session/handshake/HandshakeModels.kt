@@ -24,8 +24,11 @@ data class HandshakeTimeouts(
     val stepMillis: Long = 15_000,
     /** 被控端确认窗口：30 秒无操作视为拒绝（docs/01 §7.3）。 */
     val approvalMillis: Long = 30_000,
-    /** 主控端等待对方点击接受：比确认窗口多留一点，让被控端先超时并回 reject。 */
-    val awaitApprovalMillis: Long = 40_000,
+    /**
+     * 主控端等待对方点击接受：比确认窗口多留一点，让被控端先超时并回 reject。iOS 27 以下在用户接受之后还要等系统的
+     * 广播窗口与倒计时（ADR-032），也算在里面。
+     */
+    val awaitApprovalMillis: Long = 80_000,
 )
 
 /** 主控端握手进度，对应 [com.go.rc.core.session.SessionState] 的 Authenticating / AwaitingApproval。 */
@@ -53,6 +56,8 @@ sealed interface HandshakeOutcome {
         val reason: CloseReason,
         val rejectReason: RejectReason? = null,
         val retryAfterSeconds: Int? = null,
+        /** 对方已同意、换了一个进程接手会话，应当免密重连（[com.go.rc.core.protocol.PeerMessage.Reject.movedTo]）。 */
+        val movedTo: Int? = null,
     ) : HandshakeOutcome
 }
 

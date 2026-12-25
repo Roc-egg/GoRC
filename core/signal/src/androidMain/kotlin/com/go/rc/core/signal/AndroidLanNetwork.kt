@@ -3,12 +3,14 @@ package com.go.rc.core.signal
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import com.go.rc.core.log.Logger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.ArrayDeque
 
@@ -192,8 +194,7 @@ class AndroidLanNetwork(
                 ) = finish()
 
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    @Suppress("DEPRECATION")
-                    val host = info.host?.hostAddress
+                    val host = reachableAddress(info)
                     val txt = info.attributes.mapValues { (_, value) -> value?.decodeToString().orEmpty() }
                     val device = host?.let { LanTxt.decode(txt, it, info.port) }
                     synchronized(lock) {
@@ -206,6 +207,16 @@ class AndroidLanNetwork(
                 }
             },
         )
+    }
+
+    /** Android 14 起能拿到对方报出的全部地址，更早的版本只有系统挑的一个。 */
+    private fun reachableAddress(info: NsdServiceInfo): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            return info.host?.hostAddress
+        }
+        val addresses = info.hostAddresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+        return preferSameSubnet(addresses, lanInterfaceAddresses().mapNotNull { it.hostAddress })
     }
 
     private fun finish() {

@@ -1,20 +1,9 @@
 package com.go.rc
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,64 +16,60 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.go.rc.controlled.SharingApproval
+import com.go.rc.controlled.SharingCommand
+import com.go.rc.controlled.SharingProcess
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
 import com.go.rc.core.protocol.RejectReason
 import com.go.rc.core.session.CloseReason
+import com.go.rc.core.session.handshake.Approval
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
 import com.go.rc.data.TrustedHost
+import com.go.rc.ui.components.label
 import com.go.rc.ui.connect.PasswordDialog
 import com.go.rc.ui.controlled.ApprovalDialog
 import com.go.rc.ui.controlled.ControlledBanner
+import com.go.rc.ui.devices.DeviceEntry
 import com.go.rc.ui.devices.DevicesScreen
+import com.go.rc.ui.devices.mergeDevices
+import com.go.rc.ui.home.HomeActions
 import com.go.rc.ui.home.HomeScreen
 import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.connectHint
 import com.go.rc.ui.remote.RemoteScreen
+import com.go.rc.ui.remote.touchRemote
 import com.go.rc.ui.settings.SettingsScreen
+import com.go.rc.ui.shell.AppShell
+import com.go.rc.ui.shell.Destination
 import com.go.rc.ui.theme.GoRcTheme
-import gorc.shared.generated.resources.Res
-import gorc.shared.generated.resources.ic_nav_devices
-import gorc.shared.generated.resources.ic_nav_remote
-import gorc.shared.generated.resources.ic_nav_settings
-import gorc.shared.generated.resources.nav_devices
-import gorc.shared.generated.resources.nav_home
-import gorc.shared.generated.resources.nav_settings
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
-import org.jetbrains.compose.resources.DrawableResource
-import org.jetbrains.compose.resources.StringResource
-import org.jetbrains.compose.resources.painterResource
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
-
-/** 一级页面。 */
-private enum class Destination(
-    val label: StringResource,
-    val icon: DrawableResource,
-) {
-    HOME(Res.string.nav_home, Res.drawable.ic_nav_remote),
-    DEVICES(Res.string.nav_devices, Res.drawable.ic_nav_devices),
-    SETTINGS(Res.string.nav_settings, Res.drawable.ic_nav_settings),
-}
-
-/** 宽度达到该值时改用侧边导航栏（Material 3 的 Expanded 断点）。 */
-private val ExpandedWidth = 840.dp
 
 /** 设置连续改动（如逐字输入服务器地址）时，停顿这么久才写盘一次。 */
 private const val SETTINGS_SAVE_DEBOUNCE_MILLIS = 300L
 
 /** 服务器地址或“仅局域网”改动后，停顿这么久才重连，逐字输入地址时不必每个字符都发起连接。 */
 private const val SIGNAL_APPLY_DEBOUNCE_MILLIS = 800L
+
+/** 握手完成后最多在首页等媒体连接这么久；连上了立即切到会话页，不会为了动画多等。 */
+private const val HANDOFF_MILLIS = 1_500L
 
 /**
  * 六端共享的应用根界面；各平台宿主只负责创建窗口，并把平台与应用目录通过 [environment] 传进来。
@@ -97,13 +82,25 @@ fun App(
 ) {
     val services = remember(environment) { AppServices(environment) }
     DisposableEffect(services) { onDispose { services.close() } }
+    // iOS 的广播扩展接手后，它的设备码、密码与确认请求都显示在这里（ADR-032）。
+    val sharingProcess = environment.sharingProcess
+    val sharing = sharingProcess?.status?.collectAsState()?.value
+    val handingOver = sharingProcess?.handingOver?.collectAsState()?.value == true
     val canBeControlled = services.canBeControlled
     val controlledHost = environment.controlledHost
     val inputEnabled = controlledHost?.inputEnabled?.collectAsState()?.value ?: true
+    // 浏览器没有局域网发现，设备列表空着时不能说“正在查找”。
+    val discoversLan = environment.platform != DevicePlatform.WEB
 
-    GoRcTheme(fontFamily = fontFamily) {
+    var settings by remember { mutableStateOf(AppSettings()) }
+    val dark =
+        when (settings.themeMode) {
+            ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        }
+    GoRcTheme(darkTheme = dark, fontFamily = fontFamily) {
         var destination by remember { mutableStateOf(Destination.HOME) }
-        var settings by remember { mutableStateOf(AppSettings()) }
         var settingsLoaded by remember { mutableStateOf(false) }
         var recentConnections by remember { mutableStateOf(emptyList<RecentConnection>()) }
         var session by remember { mutableStateOf<RemoteSession?>(null) }
@@ -119,6 +116,7 @@ fun App(
             if (!settingsLoaded) return@LaunchedEffect
             delay(SETTINGS_SAVE_DEBOUNCE_MILLIS)
             services.settings.save(settings)
+            sharingProcess?.send(SharingCommand.Reload)
         }
         // 设置读完后立即连接信令服务器；之后的改动停顿一会儿再生效。
         var signalApplied by remember { mutableStateOf(false) }
@@ -128,9 +126,12 @@ fun App(
             services.applySignalSettings(settings)
             signalApplied = true
         }
-        val localStatus by services.localDeviceStatus.collectAsState()
-        val temporaryPassword by services.temporaryPassword.collectAsState()
-        val pendingApproval by services.pendingApproval.collectAsState()
+        val ownStatus by services.localDeviceStatus.collectAsState()
+        val ownPassword by services.temporaryPassword.collectAsState()
+        val ownApproval by services.pendingApproval.collectAsState()
+        val localStatus = remember(sharing, ownStatus) { sharing?.toLocalStatus() ?: ownStatus }
+        val temporaryPassword = if (sharing != null) sharing.password else ownPassword
+        val pendingApproval = sharing?.approval?.let { rememberSharingApproval(it, sharingProcess) } ?: ownApproval
         val controlledSession by services.controlledSession.collectAsState()
         val controlledLink by services.controlledLink.collectAsState()
         // 没有连接时的状态：不能发起连接的网页一直显示原因，改动输入框也不清掉。
@@ -142,14 +143,25 @@ fun App(
         LaunchedEffect(services, settings.lanDirect, settingsLoaded) {
             if (settingsLoaded) services.applyLanSettings(settings)
         }
+        val yielding = sharing != null && !handingOver
+        LaunchedEffect(services, yielding, settingsLoaded) {
+            if (settingsLoaded) services.yieldToSharing(yielding, settings)
+        }
         // “被控时需要我确认”（docs/03 §8）；设置读完之前按“需要确认”处理。
         LaunchedEffect(services, settings.requireApproval, settingsLoaded) {
             if (settingsLoaded) services.applySecuritySettings(settings)
         }
-        val lanDevices by services.lanDevices.collectAsState()
+        val visibleDevices by services.lanDevices.collectAsState()
+        // 只作主控端的设备只在列表里显示；找地址、认设备时都不考虑它们，否则会去连一个没有监听的端口。
+        val lanDevices = remember(visibleDevices) { visibleDevices.filter { it.controllable } }
         val trustedDevices by services.trustedDevices.collectAsState()
+        val trustOffer by services.trustOffer.collectAsState()
         var remoteDraft by remember { mutableStateOf(RemoteDraft()) }
         val scope = rememberCoroutineScope()
+        val devices =
+            remember(trustedDevices.hosts, visibleDevices, recentConnections) {
+                mergeDevices(trustedDevices.hosts, visibleDevices, recentConnections)
+            }
         // 握手在后台线程回调进度，切回界面协程再改状态。
         val onStage: (HandshakeStage) -> Unit = { stage ->
             scope.launch {
@@ -175,10 +187,11 @@ fun App(
             }
         }
         // 免密连接的结果：对方已经取消了信任（或装的是不支持免密的旧版本）时改问密码，其余与口令连接相同。
-        val finishTrusted: (ConnectRequest, Route, HandshakeOutcome) -> ConnectStatus = { request, route, outcome ->
+        val finishTrusted: (ConnectRequest, Route, TrustedHost, HandshakeOutcome) -> ConnectStatus = { request, route, host, outcome ->
             val refused = (outcome as? HandshakeOutcome.Failed)?.rejectReason
             if (refused == RejectReason.NOT_TRUSTED || refused == RejectReason.NOT_ALLOWED) {
-                passwordPrompt = PasswordPrompt(request, route, trustRefused = true)
+                // 对方从没说过信任本机时只是试一下，不提“取消了信任”。
+                passwordPrompt = PasswordPrompt(request, route, trustRefused = host.confirmed)
                 ConnectStatus.Idle
             } else {
                 finish(request, outcome)
@@ -208,6 +221,7 @@ fun App(
                             finishTrusted(
                                 request,
                                 Route.Relay(deviceId, publicKey),
+                                trustedHost,
                                 services.connect(deviceId, publicKey, Credential.Trusted(trustedHost), request.viewOnly, onStage),
                             )
                         }
@@ -261,7 +275,7 @@ fun App(
                 }
             when {
                 direct != null -> {
-                    finishTrusted(request, direct.first, direct.second)
+                    finishTrusted(request, direct.first, host, direct.second)
                 }
 
                 deviceId != null -> {
@@ -275,7 +289,7 @@ fun App(
             }
         }
         val connect: (ConnectRequest) -> Unit = connect@{ request ->
-            if (connectStatus.inProgress) return@connect
+            if (connectStatus.inProgress || session != null) return@connect
             if (!environment.secureContext) {
                 connectStatus = ConnectStatus.InsecurePage
                 return@connect
@@ -364,13 +378,50 @@ fun App(
                         }
                 }
         }
+        val activeSession = session
+        val endSession: () -> Unit = {
+            session = null
+            activeSession?.let { scope.launch { it.secure.close() } }
+        }
         val cancelConnect: () -> Unit = {
             connectJob?.cancel()
             connectJob = null
             connectStatus = ConnectStatus.Idle
+            endSession()
         }
-
-        val activeSession = session
+        // 在列表里选中一台设备：填进输入框（失败后可以直接再点“远程控制”），然后发起连接，进度在首页看。
+        val openDevice: (DeviceEntry, Boolean) -> Unit = { entry, viewOnly ->
+            if (entry.controllable && !connectStatus.inProgress && activeSession == null) {
+                destination = Destination.HOME
+                remoteDraft = RemoteDraft.forDevice(entry)
+                remoteDraft.target()?.let { connect(ConnectRequest(it, viewOnly || entry.viewOnly)) }
+            }
+        }
+        // 握手完成后先留在首页，等媒体连接建好再切到会话页，连接过程在同一个画面里走完；迟迟连不上时也切过去，
+        // 会话页会显示安全码与原因。
+        var sessionVisible by remember(activeSession) { mutableStateOf(false) }
+        LaunchedEffect(activeSession) {
+            val link = activeSession?.link
+            if (link != null) withTimeoutOrNull(HANDOFF_MILLIS) { link.state.first { it !is LinkState.Connecting } }
+            sessionVisible = activeSession != null
+        }
+        // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
+        LaunchedEffect(activeSession) {
+            val remote = activeSession ?: return@LaunchedEffect
+            val deviceId = remote.knownDeviceId() ?: return@LaunchedEffect
+            val path =
+                remote.link
+                    ?.state
+                    ?.mapNotNull { (it as? LinkState.Connected)?.path }
+                    ?.first() ?: return@LaunchedEffect
+            val peer = remote.secure.peer
+            val name = peer.name.take(MAX_TRUSTED_NAME_LENGTH)
+            recentConnections = services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
+        }
+        // 触屏的会话页是全黑的，系统栏图标要用浅色。
+        val blackout = activeSession != null && sessionVisible && touchRemote
+        val followsSystem = settings.themeMode == ThemeMode.SYSTEM && !blackout
+        LaunchedEffect(dark, blackout, followsSystem) { environment.onAppearanceChange?.invoke(dark || blackout, followsSystem) }
         // 会话中切换画质（docs/01 §6.3）：档位、帧率上限或编码偏好变化时发给被控端，进入会话时先发一次。
         LaunchedEffect(activeSession?.link, settings.qualityMode, settings.maxFps, settings.codecPreference) {
             activeSession?.link?.setQuality(settings.qualityMode, settings.maxFps, settings.codecPreference)
@@ -389,86 +440,120 @@ fun App(
                     peerName = controlled.peer.name,
                     link = controlledLink,
                     developmentLaunch = environment.developmentLaunch,
-                    host = controlledHost,
+                    host = environment.screenShareHost,
+                    inputHost = controlledHost,
                     onDisconnect = { scope.launch { controlled.close() } },
+                    startInset = environment.windowControlsWidth.dp,
+                )
+            }
+            sharing?.peerName?.let { peer ->
+                ControlledBanner(
+                    peer,
+                    link = null,
+                    developmentLaunch = false,
+                    onDisconnect = { sharingProcess.send(SharingCommand.Disconnect) },
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
-                if (activeSession != null) {
+                if (activeSession != null && sessionVisible) {
                     RemoteScreen(
-                        request = activeSession.request,
+                        peerName =
+                            activeSession.secure.peer.name
+                                .ifBlank { activeSession.request.target.label },
                         safetyNumber = activeSession.secure.safetyNumber,
                         remotePlatform = activeSession.secure.peer.platform,
                         viewOnly = SessionPermission.CONTROL_INPUT !in activeSession.secure.granted,
                         link = activeSession.link,
                         qualityMode = settings.qualityMode,
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
-                        onDisconnect = {
-                            session = null
-                            scope.launch { activeSession.secure.close() }
-                        },
+                        onDisconnect = endSession,
+                        // 被控提示条在上面时已经让开了窗口按钮。
+                        windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
                     )
                 } else {
-                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        AdaptiveNavigation(destination = destination, onDestinationChange = { destination = it }) { contentModifier ->
-                            when (destination) {
-                                Destination.HOME -> {
-                                    HomeScreen(
-                                        canBeControlled = canBeControlled,
-                                        localStatus = localStatus,
-                                        temporaryPassword = temporaryPassword,
-                                        onRefreshPassword = services::refreshTemporaryPassword,
-                                        clipboard = environment.clipboard,
-                                        draft = remoteDraft,
-                                        onDraftChange = { draft ->
-                                            remoteDraft = draft
-                                            if (!connectStatus.inProgress) connectStatus = idleStatus
-                                        },
-                                        lanDevices = lanDevices,
-                                        trustedHosts = trustedDevices.hosts,
-                                        recentConnections = recentConnections,
-                                        connectStatus = connectStatus,
-                                        onConnect = connect,
-                                        onCancelConnect = cancelConnect,
-                                        modifier = contentModifier,
-                                        hint = connectHint(environment, localStatus.connection),
-                                        onEnableInput = controlledHost?.takeIf { !inputEnabled }?.let { it::openInputSettings },
-                                    )
-                                }
+                    AppShell(
+                        destination = destination,
+                        onDestinationChange = { destination = it },
+                        connection = localStatus.connection,
+                        windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
+                    ) { contentModifier ->
+                        when (destination) {
+                            Destination.HOME -> {
+                                HomeScreen(
+                                    canBeControlled = canBeControlled,
+                                    localName = environment.deviceName ?: stringResource(environment.platform.label),
+                                    acceptsInput = environment.platform.capabilities.canAcceptInput,
+                                    localStatus = localStatus,
+                                    temporaryPassword = temporaryPassword,
+                                    clipboard = environment.clipboard,
+                                    draft = remoteDraft,
+                                    peerName = remoteDraft.peerName(devices),
+                                    devices = devices,
+                                    discoversLan = discoversLan,
+                                    connectStatus = if (activeSession != null) ConnectStatus.Negotiating else connectStatus,
+                                    actions =
+                                        HomeActions(
+                                            onDraftChange = { draft ->
+                                                remoteDraft = draft
+                                                if (!connectStatus.inProgress) connectStatus = idleStatus
+                                            },
+                                            onConnect = connect,
+                                            onCancelConnect = cancelConnect,
+                                            onRefreshPassword = {
+                                                if (sharing != null) {
+                                                    sharingProcess.send(SharingCommand.RefreshPassword)
+                                                } else {
+                                                    services.refreshTemporaryPassword()
+                                                }
+                                            },
+                                            onOpenDevice = { openDevice(it, false) },
+                                            onShowAllDevices = { destination = Destination.DEVICES },
+                                        ),
+                                    modifier = contentModifier,
+                                    hint = connectHint(environment, localStatus.connection),
+                                    onEnableInput = controlledHost?.takeIf { !inputEnabled }?.let { it::openInputSettings },
+                                    trustOffer = trustOffer,
+                                    onTrust = services::trustController,
+                                    onDismissTrust = services::dismissTrustOffer,
+                                    onStopSharing =
+                                        sharing?.let { { sharingProcess.send(SharingCommand.Stop) } },
+                                )
+                            }
 
-                                Destination.DEVICES -> {
-                                    DevicesScreen(
-                                        lanDevices = lanDevices,
-                                        trustedHosts = trustedDevices.hosts,
-                                        recentConnections = recentConnections,
-                                        // 直接发起连接，进度与失败原因显示在首页。
-                                        onConnectTrusted = { host, viewOnly ->
-                                            destination = Destination.HOME
-                                            connect(ConnectRequest(ConnectTarget.Trusted(host), viewOnly))
-                                        },
-                                        onForgetTrusted = services::forgetHost,
-                                        // 选中后回首页填好，由用户选“远程控制”或“仅查看”。
-                                        onSelectLanDevice = { device ->
-                                            remoteDraft = RemoteDraft.forDevice(device)
-                                            destination = Destination.HOME
-                                        },
-                                        modifier = contentModifier,
-                                    )
-                                }
+                            Destination.DEVICES -> {
+                                DevicesScreen(
+                                    devices = devices,
+                                    discoversLan = discoversLan,
+                                    onConnect = openDevice,
+                                    onRemove = { entry ->
+                                        entry.trusted?.let(services::forgetHost)
+                                        entry.recent?.let { recent ->
+                                            scope.launch { recentConnections = services.recentConnections.remove(recent.deviceId) }
+                                        }
+                                    },
+                                    modifier = contentModifier,
+                                )
+                            }
 
-                                Destination.SETTINGS -> {
-                                    SettingsScreen(
-                                        settings,
-                                        services.engine,
-                                        onRunSelfTest = services::runConnectionSelfTest,
-                                        onChange = { settings = it },
-                                        // 不能被控的平台没有需要确认的连接，不显示“安全”分组。
-                                        trustedControllers = trustedDevices.controllers.takeIf { canBeControlled },
-                                        onRevokeController = { services.revokeController(it.publicKey) },
-                                        systemAsksForScreen = controlledHost != null,
-                                        modifier = contentModifier,
-                                    )
-                                }
+                            Destination.SETTINGS -> {
+                                SettingsScreen(
+                                    settings,
+                                    services.engine,
+                                    onRunSelfTest = services::runConnectionSelfTest,
+                                    onChange = { settings = it },
+                                    // 不能被控的平台没有需要确认的连接，不显示“安全”分组。
+                                    trustedControllers = trustedDevices.controllers.takeIf { canBeControlled },
+                                    recentControllers = trustedDevices.recentControllers,
+                                    // 被控期间不能添加：对方也能点到这个按钮（ADR-029）。
+                                    canTrust = controlledSession == null && sharing?.peerName == null,
+                                    onRevokeController = {
+                                        services.revokeController(it.publicKey)
+                                        sharingProcess?.send(SharingCommand.Reload)
+                                    },
+                                    onTrustController = services::trustController,
+                                    systemAsksForScreen = environment.screenShareHost != null,
+                                    modifier = contentModifier,
+                                )
                             }
                         }
                     }
@@ -484,8 +569,19 @@ fun App(
                 onDismiss = { passwordPrompt = null },
             )
         }
-        pendingApproval?.let { pending -> ApprovalDialog(pending) }
+        pendingApproval?.let { pending -> ApprovalDialog(pending, environment.platform) }
     }
+}
+
+/** 把扩展里等待确认的连接变成确认窗口用的请求；答复送回扩展。 */
+@Composable
+private fun rememberSharingApproval(
+    approval: SharingApproval,
+    process: SharingProcess,
+): PendingApproval {
+    val answer = remember(approval.sessionId) { CompletableDeferred<Approval?>() }
+    LaunchedEffect(answer) { process.send(SharingCommand.Answer.of(approval.sessionId, answer.await())) }
+    return remember(answer) { PendingApproval(approval.toRequest(), answer) }
 }
 
 /** 连接路线：经服务器（[Relay.publicKey] 为服务器登记的对方身份公钥，base64url），或局域网直连。 */
@@ -515,45 +611,15 @@ private class RemoteSession(
     val request: ConnectRequest,
     val secure: SecureSession,
     val link: PeerLink?,
-)
-
-/** 窄屏用底部导航栏，宽屏（平板横屏、桌面、浏览器）用侧边导航栏。 */
-@Composable
-private fun AdaptiveNavigation(
-    destination: Destination,
-    onDestinationChange: (Destination) -> Unit,
-    content: @Composable (Modifier) -> Unit,
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        if (maxWidth >= ExpandedWidth) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                NavigationRail {
-                    Destination.entries.forEach { item ->
-                        NavigationRailItem(
-                            selected = item == destination,
-                            onClick = { onDestinationChange(item) },
-                            icon = { Icon(painterResource(item.icon), contentDescription = null) },
-                            label = { Text(stringResource(item.label)) },
-                        )
-                    }
-                }
-                Box(modifier = Modifier.weight(1f)) { content(Modifier.fillMaxSize()) }
-            }
-        } else {
-            Scaffold(
-                bottomBar = {
-                    NavigationBar {
-                        Destination.entries.forEach { item ->
-                            NavigationBarItem(
-                                selected = item == destination,
-                                onClick = { onDestinationChange(item) },
-                                icon = { Icon(painterResource(item.icon), contentDescription = null) },
-                                label = { Text(stringResource(item.label)) },
-                            )
-                        }
-                    }
-                },
-            ) { padding -> content(Modifier.fillMaxSize().padding(padding)) }
+    /**
+     * 对方的设备码：服务器认证过的、用户自己输入的，或信任记录里的。局域网设备自报的设备码未经认证（docs/03 §10），
+     * 记下来以后可能连到别的机器，所以不用。
+     */
+    fun knownDeviceId(): DeviceId? =
+        secure.peer.deviceId ?: when (val target = request.target) {
+            is ConnectTarget.Device -> target.deviceId
+            is ConnectTarget.Trusted -> target.host.deviceId
+            is ConnectTarget.Lan -> null
         }
-    }
 }

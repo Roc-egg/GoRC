@@ -3,9 +3,11 @@ package com.go.rc.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
@@ -62,6 +64,11 @@ class MainActivity : ComponentActivity() {
                 clipboard = AndroidClipboard(this),
                 lanNetwork = AndroidLanNetwork(this, localNetworkAccess::await),
                 controlledHost = controlledHost,
+                // 设置里可以不跟随系统的深浅色，状态栏与导航栏的图标要按界面实际的颜色来。
+                onAppearanceChange = { dark, _ ->
+                    val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                },
             )
         setContent { App(environment) }
     }

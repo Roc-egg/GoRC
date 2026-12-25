@@ -425,6 +425,29 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
  */
 GORC_API int gorc_screen_capture_permission(int request);
 
+/**
+ * 结束本次会话的屏幕共享，系统的共享提示随之消失（鸿蒙：授权由引擎持有，断线重连时不能停，只有会话真正结束才调用）。
+ * 不需要这一步的平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_screen_capture_stop(void);
+
+/**
+ * iOS 的屏幕画面由宿主送入（ADR-032）：iOS 27 起是主应用里的 ScreenCaptureKit，更早的版本是 ReplayKit 广播扩展。
+ * 宿主用它告诉引擎现在处于哪一步，gorc_screen_capture_permission 据此返回。
+ */
+#define GORC_SCREEN_FEED_NONE 0    /* 这个进程不能共享屏幕（缺省）：权限查询返回 GORC_ERR_NOT_SUPPORTED */
+#define GORC_SCREEN_FEED_IDLE 1    /* 能共享，还没有得到用户允许：返回 0 */
+#define GORC_SCREEN_FEED_ACTIVE 2  /* 正在送入画面：返回 1 */
+
+/** 设置上面的状态；离开 ACTIVE 时丢弃留着的画面。其他平台返回 GORC_ERR_NOT_SUPPORTED。 */
+GORC_API int gorc_screen_feed_set_state(int state);
+
+/**
+ * 送入一帧屏幕：pixel_buffer 为 CVPixelBufferRef，orientation 为系统标注的 CGImagePropertyOrientation（1 为正立）。
+ * 在系统的采集回调线程上调用，不阻塞；引擎需要时自行持有引用。
+ */
+GORC_API int gorc_screen_frame_submit(void *pixel_buffer, int orientation);
+
 /* ==================================================================================================
  * 输入注入（被控端，ADR-023 P3；docs/02 §4.2、docs/03 §9.3）
  *

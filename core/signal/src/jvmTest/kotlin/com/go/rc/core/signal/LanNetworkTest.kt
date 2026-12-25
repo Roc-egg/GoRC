@@ -3,6 +3,7 @@ package com.go.rc.core.signal
 import com.go.rc.core.model.DevicePlatform
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -43,6 +44,27 @@ class LanNetworkTest {
             } finally {
                 client.close()
                 network.close()
+            }
+        }
+
+    /** 端口被别的程序占着时改用系统分配的端口，而且不能有没人接住的异常：在 Android 上那会让应用直接退出。 */
+    @Test
+    fun occupiedPortFallsBackWithoutUncaughtExceptions() =
+        runBlocking {
+            val uncaught = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught += e }
+            try {
+                java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("0.0.0.0")).use { occupied ->
+                    val server = LanSignalServer()
+                    val port = server.start(occupied.localPort) { }
+                    assertTrue(port != null && port != occupied.localPort, "应改用别的端口，实际 $port")
+                    delay(300)
+                    server.stop()
+                }
+                assertEquals(emptyList<Throwable>(), uncaught.toList())
+            } finally {
+                Thread.setDefaultUncaughtExceptionHandler(previous)
             }
         }
 

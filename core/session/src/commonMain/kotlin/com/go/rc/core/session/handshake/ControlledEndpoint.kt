@@ -61,8 +61,13 @@ class ControlledEndpoint(
     private val approval: ApprovalPrompt,
     /** 信任的主控端（docs/03 §6.4）；为 null 时不提供信任设备，只接受口令连接。 */
     private val trust: TrustedControllers? = null,
-    /** 用户关闭了“被控时需要我确认”；每次连接时读取，改了设置立即生效。 */
-    private val skipApproval: () -> Boolean = { false },
+    /** 对这个身份公钥不用再确认：用户关闭了“被控时需要我确认”，或主应用里已经接受过它。每次连接时读取。 */
+    private val skipApproval: (ByteArray) -> Boolean = { false },
+    /**
+     * 用户接受后把会话交给另一个进程（iOS 27 以下的广播扩展，ADR-032），返回主控端应当重连的端口（经服务器时为 0）；
+     * 没能交出去（用户取消了共享）返回 null。为 null 时会话就在本进程里。
+     */
+    private val handOver: (suspend (VerifiedPeer, Approval) -> Int?)? = null,
     private val lockout: LockoutTracker = LockoutTracker(),
     private val timeouts: HandshakeTimeouts = HandshakeTimeouts(),
 ) {
@@ -186,7 +191,7 @@ class ControlledEndpoint(
                     requested = supported,
                     canTrust = trust != null && existing == null,
                 )
-            val unattended = skipApproval()
+            val unattended = skipApproval(controllerKey)
             val approval =
                 if (unattended) {
                     // 用户当面拒绝过的权限不能因为不弹窗就给出去；也不借此信任对方（docs/03 §6.4、§8）。
@@ -214,6 +219,12 @@ class ControlledEndpoint(
                     else -> null
                 }
             val trusted = grant != null && rememberTrust(peer, grant, alreadyTrusted = existing != null)
+            if (handOver != null) {
+                val port = handOver.invoke(peer, Approval(granted)) ?: return channel.refuse(RejectReason.USER_DECLINED)
+                channel.send(PeerMessage.Reject(sessionId, RejectReason.BUSY, movedTo = port))
+                log.i { "${channel.peer} 的会话交给另一个进程" }
+                return null
+            }
             if (!io.send(SealedBody.Accepted(granted, trusted))) return null
             val established =
                 SecureSession(
@@ -225,6 +236,7 @@ class ControlledEndpoint(
                     channel = channel,
                     sealed = channelKeys,
                     scope = scope,
+                    requested = supported,
                 )
             session = established
             log.i { "已接受 ${channel.peer} 的连接（会话 ${Redact.sessionId(sessionId)}）" }

@@ -22,6 +22,9 @@ interface EngineRtc {
      */
     fun screenCapturePermission(request: Boolean): Boolean?
 
+    /** 会话真正结束时收回屏幕共享（engine.h 的 `gorc_screen_capture_stop`）；只有鸿蒙的授权由引擎持有，其他平台什么也不做。 */
+    fun stopScreenCapture() = Unit
+
     /** 被控端的输入注入（engine.h 的 `gorc_input_*`）；本平台引擎没有实现时为 null（ADR-023 先做 macOS）。 */
     val input: EngineInput?
 

@@ -6,6 +6,7 @@ import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.signal.LanAddress
 import com.go.rc.data.TrustedHost
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -37,7 +38,21 @@ data class AppSettings(
     val forceRelay: Boolean = false,
     /** 被控时弹出确认窗口；关闭后只有信任的设备直接接受，用临时密码连接的仍要确认（docs/01 §7.3、docs/03 §8）。 */
     val requireApproval: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
+
+/** 界面用浅色还是深色（docs/01 §8.5）。 */
+@Serializable
+enum class ThemeMode {
+    @SerialName("system")
+    SYSTEM,
+
+    @SerialName("light")
+    LIGHT,
+
+    @SerialName("dark")
+    DARK,
+}
 
 /** 发起连接的目标（docs/01 §7.2、§7.5）。 */
 sealed interface ConnectTarget {

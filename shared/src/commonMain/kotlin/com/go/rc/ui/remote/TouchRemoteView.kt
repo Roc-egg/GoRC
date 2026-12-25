@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -76,9 +77,13 @@ internal fun TouchRemoteView(
     mode: TouchInputMode,
     /** 被控端正在看的显示器的像素宽度（光标形状按它与画面宽度的比例缩放）；未知时按视频宽度。 */
     remoteDisplayWidth: Int?,
+    /** 由会话页持有：工具栏按画面的位置放到旁边的黑边里（[TouchToolbar]）。 */
+    viewport: Viewport,
+    /** 手指碰到画面。 */
+    onTouch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val viewport = remember { Viewport() }
+    val currentOnTouch by rememberUpdatedState(onTouch)
     val pointer = remember { TouchPointer() }
     val remoteCursor by cursor.collectAsState()
     // 视频尺寸很少变化，低频读引擎统计即可。
@@ -116,7 +121,7 @@ internal fun TouchRemoteView(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(mode, input) { handleGestures(mode, input, viewport, pointer) },
+                    .pointerInput(mode, input) { handleGestures(mode, input, viewport, pointer) { currentOnTouch() } },
         ) {
             val position =
                 when {
@@ -249,10 +254,12 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
     input: InputSender?,
     viewport: Viewport,
     pointer: TouchPointer,
+    onTouch: () -> Unit,
 ) {
     val slop = viewConfiguration.touchSlop
     awaitEachGesture {
         val down = awaitFirstDown()
+        onTouch()
         val downPosition = down.position
         val downTime = down.uptimeMillis
         var maxPointers = 1

@@ -1,0 +1,4 @@
+"approval.title" = "%@ 想看你的屏幕";
+"approval.body" = "点开 Go远程 确认是否允许。";
+"share.stopped" = "已停止共享屏幕。";
+"share.unavailable" = "请先打开一次 Go远程，再开始共享屏幕。";

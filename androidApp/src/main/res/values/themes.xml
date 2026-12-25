@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#2A62F0</color>
-    <style name="Theme.GoRC" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 界面画出来之前的窗口底色，与共享主题的页面底色一致（docs/01 §9.3），深色在 values-night。 -->
+    <color name="window_background">#F4F6FB</color>
+    <style name="Theme.GoRC" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
 </resources>

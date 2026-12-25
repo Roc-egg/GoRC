@@ -9,10 +9,15 @@ kotlin {
     @OptIn(ExperimentalKotlinGradlePluginApi::class)
     applyDefaultHierarchyTemplate {
         common {
-            // Android 与桌面共用 OkHttp 引擎。
-            group("jvmAndAndroid") {
-                withJvm()
-                withCompilations { it.platformType == KotlinPlatformType.androidJvm }
+            // 能被控的平台共用 /v1/lan 的监听（浏览器不能监听端口）。
+            group("lanServer") {
+                // Android 与桌面共用 OkHttp 引擎。
+                group("jvmAndAndroid") {
+                    withJvm()
+                    withCompilations { it.platformType == KotlinPlatformType.androidJvm }
+                }
+                // 写成组而不是 withNative()：iosMain 等中间源集才看得到这里的类。
+                group("native")
             }
         }
     }
@@ -25,9 +30,11 @@ kotlin {
             implementation(libs.ktor.client.websockets)
         }
         matching { it.name == "jvmAndAndroidMain" }.configureEach {
+            dependencies { implementation(libs.ktor.client.okhttp) }
+        }
+        matching { it.name == "lanServerMain" }.configureEach {
             dependencies {
-                implementation(libs.ktor.client.okhttp)
-                // 局域网直连（ADR-024、ADR-026）：桌面与 Android 被控端监听 /v1/lan。
+                // 局域网直连（ADR-024、ADR-026、ADR-031）：被控端监听 /v1/lan。
                 implementation(libs.ktor.server.cio)
                 implementation(libs.ktor.server.websockets)
             }
@@ -38,6 +45,8 @@ kotlin {
         }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
+            // 主应用与广播扩展之间的本机连接（LocalLink，ADR-031）。
+            implementation(libs.ktor.network)
         }
         matching { it.name == "wasmJsMain" }.configureEach {
             dependencies { implementation(libs.ktor.client.js) }

@@ -26,6 +26,9 @@ interface RtcEngine {
      */
     fun screenCapturePermission(request: Boolean): Boolean?
 
+    /** 被控会话真正结束时收回屏幕共享（鸿蒙，ADR-031）；断线重连期间不调用，否则系统会再弹一次授权。其他平台什么也不做。 */
+    fun stopScreenCapture() = Unit
+
     /** 被控端的输入注入；本平台不能被控制或引擎还没有实现时为 null（ADR-023 先做 macOS）。 */
     val inputInjector: InputInjector?
 

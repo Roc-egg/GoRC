@@ -1,7 +1,7 @@
 # 技术架构
 
 文档状态：开发基线 v0.1（B0）
-更新日期：2026-12-16
+更新日期：2026-12-24
 关键决策：ADR-002（KMP+CMP）、ADR-003（原生数据面）、ADR-004（libdatachannel）、ADR-005（拥塞控制）、ADR-009（连接路径）、ADR-010（Ktor 信令）
 
 ## 1. 总体架构
@@ -96,8 +96,8 @@ GoRC/
 | 平台 | 界面宿主 | 引擎绑定 | 屏幕采集 | 硬件编码 | 硬件解码与渲染 | 输入注入 | 安全存储 | 局域网发现 |
 |---|---|---|---|---|---|---|---|---|
 | Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface ✅ | AMediaCodec ✅ | AMediaCodec → SurfaceView 的 ANativeWindow ✅ | AccessibilityService `dispatchGesture` ✅ | Android Keystore | NsdManager |
-| iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ReplayKit 广播扩展 | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
-| HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | V1.0 后：OH_AVScreenCapture | V1.0 后：OH_VideoEncoder | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
+| iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ScreenCaptureKit（27 起）/ ReplayKit 广播扩展 ✅ | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
+| HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | OH_AVScreenCapture ✅ | OH_VideoEncoder ✅ | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
 | Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication ✅（WGC 兜底） | Media Foundation：P4 先用系统同步 MFT ✅，硬件 MFT（NVENC/QSV/AMF）待接 | Media Foundation 解码 → D3D11 视频处理器 → DXGI 交换链 ✅（DXVA 待接） | SendInput ✅ | DPAPI | dns_sd / jmDNS |
 | macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权）✅ | Keychain | dns_sd |
 | Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
@@ -121,9 +121,10 @@ GoRC/
 - 主控的局域网发现：`NSNetServiceBrowser` 浏览并解析出 IPv4 与 TXT（NWBrowser 拿不到地址）；Info.plist 已声明 `NSBonjourServices` 与本地网络用途，`NSAllowsLocalNetworking` 允许明文 `ws://` 连局域网。
 - 剪贴板：iOS 14 起每读一次别的应用复制的内容都会提示“已粘贴”，所以先比较 `changeCount`（读它不提示），变了才读文字。
 - 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc` 启动后自动连接（`AppEnvironment.debugConnect`，只省去主控端的输入，被控端照常确认；普通用户无法设置启动环境变量）。
-- 被控（V1.0）：Broadcast Upload Extension 只链接引擎静态库，不加载 Compose，受约 50 MB 内存上限约束；扩展与主应用通过 App Group 共享会话密钥与配置。
+- 被控（只共享画面，iOS 27 起，ADR-032）：`ScreenCapturer.swift` 弹系统的共享窗口并用 `SCStream` 采集，会话在主应用里，`IosScreenShareHost` 衔接；靠 `UIBackgroundModes` 的 `screen-capture` 在后台继续。
+- 被控（iOS 27 以下）：主应用接受连接后由 Broadcast Upload Extension（`iosApp/BroadcastExtension`）接手会话，受约 50 MB 内存上限约束。在新系统上验证这条路径：`xcrun devicectl device process launch --environment-variables '{"GORC_FORCE_BROADCAST":"1"}' …`。Swift 把每帧直接送进引擎（`gorc_screen_frame_submit` → `video_source_ios.mm` 缩放、转正、编码），Kotlin 部分是 `BroadcastController` 装配的 `AppServices`。与主应用共用钥匙串访问组（`IosSharedData`），状态与确认请求走本机连接（core:signal 的 `LocalLink`）。
 - 引擎以静态库交付，`shared` 的 cinterop 定义链接它，最终进入 `Shared.framework`。
-- 分发：未签名 IPA（ADR-022），用户重签后安装。重签工具可能改写 Bundle ID 与 App Group，代码从签名后的配置读取，不写死；广播扩展重签后能否工作由 Spike S8 验证。
+- 分发：未签名 IPA（ADR-022），用户重签后安装。重签工具会改写 Bundle ID 与团队前缀，代码运行时再取，不写死；广播扩展重签后能否工作由 Spike S8 验证。
 
 ### 3.3 HarmonyOS
 
@@ -132,9 +133,9 @@ GoRC/
 - 只有 ArkTS 接口的系统能力经平台桥提供：`Index.ets` 创建 `PlatformBridge`（`entry/src/main/ets/interop/PlatformBridge.ets`）作为 `MainArkUIViewController` 的第三个参数，Kotlin 侧 `OhosPlatformBridge`（shared 的 ohosMain）在 ArkTS 主线程上调用它：mDNS 浏览、写剪贴板、设备型号名、屏幕刷新率。napi 只能在主线程调用，别的线程（会话事件循环写剪贴板）经 `Dispatchers.Main` 转过去。
 - 主控渲染（B8，已实现，Spike S3 的鸿蒙部分已验证）：`harmonyApp` 注册一个 ArkTS 构建器 `gorc_remote_video`（`entry/src/main/ets/interop/RemoteVideo.ets`，SURFACE 类型的 `XComponent`，不响应触摸），共享界面经 Compose 的 `ArkUIView` 放置它（与组件库自带的相机预览同一做法）。XComponent 加载后经 `parameter` 里的 JS 回调把 surfaceId 交给 Kotlin，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 换成 `OHNativeWindow` 交给引擎；引擎用 `OH_VideoDecoder` 异步回调模式解码，`OH_VideoDecoder_SetSurface` 直接输出（`video_renderer_ohos.cpp`，开 `OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY`）。融合渲染下原生组件按 Compose 的绘制顺序叠放，光标与手势层画在它上面。
   - 不能用 C 接口建的原生节点（`ArkUINodeHandle`）：融合渲染没有提供它需要的 BACK 容器，组合时直接抛异常。
-- 局域网发现（B8）：`@ohos.net.mdns` 浏览 `_gorc._tcp`，ArkTS 解析出地址、端口与 TXT 后以 JSON 交回，Kotlin 的 `OhosLanNetwork` 按 docs/03 §10 校验。只浏览、不发布不监听。
+- 局域网发现（B8）：`@ohos.net.mdns` 浏览 `_gorc._tcp`，ArkTS 解析出地址、端口与 TXT 后以 JSON 交回，Kotlin 的 `OhosLanNetwork` 按 docs/03 §10 校验；发布也用系统 mDNS，监听用与桌面、Android 共用的 `LanSignalServer`。
 - 剪贴板（B8）：只写不读（docs/03 §9.4）——读系统剪贴板要受限权限 `ohos.permission.READ_PASTEBOARD`（system_basic，需单独申请并经上架审核）或用户点系统的“粘贴”安全控件 `PasteButton`。对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方（经输入通道打字），首页的连接信息也用输入框的系统粘贴。`PasteButton` 放进会话工具栏（经 ArkUIView）待后续评估。
-- 被控（V1.0 之后，ADR-021）：`OH_AVScreenCapture` 采集到 Surface 直接送编码器；接受远程触控与按键（ADR-013 已确认系统支持），注入 API、受限权限申请与上架要求由 Spike S4 落实。
+- 被控（只共享画面，ADR-031）：`screen_share_ohos` 用 `OH_AVScreenCapture` 采集、GPU 缩放，`video_source_ohos` 用 `OH_VideoEncoder` 编码；`OhosScreenShareHost` 在用户允许后申请长时任务，用户从系统胶囊停止时结束会话。远程触控与按键（ADR-013）的注入 API、受限权限申请与上架要求由 Spike S4 落实。
 - 权限：局域网发现只需已有的 `ohos.permission.INTERNET`（2026-12-18 真机验证，不需要 `GET_WIFI_INFO`）；屏幕采集与输入注入权限随被控端一起申请。
 
 ### 3.4 桌面 JVM 宿主（Windows / macOS 共用）
@@ -145,7 +146,7 @@ GoRC/
   - macOS（ADR-023 P2 已实现）：core:engine 的 `DesktopVideoLayer` 经 JAWT 取得窗口根图层（`JAWT_SurfaceLayers.windowLayer`），在其中加一个宿主 `CALayer`，位置按组件在根面板中的位置下发（与 Compose 自己的 Skiko 图层做法相同；不用 `JAWT_SurfaceLayers.layer`，它按含标题栏的窗口坐标定位）。引擎的视频接收器在宿主图层里加一个铺满的 `AVSampleBufferDisplayLayer`。libjawt 在运行时 `dlsym`，不在链接期依赖。
   - Windows（ADR-023 P4 已实现）：`DesktopVideoLayer` 经 JAWT 取重量级 Canvas 自己的子窗口 HWND（`JAWT_Win32DrawingSurfaceInfo.hwnd`），引擎在其上建 flip 模型交换链，位置、大小、显隐都由 AWT 管，不需要另外下发图层位置。桌面入口设置 `sun.awt.noerasebackground=true`，避免 AWT 用 GDI 擦背景与交换链画面互相覆盖。jawt.dll 运行时加载。
   - 开始接收与挂图层分两个入口：会话层连上后调 `RtcPeer.startVideoReceiver()`（只确保在解码，不动渲染目标），画面组件出现、消失时调 `setVideoRenderTarget(handle / 0)`。两者会同时到达，`NativeRtcPeer` 记下最新目标并在调用引擎后复核，引擎的开始、停止整段串行，所以最终生效的总是最后设置的目标。原先两者共用“0 = 只解码 / 摘下”，同时到达时会把刚挂上的窗口摘掉（Windows 白屏）。
-  - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域；叠放方案（独立置顶透明窗口 / 画面外工具条 / GPU 纹理共享进 Skia）由 Spike S3 决定。
+  - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域，采用画面外工具条：上方是会话工具栏，统计停靠在画面右侧（docs/01 §8.2，ADR-028）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
@@ -182,7 +183,7 @@ GoRC/
 - 信令：经服务器 relay（`wss://`）。“局域网地址”只在页面经 `http://`（如本机开发时的 localhost）打开时可用——https 页面不能连 `ws://` 的局域网地址（混合内容），浏览器也不能做 mDNS 发现。
 - 密码学：全部用 `@noble`（`@noble/curves` P-256 与 Ed25519、`@noble/hashes` SHA-256 / HMAC / HKDF / Argon2id、`@noble/ciphers` AES-GCM），以 npm 依赖引入。`CryptoProvider` 是同步接口，WebCrypto 只有 Promise，Kotlin/Wasm 在主线程上不能等待，所以不用 WebCrypto（ADR-017）。Argon2id 在主线程同步计算，连接时界面约停顿一秒。
 - 浏览器要求：支持 WasmGC（ADR-012）；H.265 是否可用取决于浏览器与硬件，协商不到时用 H.264。
-- 字体：Compose for Web 用不了系统字体，遇到自带字体里没有的字会从 `fonts.gstatic.com` 按需下载 Noto 字体分片——国内可能连不上，也是对外请求，个别字（如“允”“畅”）还缺字形。所以 Web 端自带 Noto Sans SC 子集（GB2312 全部字符、常用标点符号与界面文案用到的每个字，常规字重，约 2.3 MB，只放 shared 的 `wasmJsMain/composeResources`，其他平台不带），`WebApp` 先加载字体再显示界面，否则第一帧就会触发在线下载。中等字重的文字按常规显示；罕用字仍会走在线回退。界面文案改动后用 `tools/fonts/subset-noto-sans-sc.py` 重新生成（脚本会列出字体里没有的界面字符）。
+- 字体：Compose for Web 用不了系统字体，遇到自带字体里没有的字会从 `fonts.gstatic.com` 按需下载 Noto 字体分片——国内可能连不上，也是对外请求，个别字（如“允”“畅”）还缺字形。所以 Web 端自带 Noto Sans SC 子集（GB2312 全部字符、常用标点符号与界面文案用到的每个字，常规字重，约 2.3 MB，只放 shared 的 `wasmJsMain/composeResources`，其他平台不带），`WebApp` 先加载字体再显示界面，否则第一帧就会触发在线下载。中等字重的文字按常规显示；罕用字仍会走在线回退。界面文案改动后用 `tools/fonts/subset-noto-sans-sc.py` 重新生成（脚本会列出字体里没有的界面字符）。显示数字的 Geist 子集（docs/01 §9.6）六端都带，只含基本拉丁字符，所以不能用在有中文的文字上，否则 Web 会为缺的字触发在线下载。
 
 ## 4. 原生引擎 libgorc_engine
 
@@ -282,7 +283,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 - WebSocket 本身不加 TLS：其上传输的只有可公开的 SPAKE2+ 消息与已加密的 Sealed 消息。
 - “仅局域网”模式：不连接信令服务器（首页不显示设备码，改显示本机局域网地址），局域网发现与直连照常；没有 STUN/TURN，只能连同一网段的设备。
 - 实现（ADR-024，桌面先行）：
-  - core:signal 的 `LanNetwork`（jvm 实现 `JvmLanNetwork`）：Ktor CIO 承载 `/v1/lan`，在连接进来时检查来源地址与频率；JmDNS 在每块局域网网卡上各开一个实例，发布本机并浏览其他设备，每 30 秒复查网卡（换 Wi-Fi、插拔网线）。首选地址取默认路由所在网卡，没有时取第一块局域网网卡。
+  - core:signal 的 `LanNetwork`（jvm 实现 `JvmLanNetwork`）：Ktor CIO 承载 `/v1/lan`，在连接进来时检查来源地址与频率；JmDNS 在每块局域网网卡上各开一个实例发布本机，每 30 秒复查网卡（换 Wi-Fi、插拔网线）。浏览由 `MdnsBrowser` 自己做（ADR-029）：在 5353 端口每 10 秒组播查询一次（刚开始隔 1、2、4 秒），不带已知答案，对方每次都给出完整记录；35 秒没有应答算离开，收到下线通知立即移除。iOS（`NSNetService`）与鸿蒙（`mdns.addLocalService`，经 ArkTS 平台桥）只发布一条“不能被控”的记录（ADR-030），不监听；iOS 挂起后系统会收回发布，回到前台时重新发布。首选地址取默认路由所在网卡，没有时取第一块局域网网卡。
   - core:session 的 `LanPeerTransport` 把局域网连接适配为 `PeerTransport`：被控端收到连接先发 `lan-hello`，主控端 `open()` 建连并读出 `lan-hello`；`MultiPeerTransport` 把服务器 relay 与局域网合成一个 `PeerHub`，被控端的 `ControlledEndpoint`（忙碌状态、锁定）对两条路径共用。
   - 其他平台 `platformLanNetwork()` 返回 null：只能经服务器连接（B8 补主控端的系统 DNS-SD 实现）。
 
@@ -309,7 +310,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 - 在线查询 `lookup`：用 `requestId` 关联 `presence`；10 秒内没有回复按“对方不在线”处理（docs/01 §7.2）；连接断开时未完成的查询立即结束。
 - 消息转发：`sendRelay` 把 `PeerMessage` 的 JSON 按 UTF-8 编码后转成 base64url（无填充）放进 `relay`；收到的 `relay` 以服务器填写的 `from` 为准，没有 `from` 或无法解析的直接丢弃并记日志；单条消息上限 64 KiB。不认识的消息类型记录后忽略（docs/03 §2）。
 - 设备码：按服务器地址记住分配到的设备码（文档 `signal-device-ids`），重连时在 `hello` 中带上；离线时首页仍显示当前服务器上的号码，换服务器不会显示别的服务器分配的号码。
-- 首页状态（docs/01 §8.1）：在线 · 已连接服务器 / 正在连接服务器… / 未连接服务器（含重连等待、身份不可用）/ 未配置服务器 / 仅局域网模式 / 服务器地址不可用。点“远程控制”“仅查看”时先 `lookup`，对方不在线或超时提示“对方不在线，请确认设备码”，未连上服务器时提示无法发起连接。
+- 页面顶部的状态（docs/01 §8.1）：已连接服务器 / 正在连接服务器… / 未连接服务器（含重连等待、身份不可用）/ 未配置服务器 / 仅局域网模式 / 服务器地址有误。点“远程控制”“仅查看”时先 `lookup`，对方不在线或超时提示“对方不在线，请确认设备码”，未连上服务器时提示无法发起连接。
 - 日志只记状态、错误码与设备码，不记服务器地址、消息内容与 payload（docs/05 §6）。
 
 ## 7. 服务端

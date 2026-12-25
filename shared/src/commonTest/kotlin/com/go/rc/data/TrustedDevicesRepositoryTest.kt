@@ -65,6 +65,52 @@ class TrustedDevicesRepositoryTest {
             assertEquals(listOf("h3", "h2"), repository.load().hosts.map { it.publicKey })
         }
 
+    /** 会话结束后再选信任（ADR-029）：记下的设备在用户点头之前没有任何权限。 */
+    @Test
+    fun recentControllerIsNotTrustedUntilUserAgrees() =
+        runTest {
+            val repository = repository()
+            repository.noteRecentController(controller)
+            assertNull(repository.controller("k1"), "只是最近控制过本机，不能免密连接")
+            assertEquals(listOf(controller), repository().load().recentControllers, "重启后仍可以选择信任")
+
+            assertTrue(repository.rememberController(controller))
+            assertEquals(controller, repository.controller("k1"))
+            assertEquals(emptyList(), repository.load().recentControllers)
+
+            repository.noteRecentController(controller.copy(lastConnectedAtMillis = 9))
+            assertEquals(emptyList(), repository.load().recentControllers, "已经信任的不再列出")
+        }
+
+    @Test
+    fun keepsOnlyAFewRecentControllers() =
+        runTest {
+            val repository = repository()
+            repeat(
+                TrustedDevicesRepository.MAX_RECENT_CONTROLLERS + 3,
+            ) { repository.noteRecentController(controller.copy(publicKey = "k$it")) }
+            repository.noteRecentController(controller.copy(publicKey = "k5"))
+            val keys = repository.load().recentControllers.map { it.publicKey }
+            assertEquals(TrustedDevicesRepository.MAX_RECENT_CONTROLLERS, keys.size)
+            assertEquals("k5", keys.first(), "再次连接的排到最前，不重复")
+            assertEquals(keys.distinct(), keys)
+        }
+
+    /** 旧版本写的记录没有 confirmed 字段：那时只保存对方确认过信任的设备。 */
+    @Test
+    fun recordsFromOlderVersionsStayPasswordless() =
+        runTest {
+            documents.documents[TrustedDevicesRepository.KEY] =
+                """{"version":1,"data":{"hosts":[{"publicKey":"h","fingerprint":"f","name":"n","platform":"macos","lastConnectedAtMillis":1}]}}"""
+            assertTrue(
+                repository()
+                    .load()
+                    .hosts
+                    .single()
+                    .confirmed,
+            )
+        }
+
     @Test
     fun failedSaveDoesNotGrantTrust() =
         runTest {

@@ -31,6 +31,7 @@ import com.go.rc.core.engine.cinterop.gorc_peer_get_network
 import com.go.rc.core.engine.cinterop.gorc_peer_remote_fingerprint
 import com.go.rc.core.engine.cinterop.gorc_peer_set_remote_answer
 import com.go.rc.core.engine.cinterop.gorc_screen_capture_permission
+import com.go.rc.core.engine.cinterop.gorc_screen_capture_stop
 import com.go.rc.core.engine.cinterop.gorc_video_get_latency
 import com.go.rc.core.engine.cinterop.gorc_video_get_stats
 import com.go.rc.core.engine.cinterop.gorc_video_latency
@@ -120,6 +121,10 @@ private object CinteropEngineRtc : EngineRtc {
         val result = gorc_screen_capture_permission(if (request) 1 else 0)
         if (result == GORC_ERR_NOT_SUPPORTED) return null
         return checkRtcResult(result, "查询屏幕采集权限") == 1
+    }
+
+    override fun stopScreenCapture() {
+        gorc_screen_capture_stop()
     }
 
     override val input: EngineInput? by lazy {

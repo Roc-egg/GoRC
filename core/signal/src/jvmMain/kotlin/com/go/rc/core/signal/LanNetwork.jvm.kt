@@ -20,20 +20,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import javax.jmdns.JmDNS
-import javax.jmdns.ServiceEvent
 import javax.jmdns.ServiceInfo
-import javax.jmdns.ServiceListener
 
 actual fun platformLanNetwork(): LanNetwork? = JvmLanNetwork()
 
 /**
  * 桌面（Windows、macOS）的局域网发现与直连信令（ADR-024，docs/02 §5.4）：
  * - [LanSignalServer] 承载 `/v1/lan`（与 Android 共用）；
- * - JmDNS 在每块局域网网卡上各开一个实例：单个实例只绑一块网卡，有虚拟网卡、VPN 时容易选错；每 30 秒复查一次网卡。
+ * - 发布本机用 JmDNS，浏览别的设备用 [MdnsBrowser]，都在每块局域网网卡上各开一个：只绑一块的话，有虚拟网卡、VPN 时容易选错；
+ *   每 30 秒复查一次网卡。
  *
  * JmDNS 的创建与关闭会阻塞（探测、发送告别包），都放在 IO 线程上，并由 [mutex] 串行。
  */
@@ -52,11 +52,10 @@ internal class JvmLanNetwork : LanNetwork {
     private val instances = mutableMapOf<InetAddress, JmDNS>()
     private val registered = mutableMapOf<InetAddress, ServiceInfo>()
     private var advertisement: LanAdvertisement? = null
+    private val browsers = ConcurrentHashMap<InetAddress, MdnsBrowser>()
     private var browsing = false
     private var refreshJob: Job? = null
 
-    /** 键：网卡地址 + 服务实例名；同一设备经多块网卡被发现时按指纹去重。 */
-    private val found = ConcurrentHashMap<String, LanDevice>()
     private val mutableDevices = MutableStateFlow<List<LanDevice>>(emptyList())
     override val devices: StateFlow<List<LanDevice>> = mutableDevices.asStateFlow()
 
@@ -76,8 +75,10 @@ internal class JvmLanNetwork : LanNetwork {
             if (this.advertisement == advertisement) return@withLock
             this.advertisement = advertisement
             withContext(Dispatchers.IO) {
+                // 新开的实例会顺带发布；已有的实例换成新内容。
+                val existing = instances.toMap()
                 refreshInstancesLocked()
-                instances.forEach { (address, jmdns) -> registerLocked(address, jmdns) }
+                existing.forEach { (address, jmdns) -> if (instances[address] === jmdns) registerLocked(address, jmdns) }
             }
             ensureRefreshLoopLocked()
         }
@@ -98,10 +99,7 @@ internal class JvmLanNetwork : LanNetwork {
         mutex.withLock {
             if (browsing) return@withLock
             browsing = true
-            withContext(Dispatchers.IO) {
-                refreshInstancesLocked()
-                instances.forEach { (address, jmdns) -> jmdns.addServiceListener(LanTxt.SERVICE_TYPE, Browser(address)) }
-            }
+            withContext(Dispatchers.IO) { refreshInstancesLocked() }
             ensureRefreshLoopLocked()
         }
     }
@@ -129,22 +127,24 @@ internal class JvmLanNetwork : LanNetwork {
                     instances.values.forEach { runCatching { it.close() } }
                     instances.clear()
                     registered.clear()
+                    browsers.values.forEach { it.close() }
+                    browsers.clear()
                 }
             }
         }
         scope.cancel()
     }
 
-    /** 按当前网卡增减 JmDNS 实例；新实例按需发布、浏览。调用方持有 [mutex] 并在 IO 线程上。 */
+    /** 按当前网卡增减发布与浏览的实例，只开用得到的那种。调用方持有 [mutex] 并在 IO 线程上。 */
     private fun refreshInstancesLocked() {
-        val wanted = lanInterfaceAddresses().toSet()
-        (instances.keys - wanted).forEach { address ->
-            log.i { "网卡 ${Redact.ip(address.hostAddress)} 已不可用，停止其上的局域网发现" }
+        val addresses = lanInterfaceAddresses().toSet()
+        val advertiseOn = if (advertisement != null) addresses else emptySet()
+        (instances.keys - advertiseOn).forEach { address ->
+            log.i { "停止在网卡 ${Redact.ip(address.hostAddress)} 上发布" }
             runCatching { instances.remove(address)?.close() }
             registered.remove(address)
-            found.keys.removeAll { it.startsWith("${address.hostAddress}/") }
         }
-        (wanted - instances.keys).forEach { address ->
+        (advertiseOn - instances.keys).forEach { address ->
             val jmdns =
                 try {
                     JmDNS.create(address, "gorc-${address.hostAddress.replace('.', '-')}")
@@ -153,9 +153,20 @@ internal class JvmLanNetwork : LanNetwork {
                     return@forEach
                 }
             instances[address] = jmdns
-            if (browsing) jmdns.addServiceListener(LanTxt.SERVICE_TYPE, Browser(address))
-            if (advertisement != null) registerLocked(address, jmdns)
+            registerLocked(address, jmdns)
             log.i { "在网卡 ${Redact.ip(address.hostAddress)} 上启动 mDNS" }
+        }
+        val browseOn = if (browsing) addresses else emptySet()
+        (browsers.keys - browseOn).forEach { browsers.remove(it)?.close() }
+        (browseOn - browsers.keys).forEach { address ->
+            try {
+                val browser = MdnsBrowser(address, ::publish)
+                browsers[address] = browser
+                scope.launch { browser.run() }
+                log.i { "在网卡 ${Redact.ip(address.hostAddress)} 上查找局域网设备" }
+            } catch (e: IOException) {
+                log.w(e) { "无法在网卡 ${Redact.ip(address.hostAddress)} 上查找局域网设备" }
+            }
         }
         publish()
     }
@@ -175,15 +186,13 @@ internal class JvmLanNetwork : LanNetwork {
         }
     }
 
-    /** 既不发布也不浏览时关掉全部实例，不在网络上留任何监听。 */
+    /** 停止发布后关掉 JmDNS；也不浏览时不再复查网卡，不在网络上留任何监听。 */
     private fun closeIdleLocked() {
-        if (advertisement != null || browsing) return
-        refreshJob?.cancel()
-        refreshJob = null
         instances.values.forEach { runCatching { it.close() } }
         instances.clear()
-        found.clear()
-        publish()
+        if (browsing) return
+        refreshJob?.cancel()
+        refreshJob = null
     }
 
     private fun ensureRefreshLoopLocked() {
@@ -197,35 +206,15 @@ internal class JvmLanNetwork : LanNetwork {
             }
     }
 
+    /** 同一设备经多块网卡被发现时按指纹去重。浏览线程与刷新都会调用。 */
     private fun publish() {
-        mutableDevices.value =
-            found.values
+        val next =
+            browsers.values
+                .flatMap { it.devices }
                 .distinctBy { it.fingerprint }
                 .sortedBy { it.name.lowercase() }
-    }
-
-    /** 一块网卡上的浏览回调（JmDNS 的线程）：新服务先请求解析，解析完成才有地址与 TXT。 */
-    private inner class Browser(
-        private val network: InetAddress,
-    ) : ServiceListener {
-        private fun key(name: String) = "${network.hostAddress}/$name"
-
-        override fun serviceAdded(event: ServiceEvent) {
-            event.dns.requestServiceInfo(event.type, event.name)
-        }
-
-        override fun serviceRemoved(event: ServiceEvent) {
-            if (found.remove(key(event.name)) != null) publish()
-        }
-
-        override fun serviceResolved(event: ServiceEvent) {
-            val info = event.info ?: return
-            val host = info.inet4Addresses.firstOrNull()?.hostAddress ?: return
-            val txt = info.propertyNames.toList().associateWith { info.getPropertyString(it).orEmpty() }
-            val device = LanTxt.decode(txt, host, info.port) ?: return
-            found[key(event.name)] = device
-            publish()
-        }
+        if (next.size != mutableDevices.value.size) log.i { "局域网里有 ${next.size} 台设备（含本机）" }
+        mutableDevices.value = next
     }
 
     private companion object {

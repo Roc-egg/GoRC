@@ -57,6 +57,7 @@ compose.desktop {
             macOS {
                 bundleID = "com.go.rc"
                 dockName = "Go远程"
+                iconFile.set(project.file("icons/gorc.icns"))
                 appCategory = "public.app-category.utilities"
                 // 局域网发现与直连（ADR-024）：macOS 15 起访问本地网络要经用户允许，系统弹窗显示这段说明；
                 // 不允许时发往局域网的数据包都会失败（No route to host）。
@@ -78,6 +79,7 @@ compose.desktop {
                 // Windows 安装包跨版本复用的升级标识，生成后不得修改。
                 upgradeUuid = "D6CE87F0-2FEA-4CA3-B3DC-27EFCAB338BF"
                 menuGroup = "Go远程"
+                iconFile.set(project.file("icons/gorc.ico"))
                 perUserInstall = true
                 dirChooser = false
             }

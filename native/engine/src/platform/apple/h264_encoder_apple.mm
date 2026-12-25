@@ -34,7 +34,10 @@ void setProperty(VTCompressionSessionRef session, CFStringRef key, CFTypeRef val
 VTCompressionSessionRef createSession(int width, int height, bool lowLatency, VTCompressionOutputCallback callback,
                                       void *refcon) {
     NSMutableDictionary *specification = [NSMutableDictionary dictionary];
+#if TARGET_OS_OSX
+    // iOS 上总是硬件编码，这个键 17.4 才有。
     specification[(__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder] = @YES;
+#endif
     if (lowLatency) {
         // WWDC21 的低延迟码控：逐帧控制码率、不排队，专为实时通话 / 投屏设计（macOS 11.3+）。
         specification[(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = @YES;
@@ -102,6 +105,10 @@ void H264Encoder::setBitrate(int bitrateKbps) {
     // 单帧上限约 1.5 倍平均码率：不让单个大帧在链路上排队太久（VBV ≈ 1 帧，docs/04 §5）。
     setProperty(session_, kVTCompressionPropertyKey_DataRateLimits,
                 (__bridge CFTypeRef) @[ @(bitsPerSecond / 8 * 3 / 2), @1 ]);
+}
+
+void H264Encoder::flush() {
+    if (session_ != nullptr) VTCompressionSessionCompleteFrames(session_, kCMTimeInvalid);
 }
 
 void H264Encoder::setFrameRate(int fps) {

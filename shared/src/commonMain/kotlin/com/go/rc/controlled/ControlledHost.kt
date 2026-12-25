@@ -17,10 +17,18 @@ interface ControlledIndicator {
 }
 
 /**
- * 宿主提供的被控能力（Android，ADR-026）：系统只给应用层开放接口的部分——共享屏幕的授权、无障碍注入、应用外的会话浮条。
- * 桌面由原生引擎直接完成，不需要它。会话结束时（[onSessionChanged] 为 null）还要停止共享屏幕。
+ * 每次会话都要用户在系统弹窗里允许共享屏幕的平台（Android、鸿蒙）。会话结束时（[onSessionChanged] 为 null）还要停止共享屏幕。
  */
-interface ControlledHost : ControlledIndicator {
+interface ScreenShareHost : ControlledIndicator {
+    /** 重新弹出系统的共享屏幕授权（用户上次点了取消）。 */
+    fun requestScreenCapture()
+}
+
+/**
+ * 宿主提供的被控能力（Android，ADR-026）：系统只给应用层开放接口的部分——共享屏幕的授权、无障碍注入、应用外的会话浮条。
+ * 桌面由原生引擎直接完成，不需要它；鸿蒙只共享画面（ADR-031），只有 [ScreenShareHost]。
+ */
+interface ControlledHost : ScreenShareHost {
     /** 注入对方的键鼠；用户没有开启相应的系统服务时 [InputInjector.hasPermission] 为 false。 */
     val inputInjector: InputInjector
 
@@ -29,7 +37,4 @@ interface ControlledHost : ControlledIndicator {
 
     /** 打开系统设置，由用户自己开启。 */
     fun openInputSettings()
-
-    /** 重新弹出系统的共享屏幕授权（用户上次点了取消）。 */
-    fun requestScreenCapture()
 }

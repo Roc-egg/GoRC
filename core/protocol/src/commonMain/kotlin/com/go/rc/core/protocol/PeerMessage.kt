@@ -91,6 +91,12 @@ sealed interface PeerMessage {
         override val sessionId: String,
         val reason: RejectReason,
         val retryAfterSeconds: Int? = null,
+        /**
+         * 被控端用户已经同意，但会话要由本机的另一个进程接手（iOS 27 以下的广播扩展，ADR-032）：主控端随即以
+         * [AuthMethod.TRUSTED_DEVICE] 重连一次。局域网直连时为同一 IP 上的新端口，经服务器时为 0（仍连同一设备码）。
+         * [reason] 填 [RejectReason.BUSY]：旧版本不认识这个字段，按“对方正忙”显示。
+         */
+        val movedTo: Int? = null,
     ) : PeerMessage
 
     /** 用会话密钥 AEAD 加密的 [SealedBody]；[seq] 每个方向从 0 递增，参与 nonce 构造并用于防重放。 */

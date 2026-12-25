@@ -1,121 +1,116 @@
 package com.go.rc.ui.home
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.go.rc.AppEnvironment
 import com.go.rc.ConnectRequest
 import com.go.rc.ConnectStatus
-import com.go.rc.ConnectTarget
 import com.go.rc.LocalDeviceStatus
 import com.go.rc.ServerConnection
-import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
-import com.go.rc.core.protocol.RejectReason
-import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.link.ClipboardAccess
-import com.go.rc.core.signal.LanAddress
-import com.go.rc.core.signal.LanDevice
-import com.go.rc.data.ConnectionShareText
-import com.go.rc.data.RecentConnection
-import com.go.rc.data.TrustedHost
-import com.go.rc.ui.components.LanDeviceList
-import com.go.rc.ui.components.RecentConnectionList
-import com.go.rc.ui.components.SectionCard
-import com.go.rc.ui.components.TrustedHostList
+import com.go.rc.data.TrustedController
+import com.go.rc.ui.components.AppButton
+import com.go.rc.ui.components.ButtonTone
+import com.go.rc.ui.components.DeviceText
+import com.go.rc.ui.components.DeviceTile
+import com.go.rc.ui.components.HintText
+import com.go.rc.ui.components.LineIcon
+import com.go.rc.ui.components.LinkEnd
+import com.go.rc.ui.components.LinkLine
+import com.go.rc.ui.components.NoDevicesText
+import com.go.rc.ui.components.PathLabel
+import com.go.rc.ui.components.PathMark
+import com.go.rc.ui.components.TextAction
+import com.go.rc.ui.components.card
+import com.go.rc.ui.components.label
+import com.go.rc.ui.devices.DeviceEntry
+import com.go.rc.ui.theme.AccentGradient
+import com.go.rc.ui.theme.HeroGap
+import com.go.rc.ui.theme.HeroGradient
+import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
-import gorc.shared.generated.resources.devices_lan_title
-import gorc.shared.generated.resources.home_action_control
-import gorc.shared.generated.resources.home_action_view
-import gorc.shared.generated.resources.home_connect_authenticating
-import gorc.shared.generated.resources.home_connect_awaiting_approval
-import gorc.shared.generated.resources.home_connect_bad_password
-import gorc.shared.generated.resources.home_connect_busy
-import gorc.shared.generated.resources.home_connect_cancel
-import gorc.shared.generated.resources.home_connect_declined
-import gorc.shared.generated.resources.home_connect_failed
-import gorc.shared.generated.resources.home_connect_insecure_page
-import gorc.shared.generated.resources.home_connect_lan_unreachable
-import gorc.shared.generated.resources.home_connect_locked_out
-import gorc.shared.generated.resources.home_connect_network_failed
-import gorc.shared.generated.resources.home_connect_no_response
-import gorc.shared.generated.resources.home_connect_not_allowed
-import gorc.shared.generated.resources.home_connect_not_connected
-import gorc.shared.generated.resources.home_connect_peer_offline
-import gorc.shared.generated.resources.home_connect_protocol_unsupported
-import gorc.shared.generated.resources.home_connect_remote_hangup
-import gorc.shared.generated.resources.home_connect_resolving
-import gorc.shared.generated.resources.home_connect_security_violation
-import gorc.shared.generated.resources.home_connect_timeout
-import gorc.shared.generated.resources.home_connect_unsupported
-import gorc.shared.generated.resources.home_connect_webrtc_disabled
-import gorc.shared.generated.resources.home_copied
-import gorc.shared.generated.resources.home_copy_connection
+import gorc.shared.generated.resources.approval_trust
+import gorc.shared.generated.resources.device_not_controllable
+import gorc.shared.generated.resources.home_devices_all
+import gorc.shared.generated.resources.home_devices_title
 import gorc.shared.generated.resources.home_input_enable
 import gorc.shared.generated.resources.home_input_explain
 import gorc.shared.generated.resources.home_input_off
-import gorc.shared.generated.resources.home_local_device_id
-import gorc.shared.generated.resources.home_local_lan_address
-import gorc.shared.generated.resources.home_local_password
-import gorc.shared.generated.resources.home_local_title
-import gorc.shared.generated.resources.home_password_filled
-import gorc.shared.generated.resources.home_password_hide
-import gorc.shared.generated.resources.home_password_refresh
-import gorc.shared.generated.resources.home_password_show
-import gorc.shared.generated.resources.home_paste
-import gorc.shared.generated.resources.home_paste_empty
-import gorc.shared.generated.resources.home_recent_title
-import gorc.shared.generated.resources.home_remote_id_invalid
-import gorc.shared.generated.resources.home_remote_id_label
-import gorc.shared.generated.resources.home_remote_placeholder
+import gorc.shared.generated.resources.home_local_name
+import gorc.shared.generated.resources.home_remote_intro
 import gorc.shared.generated.resources.home_remote_title
-import gorc.shared.generated.resources.home_status_connecting
-import gorc.shared.generated.resources.home_status_invalid_server
-import gorc.shared.generated.resources.home_status_lan_only
-import gorc.shared.generated.resources.home_status_not_configured
-import gorc.shared.generated.resources.home_status_offline
-import gorc.shared.generated.resources.home_status_online
+import gorc.shared.generated.resources.home_sharing_on
+import gorc.shared.generated.resources.home_sharing_on_hint
+import gorc.shared.generated.resources.home_sharing_stop
+import gorc.shared.generated.resources.home_trust_offer_dismiss
+import gorc.shared.generated.resources.home_trust_offer_hint
+import gorc.shared.generated.resources.home_trust_offer_title
 import gorc.shared.generated.resources.home_web_hint_lan
 import gorc.shared.generated.resources.home_web_hint_server
-import gorc.shared.generated.resources.share_device_id
-import gorc.shared.generated.resources.share_lan_address
-import gorc.shared.generated.resources.share_password
-import gorc.shared.generated.resources.share_title
-import gorc.shared.generated.resources.trusted_hosts_title
-import kotlinx.coroutines.delay
+import gorc.shared.generated.resources.ic_chevron_right
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
-/** 首页两栏并排显示的最小宽度。 */
-private val TwoPaneWidth = 720.dp
+/** 两张卡片左右并排的最小宽度。 */
+private val SplitWidth = 740.dp
+
+/** 设备列表排成三列的最小宽度。 */
+private val ThreeColumnWidth = 900.dp
+
+/** 内容的最大宽度，宽屏上不把卡片拉得过长。 */
+private val MaxContentWidth = 1180.dp
 
 /**
- * 首页输入框下的连接提示；null 为不提示。只有浏览器需要：它不能发现局域网设备，不说明的话首页只剩一个空输入框，
+ * 左右两张卡片拼成一片渐变的最小卡片宽度。再窄的话，亮部会压到本机的局域网地址与对方的名称上，白字看不清，
+ * 两张都改用亮部在右上角的铺法。
+ */
+internal val SplitGradientWidth = 476.dp
+
+private val HeroShape = RoundedCornerShape(24.dp)
+
+/**
+ * 输入框下的连接提示；null 为不提示。只有浏览器需要：它不能发现局域网设备，不说明的话首页只剩一个空输入框，
  * 看不出该填什么。https 页面连不了局域网地址（[AppEnvironment.securePage]），这时只能先配置信令服务器；已经配置了就不再提示。
  * 不在安全上下文里的网页根本不能连接，由 [ConnectStatus.InsecurePage] 说明，这里不再建议填地址。
  */
@@ -130,419 +125,445 @@ internal fun connectHint(
         else -> null
     }
 
-/** 只有一栏时的最大宽度，宽屏上不把输入框拉得过长。 */
-private val SinglePaneMaxWidth = 560.dp
+/** 首页的事件回调。 */
+internal class HomeActions(
+    val onDraftChange: (RemoteDraft) -> Unit,
+    val onConnect: (ConnectRequest) -> Unit,
+    val onCancelConnect: () -> Unit,
+    val onRefreshPassword: () -> Unit,
+    /** 在列表里选中一台设备：填好并直接发起连接。 */
+    val onOpenDevice: (DeviceEntry) -> Unit,
+    val onShowAllDevices: () -> Unit,
+)
 
 /**
- * 首页“远程控制设备”输入框的内容（由 App 持有，设备页选中局域网设备时也会填进来）。
- * [lanDevice]、[lanHint]、[password] 只在输入框文字没被改动时有效：用户一改就清掉，免得把密码用在别的设备上。
- */
-internal data class RemoteDraft(
-    val text: String = "",
-    /** 从发现列表选中的设备（输入框里是它的地址）。 */
-    val lanDevice: LanDevice? = null,
-    /** 粘贴的连接信息里同时有设备码与局域网地址时的地址：先试局域网，连不上再经服务器。 */
-    val lanHint: LanAddress? = null,
-    /** 粘贴的临时密码；有它时连接不再询问密码。 */
-    val password: String? = null,
-) {
-    /** 输入框内容对应的连接目标；既不是有效设备码也不是局域网地址时为 null。 */
-    fun target(): ConnectTarget? {
-        lanDevice?.let { device ->
-            if (text ==
-                device.address.toString()
-            ) {
-                return ConnectTarget.Lan(device.address, device.name, device.fingerprint)
-            }
-        }
-        if (text.all { it.isDigit() || it == ' ' }) {
-            return DeviceId.parse(text.filter { it.isDigit() })?.let { ConnectTarget.Device(it, lanHint) }
-        }
-        return LanAddress.parse(text)?.let { ConnectTarget.Lan(it) }
-    }
-
-    companion object {
-        fun forDevice(device: LanDevice): RemoteDraft = RemoteDraft(text = device.address.toString(), lanDevice = device)
-
-        /** 从一段文字（粘贴的连接信息，或只是设备码、地址）得到输入框内容；什么都认不出时返回 null。 */
-        fun fromText(text: String): RemoteDraft? {
-            ConnectionShareText.parse(text)?.let { share ->
-                val deviceId = share.deviceId
-                return if (deviceId != null) {
-                    RemoteDraft(text = deviceId.formatted(), lanHint = share.lanAddress, password = share.password)
-                } else {
-                    RemoteDraft(text = share.lanAddress.toString(), password = share.password)
-                }
-            }
-            val trimmed = text.trim()
-            if (trimmed.all { it.isDigit() || it == ' ' }) {
-                DeviceId
-                    .parse(
-                        trimmed.filter { it.isDigit() },
-                    )?.let { return RemoteDraft(it.formatted()) }
-            }
-            return LanAddress.parse(trimmed)?.let { RemoteDraft(it.toString()) }
-        }
-    }
-}
-
-/**
- * 首页（docs/01-product-design.md §8.1）：左侧“允许控制本机”展示设备码、局域网地址、临时密码与服务器连接状态，
- * 可一键复制连接信息；右侧输入（或粘贴）对方设备码、局域网地址发起连接，并列出局域网里发现的设备（docs/01 §7.5）。
+ * 首页（docs/01-product-design.md §8.1）：“本机”与“对方”是一条线的两端。本机是一张渐变卡片，显示设备码、局域网地址与临时密码；
+ * 对方卡片里输入（或粘贴）设备码、局域网地址发起连接，连接的四个阶段沿两张卡片之间的线走过去，开始建立加密连接时
+ * 同一片渐变漫到对方卡片上。下面是常用设备，点一下直接连接。
  *
- * 本机不能被控（[canBeControlled] 为 false：Web、V1.0 的鸿蒙（ADR-021），以及 B9 之前的 Android 与 iOS）时只显示右侧栏。
- * [onConnect] 由调用方查找对方、输入密码并握手（[connectStatus] 反映进度与失败原因，进行中可 [onCancelConnect]）。
- * 临时密码默认遮挡，[onRefreshPassword] 立即作废旧密码。[clipboard] 为 null 的平台不显示复制、粘贴按钮，只能写的
- * （鸿蒙）不显示粘贴按钮。[hint] 为输入框下的说明（[connectHint]）。
+ * 本机不能被控（[canBeControlled] 为 false：Web、V1.0 的鸿蒙（ADR-021）、iOS）时没有本机卡片，渐变直接用在输入区。
+ * [clipboard] 为 null 的平台不显示复制、粘贴按钮，只能写的（鸿蒙、Web）不显示粘贴按钮。[hint] 为输入框下的说明（[connectHint]）。
+ * [trustOffer] 不为 null 时询问要不要信任刚控制过本机的设备（ADR-029）。
  * [onEnableInput] 不为 null 表示对方现在只能查看、还不能操控本机（Android 没有开启无障碍服务），显示说明与“去开启”。
  */
 @Composable
 internal fun HomeScreen(
     canBeControlled: Boolean,
+    localName: String,
     localStatus: LocalDeviceStatus,
     temporaryPassword: String?,
-    onRefreshPassword: () -> Unit,
     clipboard: ClipboardAccess?,
     draft: RemoteDraft,
-    onDraftChange: (RemoteDraft) -> Unit,
-    lanDevices: List<LanDevice>,
-    trustedHosts: List<TrustedHost>,
-    recentConnections: List<RecentConnection>,
+    peerName: String?,
+    devices: List<DeviceEntry>,
+    discoversLan: Boolean,
     connectStatus: ConnectStatus,
-    onConnect: (ConnectRequest) -> Unit,
-    onCancelConnect: () -> Unit,
+    actions: HomeActions,
     modifier: Modifier = Modifier,
     hint: StringResource? = null,
     onEnableInput: (() -> Unit)? = null,
+    trustOffer: TrustedController? = null,
+    onTrust: (TrustedController) -> Unit = {},
+    onDismissTrust: () -> Unit = {},
+    /** 本机被控时是否接受操作；false（鸿蒙，ADR-031）时本机卡片写明别人只能看画面。 */
+    acceptsInput: Boolean = true,
+    /** 不为 null 表示广播扩展正在共享（iOS 27 以下，ADR-032）：说明情况并提供停止。 */
+    onStopSharing: (() -> Unit)? = null,
 ) {
-    val remote: @Composable (Modifier) -> Unit = { cardModifier ->
-        RemoteControlCard(
-            draft,
-            onDraftChange,
-            clipboard,
-            lanDevices,
-            trustedHosts,
-            recentConnections,
-            connectStatus,
-            onConnect,
-            onCancelConnect,
-            hint,
-            cardModifier,
-        )
-    }
-    val local: @Composable (Modifier) -> Unit = { cardModifier ->
-        LocalDeviceCard(localStatus, temporaryPassword, onRefreshPassword, clipboard, onEnableInput, cardModifier)
-    }
-    BoxWithConstraints(modifier = modifier) {
-        val scroll = Modifier.verticalScroll(rememberScrollState()).padding(24.dp)
-        when {
-            !canBeControlled -> {
-                Column(modifier = scroll) {
-                    remote(Modifier.widthIn(max = SinglePaneMaxWidth))
-                }
+    BoxWithConstraints(modifier = modifier.verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= SplitWidth
+        val gutter = if (wide) 24.dp else 14.dp
+        val contentWidth = minOf(maxWidth, MaxContentWidth) - gutter * 2
+        Column(
+            modifier =
+                Modifier
+                    .widthIn(max = MaxContentWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = gutter)
+                    .padding(top = 6.dp, bottom = 24.dp),
+        ) {
+            val local: @Composable (Modifier) -> Unit = { cardModifier ->
+                LocalCard(
+                    name = localName,
+                    acceptsInput = acceptsInput,
+                    status = localStatus,
+                    temporaryPassword = temporaryPassword,
+                    onRefreshPassword = actions.onRefreshPassword,
+                    clipboard = clipboard,
+                    wide = wide,
+                    width = if (wide) (contentWidth - HeroGap) / 2 else contentWidth,
+                    modifier = cardModifier,
+                )
             }
+            val form: @Composable (FormTone) -> Unit = { tone ->
+                // 有本机卡片时进度显示在连线旁边，否则显示在输入框下。
+                RemoteForm(draft, clipboard, connectStatus, hint, tone, actions, large = wide, showProgress = !canBeControlled)
+            }
+            when {
+                canBeControlled && wide -> {
+                    val joined = (contentWidth - HeroGap) / 2 >= SplitGradientWidth
+                    SplitHero(connectStatus, peerName, if (joined) HeroGradient.PEER else HeroGradient.CARD, local, form)
+                }
 
-            maxWidth >= TwoPaneWidth -> {
-                Row(modifier = scroll, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    local(Modifier.weight(1f))
-                    remote(Modifier.weight(1f))
+                canBeControlled -> {
+                    StackedHero(connectStatus, local, form)
                 }
-            }
 
-            else -> {
-                Column(modifier = scroll, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    local(Modifier)
-                    remote(Modifier)
+                wide -> {
+                    BannerHero(hint == null, form)
+                }
+
+                else -> {
+                    CompactHero(localName, form)
                 }
             }
+            if (trustOffer != null) TrustOfferNotice(trustOffer, wide, onTrust, onDismissTrust)
+            if (onStopSharing != null) ScreenSharingNotice(onStopSharing)
+            if (onEnableInput != null) InputDisabledNotice(onEnableInput)
+            DeviceSection(devices, contentWidth, wide, discoversLan, connectStatus.inProgress, actions)
         }
     }
 }
 
-/**
- * 本机设备码（服务器分配，未知时显示占位；仅局域网模式不显示）、局域网地址、临时密码（默认遮挡，可显示、可刷新）、
- * “复制连接信息”与服务器连接状态。
- */
+/** 宽屏：两张等高的卡片，中间一条线。线与设备码、输入框的中线对齐。 */
 @Composable
-private fun LocalDeviceCard(
-    status: LocalDeviceStatus,
-    temporaryPassword: String?,
-    onRefreshPassword: () -> Unit,
-    clipboard: ClipboardAccess?,
-    onEnableInput: (() -> Unit)?,
-    modifier: Modifier = Modifier,
+private fun SplitHero(
+    status: ConnectStatus,
+    peerName: String?,
+    peerGradient: HeroGradient,
+    local: @Composable (Modifier) -> Unit,
+    form: @Composable (FormTone) -> Unit,
 ) {
-    var revealed by remember { mutableStateOf(false) }
-    SectionCard(title = stringResource(Res.string.home_local_title), modifier = modifier) {
-        if (status.connection != ServerConnection.LAN_ONLY) {
-            LabeledValue(label = stringResource(Res.string.home_local_device_id), value = status.deviceId?.formatted() ?: "--- --- ---")
-        }
-        status.lanAddress?.let { LabeledValue(label = stringResource(Res.string.home_local_lan_address), value = it.toString()) }
-        val shown =
-            when {
-                temporaryPassword == null -> "--------"
-                revealed -> temporaryPassword
-                else -> "•".repeat(temporaryPassword.length)
-            }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LabeledValue(label = stringResource(Res.string.home_local_password), value = shown)
-            if (temporaryPassword != null) {
-                TextButton(onClick = { revealed = !revealed }) {
-                    Text(stringResource(if (revealed) Res.string.home_password_hide else Res.string.home_password_show))
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            local(Modifier.weight(1f).fillMaxHeight())
+            Spacer(Modifier.width(HeroGap))
+            PeerCard(status, peerGradient, revealFromTop = false, Modifier.weight(1f).fillMaxHeight()) { tone ->
+                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = HeroTopPadding)) {
+                    PeerLabel(peerName, tone, Modifier.height(HeroLabelHeight))
+                    form(tone)
                 }
-                TextButton(onClick = onRefreshPassword) { Text(stringResource(Res.string.home_password_refresh)) }
             }
         }
-        if (clipboard != null && temporaryPassword != null && (status.deviceId != null || status.lanAddress != null)) {
-            CopyConnectionButton(status, temporaryPassword, clipboard)
+        LinkLine(
+            stage = status.stage,
+            vertical = false,
+            modifier = Modifier.align(Alignment.TopCenter).offset(y = HeroLineY - LinkEnd).size(HeroGap + LinkEnd * 2, LinkEnd * 2),
+        )
+        progressText(status)?.let { text ->
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = HeroLineY + 16.dp).width(HeroGap - 4.dp),
+            )
         }
-        val label =
-            when (status.connection) {
-                ServerConnection.ONLINE -> Res.string.home_status_online
-                ServerConnection.CONNECTING -> Res.string.home_status_connecting
-                ServerConnection.OFFLINE -> Res.string.home_status_offline
-                ServerConnection.NOT_CONFIGURED -> Res.string.home_status_not_configured
-                ServerConnection.LAN_ONLY -> Res.string.home_status_lan_only
-                ServerConnection.INVALID_ADDRESS -> Res.string.home_status_invalid_server
+    }
+}
+
+/** 窄屏：上下两张卡片，竖向的短线连着，进度文字在线的右边。 */
+@Composable
+private fun StackedHero(
+    status: ConnectStatus,
+    local: @Composable (Modifier) -> Unit,
+    form: @Composable (FormTone) -> Unit,
+) {
+    local(Modifier.fillMaxWidth())
+    // 线的两端要压在卡片边缘上，所以画在两张卡片之上，并且比间隔高出两个半径。
+    Row(modifier = Modifier.fillMaxWidth().height(StackedGap).zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.weight(1f))
+        LinkLine(status.stage, vertical = true, Modifier.requiredHeight(StackedGap + LinkEnd * 2).width(LinkEnd * 2))
+        Box(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+            progressText(status)?.let { HintText(it, color = MaterialTheme.colorScheme.onBackground) }
+        }
+    }
+    PeerCard(status, HeroGradient.BANNER, revealFromTop = true, Modifier.fillMaxWidth()) { tone ->
+        Column(modifier = Modifier.padding(14.dp)) { form(tone) }
+    }
+}
+
+/** 只作主控端、宽屏（浏览器、iPad、鸿蒙平板）：横贯页面的渐变，说明在左，输入区在右。 */
+@Composable
+private fun BannerHero(
+    showIntro: Boolean,
+    form: @Composable (FormTone) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heroGradient(HeroGradient.BANNER, RoundedCornerShape(28.dp))
+                .padding(start = 40.dp, end = 32.dp, top = 40.dp, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(Res.string.home_remote_title),
+                color = Color.White,
+                fontSize = 27.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            // 浏览器的提示写在输入框下面，已经说明了填什么，不再重复。
+            if (showIntro) {
+                Text(stringResource(Res.string.home_remote_intro), color = Color.White, style = MaterialTheme.typography.bodyLarge)
             }
-        AssistChip(onClick = {}, label = { Text(stringResource(label)) })
-        if (onEnableInput != null) InputDisabledNotice(onEnableInput)
+        }
+        Column(
+            modifier =
+                Modifier
+                    .weight(1.15f)
+                    .widthIn(max = 480.dp)
+                    .card(HeroShape)
+                    .padding(20.dp),
+        ) { form(FormTone.SURFACE) }
+    }
+}
+
+/** 只作主控端、窄屏（iOS、鸿蒙手机）：输入区直接放在渐变卡片上。 */
+@Composable
+private fun CompactHero(
+    localName: String,
+    form: @Composable (FormTone) -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heroGradient(HeroGradient.CARD, HeroShape)
+                .padding(horizontal = 18.dp, vertical = 20.dp),
+    ) {
+        Text(stringResource(Res.string.home_remote_title), color = Color.White, style = MaterialTheme.typography.titleLarge)
+        Text(
+            stringResource(Res.string.home_local_name, localName),
+            color = Color.White,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 2.dp, bottom = 16.dp),
+        )
+        form(FormTone.GRADIENT)
+    }
+}
+
+/** 关闭了“被控时需要我确认”就没有确认窗口可以勾选信任，会话结束后在这里问一次（ADR-029）。 */
+@Composable
+private fun TrustOfferNotice(
+    controller: TrustedController,
+    wide: Boolean,
+    onTrust: (TrustedController) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val text: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(13.dp), verticalAlignment = Alignment.CenterVertically) {
+            DeviceTile(controller.platform, controller.publicKey, lit = true, size = 40.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(stringResource(Res.string.home_trust_offer_title, controller.name), style = MaterialTheme.typography.titleSmall)
+                HintText(stringResource(Res.string.home_trust_offer_hint))
+            }
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AppButton(stringResource(Res.string.home_trust_offer_dismiss), onDismiss, tone = ButtonTone.SOFT, height = 40.dp)
+            AppButton(stringResource(Res.string.approval_trust), { onTrust(controller) }, height = 40.dp)
+        }
+    }
+    val card =
+        Modifier
+            .padding(top = 14.dp)
+            .fillMaxWidth()
+            .card(RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    if (wide) {
+        Row(modifier = card, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            text(Modifier.weight(1f))
+            actions()
+        }
+    } else {
+        Column(modifier = card, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            text(Modifier.fillMaxWidth())
+            actions()
+        }
     }
 }
 
 /** 先说明服务做什么、不做什么，再由用户自己去系统设置里开启（docs/01 §7.1）。 */
 @Composable
 private fun InputDisabledNotice(onEnable: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(stringResource(Res.string.home_input_off), style = MaterialTheme.typography.titleSmall)
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 14.dp)
+                .fillMaxWidth()
+                .card(RoundedCornerShape(20.dp))
+                .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(Res.string.home_input_off), style = MaterialTheme.typography.titleSmall)
+            HintText(stringResource(Res.string.home_input_explain))
+        }
+        AppButton(stringResource(Res.string.home_input_enable), onEnable, tone = ButtonTone.SOFT, height = 40.dp)
+    }
+}
+
+/** 广播扩展接手后，主应用这一页说明切到别的应用也不会断，并提供停止。 */
+@Composable
+private fun ScreenSharingNotice(onStop: () -> Unit) {
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 14.dp)
+                .fillMaxWidth()
+                .card(RoundedCornerShape(20.dp))
+                .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(Res.string.home_sharing_on), style = MaterialTheme.typography.titleSmall)
+            HintText(stringResource(Res.string.home_sharing_on_hint))
+        }
+        AppButton(stringResource(Res.string.home_sharing_stop), onStop, tone = ButtonTone.SOFT, height = 40.dp)
+    }
+}
+
+/** 常用设备：最多列 [HOME_DEVICES] 台，其余到“设备”页看。 */
+@Composable
+private fun DeviceSection(
+    devices: List<DeviceEntry>,
+    width: Dp,
+    wide: Boolean,
+    discoversLan: Boolean,
+    busy: Boolean,
+    actions: HomeActions,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 14.dp, bottom = 4.dp).height(36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
-            stringResource(Res.string.home_input_explain),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            stringResource(Res.string.home_devices_title),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
         )
-        OutlinedButton(onClick = onEnable) { Text(stringResource(Res.string.home_input_enable)) }
-    }
-}
-
-/** 把设备码、局域网地址与临时密码按 docs/01 §8.1 的格式复制到剪贴板，按钮文字短暂变为“已复制”。 */
-@Composable
-private fun CopyConnectionButton(
-    status: LocalDeviceStatus,
-    temporaryPassword: String,
-    clipboard: ClipboardAccess,
-) {
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(COPIED_FEEDBACK_MILLIS)
-            copied = false
+        if (devices.size > HOME_DEVICES) {
+            TextAction(stringResource(Res.string.home_devices_all, devices.size), actions.onShowAllDevices)
         }
     }
-    val title = stringResource(Res.string.share_title)
-    val deviceIdLine =
-        status.deviceId
-            ?.takeIf {
-                status.connection != ServerConnection.LAN_ONLY
-            }?.let { stringResource(Res.string.share_device_id, it.formatted()) }
-    val addressLine = status.lanAddress?.let { stringResource(Res.string.share_lan_address, it.toString()) }
-    val passwordLine = stringResource(Res.string.share_password, temporaryPassword)
-    OutlinedButton(onClick = {
-        clipboard.writeText(ConnectionShareText.format(title, deviceIdLine, addressLine, passwordLine))
-        copied = true
-    }) {
-        Text(stringResource(if (copied) Res.string.home_copied else Res.string.home_copy_connection))
-    }
-}
-
-@Composable
-private fun LabeledValue(
-    label: String,
-    value: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Monospace)
-    }
-}
-
-/**
- * 输入对方设备码或局域网地址；纯数字输满 9 位后按 Luhn 校验位即时提示抄错。“粘贴”（或直接把复制的连接信息粘贴进输入框）
- * 一次填好对方与临时密码。点局域网设备或最近连接的条目把它填入输入框；信任了本机的设备不用填，点按钮直接连接。
- */
-@Composable
-private fun RemoteControlCard(
-    draft: RemoteDraft,
-    onDraftChange: (RemoteDraft) -> Unit,
-    clipboard: ClipboardAccess?,
-    lanDevices: List<LanDevice>,
-    trustedHosts: List<TrustedHost>,
-    recentConnections: List<RecentConnection>,
-    connectStatus: ConnectStatus,
-    onConnect: (ConnectRequest) -> Unit,
-    onCancelConnect: () -> Unit,
-    hint: StringResource?,
-    modifier: Modifier = Modifier,
-) {
-    var pasteEmpty by remember { mutableStateOf(false) }
-    val target = draft.target()
-    val digitsOnly = draft.text.all { it.isDigit() || it == ' ' }
-    val showError = digitsOnly && draft.text.count { it.isDigit() } >= DeviceId.MIN_LENGTH && target == null
-
-    SectionCard(title = stringResource(Res.string.home_remote_title), modifier = modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = draft.text,
-                onValueChange = { value ->
-                    pasteEmpty = false
-                    // 整段连接信息被粘贴进来（多行或带标签）时按连接信息填；否则只是在输入设备码或地址。
-                    val pasted = if (value.length > draft.text.length + 1) RemoteDraft.fromText(value) else null
-                    onDraftChange(
-                        pasted ?: RemoteDraft(text = value.filter { it.isLetterOrDigit() || it in ALLOWED_SYMBOLS }.take(MAX_INPUT_LENGTH)),
-                    )
-                },
-                label = { Text(stringResource(Res.string.home_remote_id_label)) },
-                placeholder = { Text(stringResource(Res.string.home_remote_placeholder)) },
-                singleLine = true,
-                isError = showError,
-                supportingText =
-                    when {
-                        showError -> ({ Text(stringResource(Res.string.home_remote_id_invalid)) })
-                        pasteEmpty -> ({ Text(stringResource(Res.string.home_paste_empty)) })
-                        draft.password != null -> ({ Text(stringResource(Res.string.home_password_filled)) })
-                        hint != null -> ({ Text(stringResource(hint)) })
-                        else -> null
-                    },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.weight(1f),
-            )
-            if (clipboard != null && clipboard.canRead) {
-                TextButton(onClick = {
-                    val pasted = clipboard.readText()?.let(RemoteDraft::fromText)
-                    pasteEmpty = pasted == null
-                    if (pasted != null) onDraftChange(pasted)
-                }) { Text(stringResource(Res.string.home_paste)) }
+    val shown = devices.take(HOME_DEVICES)
+    when {
+        shown.isEmpty() -> {
+            Box(modifier = Modifier.fillMaxWidth().card(RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 22.dp)) {
+                NoDevicesText(discoversLan)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val enabled = target != null && !connectStatus.inProgress
-            Button(
-                onClick = { target?.let { onConnect(ConnectRequest(it, viewOnly = false, password = draft.password)) } },
-                enabled = enabled,
-            ) { Text(stringResource(Res.string.home_action_control)) }
-            OutlinedButton(
-                onClick = { target?.let { onConnect(ConnectRequest(it, viewOnly = true, password = draft.password)) } },
-                enabled = enabled,
-            ) { Text(stringResource(Res.string.home_action_view)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ConnectStatusText(connectStatus, Modifier.weight(1f, fill = false))
-            if (connectStatus.inProgress) {
-                TextButton(onClick = onCancelConnect) { Text(stringResource(Res.string.home_connect_cancel)) }
-            }
-        }
-        if (trustedHosts.isNotEmpty()) {
-            Text(stringResource(Res.string.trusted_hosts_title), style = MaterialTheme.typography.titleSmall)
-            TrustedHostList(
-                trustedHosts,
-                lanDevices,
-                enabled = !connectStatus.inProgress,
-                onConnect = { host, viewOnly -> onConnect(ConnectRequest(ConnectTarget.Trusted(host), viewOnly)) },
-            )
-        }
-        if (lanDevices.isNotEmpty()) {
-            Text(stringResource(Res.string.devices_lan_title), style = MaterialTheme.typography.titleSmall)
-            LanDeviceList(lanDevices, onSelect = { onDraftChange(RemoteDraft.forDevice(it)) })
-        }
-        Text(stringResource(Res.string.home_recent_title), style = MaterialTheme.typography.titleSmall)
-        RecentConnectionList(recentConnections, onSelect = { onDraftChange(RemoteDraft(it.deviceId.formatted())) })
-    }
-}
 
-/** 连接进度与失败原因（docs/01 §7.2、§7.8）。 */
-@Composable
-private fun ConnectStatusText(
-    status: ConnectStatus,
-    modifier: Modifier = Modifier,
-) {
-    val (text, isError) =
-        when (status) {
-            ConnectStatus.Idle -> return
-            ConnectStatus.Resolving -> stringResource(Res.string.home_connect_resolving) to false
-            ConnectStatus.Authenticating -> stringResource(Res.string.home_connect_authenticating) to false
-            ConnectStatus.AwaitingApproval -> stringResource(Res.string.home_connect_awaiting_approval) to false
-            ConnectStatus.PeerOffline -> stringResource(Res.string.home_connect_peer_offline) to true
-            ConnectStatus.NotConnected -> stringResource(Res.string.home_connect_not_connected) to true
-            ConnectStatus.LanUnreachable -> stringResource(Res.string.home_connect_lan_unreachable) to true
-            ConnectStatus.Failed -> stringResource(Res.string.home_connect_failed) to true
-            ConnectStatus.Unsupported -> stringResource(Res.string.home_connect_unsupported) to true
-            ConnectStatus.WebRtcDisabled -> stringResource(Res.string.home_connect_webrtc_disabled) to true
-            ConnectStatus.InsecurePage -> stringResource(Res.string.home_connect_insecure_page) to true
-            is ConnectStatus.Ended -> endedText(status) to true
-        }
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier,
-    )
-}
-
-/** 结束原因的文案（docs/01 §7.8）。 */
-@Composable
-private fun endedText(status: ConnectStatus.Ended): String {
-    if (status.reason == CloseReason.REJECTED && status.rejectReason == RejectReason.LOCKED_OUT) {
-        val minutes = ((status.retryAfterSeconds ?: SECONDS_PER_MINUTE) + SECONDS_PER_MINUTE - 1) / SECONDS_PER_MINUTE
-        return stringResource(Res.string.home_connect_locked_out, minutes)
-    }
-    val text: StringResource =
-        when (status.reason) {
-            CloseReason.REJECTED -> {
-                when (status.rejectReason) {
-                    RejectReason.BAD_PASSWORD -> Res.string.home_connect_bad_password
-
-                    RejectReason.USER_DECLINED -> Res.string.home_connect_declined
-
-                    RejectReason.BUSY -> Res.string.home_connect_busy
-
-                    RejectReason.TIMEOUT -> Res.string.home_connect_no_response
-
-                    RejectReason.PROTOCOL_UNSUPPORTED -> Res.string.home_connect_protocol_unsupported
-
-                    // 免密连接被拒（NOT_TRUSTED）时 App 会改问密码，走不到这里。
-                    RejectReason.NOT_ALLOWED, RejectReason.LOCKED_OUT, RejectReason.NOT_TRUSTED, null -> Res.string.home_connect_not_allowed
+        wide -> {
+            val columns = if (width >= ThreeColumnWidth - 48.dp) 3 else 2
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                shown.chunked(columns).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach {
+                            DeviceCard(
+                                it,
+                                enabled = !busy && it.controllable,
+                                { actions.onOpenDevice(it) },
+                                Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
             }
+        }
 
-            CloseReason.REMOTE_HANGUP -> {
-                Res.string.home_connect_remote_hangup
-            }
-
-            CloseReason.PEER_OFFLINE -> {
-                Res.string.home_connect_peer_offline
-            }
-
-            CloseReason.TIMEOUT -> {
-                Res.string.home_connect_timeout
-            }
-
-            CloseReason.SECURITY_VIOLATION -> {
-                Res.string.home_connect_security_violation
-            }
-
-            CloseReason.NETWORK_FAILED -> {
-                Res.string.home_connect_network_failed
-            }
-
-            CloseReason.LOCAL_HANGUP, CloseReason.PROTOCOL_ERROR -> {
-                Res.string.home_connect_failed
+        else -> {
+            Column(modifier = Modifier.fillMaxWidth().card(RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))) {
+                shown.forEachIndexed { index, entry ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    DeviceLine(entry, onClick = { actions.onOpenDevice(entry) }, enabled = !busy && entry.controllable)
+                }
             }
         }
-    return stringResource(text)
+    }
 }
 
-private const val SECONDS_PER_MINUTE = 60
+/** 宽屏的设备卡片：鼠标移上去时右侧换成“前进”按钮，表示点一下就连接。 */
+@Composable
+private fun DeviceCard(
+    entry: DeviceEntry,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    Row(
+        modifier =
+            modifier
+                .card(shape)
+                .clip(shape)
+                .hoverable(interactions, enabled)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 15.dp)
+                .height(76.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DeviceTile(entry.platform, entry.key, lit = entry.nearby && entry.controllable)
+        DeviceText(entry, Modifier.weight(1f))
+        if (hovered) {
+            Box(
+                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(17.dp)).drawBehind { drawRect(AccentGradient) },
+                contentAlignment = Alignment.Center,
+            ) { LineIcon(Res.drawable.ic_chevron_right, contentDescription = null, size = 18.dp, tint = Color.White) }
+        } else {
+            entry.path?.let { path ->
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PathMark(path)
+                    HintText(stringResource(path.label))
+                }
+            }
+            if (!entry.controllable) HintText(stringResource(Res.string.device_not_controllable))
+        }
+    }
+}
 
-/** 输入框里除字母数字外允许的字符：设备码分组的空格、IP 地址的点与端口的冒号、主机名的连字符。 */
-private const val ALLOWED_SYMBOLS = " .:-"
-private const val MAX_INPUT_LENGTH = 64
-private const val COPIED_FEEDBACK_MILLIS = 2_000L
+/** 窄屏列表里的一行。 */
+@Composable
+internal fun DeviceLine(
+    entry: DeviceEntry,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(PaddingValues(horizontal = 14.dp, vertical = 10.dp)),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DeviceTile(entry.platform, entry.key, lit = entry.nearby && entry.controllable, size = 40.dp)
+        DeviceText(entry, Modifier.weight(1f))
+        entry.path?.let { PathLabel(it) }
+        if (!entry.controllable) HintText(stringResource(Res.string.device_not_controllable))
+    }
+}
+
+/** 首页最多列几台设备。 */
+private const val HOME_DEVICES = 6
+
+/** 窄屏两张卡片的间隔，竖线就在这里。 */
+private val StackedGap = 38.dp
+
+// 宽屏卡片的纵向排布：顶部留白 + 一行标题之后是 60dp 高的设备码 / 输入框，连线对齐它们的中线。
+internal val HeroTopPadding = 22.dp
+internal val HeroLabelHeight = 32.dp
+internal val HeroMainHeight = 60.dp
+private val HeroLineY = HeroTopPadding + HeroLabelHeight + HeroMainHeight / 2

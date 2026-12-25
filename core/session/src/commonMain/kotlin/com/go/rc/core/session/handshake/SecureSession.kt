@@ -63,6 +63,8 @@ class SecureSession internal constructor(
     private val channel: PeerChannel,
     private val sealed: SealedChannel,
     scope: CoroutineScope,
+    /** 被控端：对方申请过、本机支持的权限；其中没有授予的就是用户拒绝的。主控端不知道，与 [granted] 相同。 */
+    val requested: Set<SessionPermission> = granted,
 ) {
     private val log = Logger("session")
     private val sendMutex = Mutex()

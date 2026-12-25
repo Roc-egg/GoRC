@@ -1,5 +1,8 @@
 package com.go.rc.ui.controlled
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -8,22 +11,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.go.rc.controlled.ControlledHost
+import com.go.rc.controlled.ScreenShareHost
 import com.go.rc.core.session.link.CaptureStatus
 import com.go.rc.core.session.link.InputStatus
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
+import com.go.rc.ui.components.AppButton
+import com.go.rc.ui.components.ButtonTone
+import com.go.rc.ui.components.HintText
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
 import gorc.shared.generated.resources.controlled_capture_again
@@ -49,7 +58,8 @@ import org.jetbrains.compose.resources.stringResource
  * 授予了操控权限但本机还不能注入（缺少“辅助功能”权限、平台未实现）时同样说明。
  * 缺权限时再说明一句开关开着却不生效的原因：开发运行（[developmentLaunch]）时权限记在启动它的终端或 IDE 名下；否则多半是
  * macOS 的授权还绑在旧签名上（重新打包、升级之后），要移除再添加。
- * [host] 不为 null（Android）时授权方式不同：共享屏幕要在系统弹窗里允许，操控要开启无障碍服务，提示条带上相应的按钮。
+ * 授权方式不同的平台，提示条带上相应的按钮：[host] 不为 null（Android、鸿蒙）时共享屏幕要在系统弹窗里允许；
+ * [inputHost] 不为 null（Android）时操控要开启无障碍服务。
  * 应用窗口之外的浮条由宿主显示（[com.go.rc.controlled.ControlledIndicator]），这里只管应用里的。
  */
 @Composable
@@ -58,15 +68,16 @@ internal fun ControlledBanner(
     link: PeerLink?,
     developmentLaunch: Boolean,
     onDisconnect: () -> Unit,
-    host: ControlledHost? = null,
+    host: ScreenShareHost? = null,
+    inputHost: ControlledHost? = null,
+    /** 左上角被系统窗口按钮占用的宽度（macOS，见 AppEnvironment.windowControlsWidth）。 */
+    startInset: Dp = 0.dp,
 ) {
     val capture by (link?.capture ?: NoCapture).collectAsState()
     val captureProblem =
         when (capture) {
             CaptureStatus.PERMISSION_REQUIRED -> {
-                if (host !=
-                    null
-                ) {
+                if (host != null) {
                     Res.string.controlled_capture_consent
                 } else {
                     Res.string.controlled_capture_permission
@@ -91,9 +102,7 @@ internal fun ControlledBanner(
     val inputProblem =
         when (input) {
             InputStatus.PERMISSION_REQUIRED -> {
-                if (host !=
-                    null
-                ) {
+                if (inputHost != null) {
                     Res.string.controlled_input_service
                 } else {
                     Res.string.controlled_input_permission
@@ -108,47 +117,56 @@ internal fun ControlledBanner(
                 null
             }
         }
-    Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-        Column {
-            Row(
-                // 只避开顶部与两侧的系统栏：提示条在页面最上方，底部由导航栏自己处理。
-                modifier =
-                    Modifier
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(Res.string.controlled_banner, peerName),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onDisconnect) { Text(stringResource(Res.string.controlled_disconnect)) }
+    Column(
+        // 只避开顶部与两侧的系统栏：提示条在页面最上方，底部由导航栏自己处理。
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.errorContainer)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(start = startInset + 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val color = MaterialTheme.colorScheme.onErrorContainer
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(8.dp).background(color, CircleShape))
+            Text(
+                stringResource(Res.string.controlled_banner, peerName),
+                color = color,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AppButton(stringResource(Res.string.controlled_disconnect), onDisconnect, tone = ButtonTone.DANGER_SOLID, height = 34.dp)
+        }
+        val permissionMissing = capture == CaptureStatus.PERMISSION_REQUIRED || input == InputStatus.PERMISSION_REQUIRED
+        val permissionHint =
+            when {
+                !permissionMissing || host != null -> null
+                developmentLaunch -> Res.string.controlled_permission_dev_launch
+                else -> Res.string.controlled_permission_stale
             }
-            val permissionMissing = capture == CaptureStatus.PERMISSION_REQUIRED || input == InputStatus.PERMISSION_REQUIRED
-            val permissionHint =
-                when {
-                    !permissionMissing || host != null -> null
-                    developmentLaunch -> Res.string.controlled_permission_dev_launch
-                    else -> Res.string.controlled_permission_stale
+        listOfNotNull(reconnecting, captureProblem, inputProblem, permissionHint).forEach { problem ->
+            HintText(stringResource(problem), color = color)
+        }
+        if (host != null && permissionMissing) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (capture == CaptureStatus.PERMISSION_REQUIRED) {
+                    AppButton(
+                        stringResource(Res.string.controlled_capture_again),
+                        host::requestScreenCapture,
+                        tone = ButtonTone.SURFACE,
+                        height = 36.dp,
+                    )
                 }
-            listOfNotNull(reconnecting, captureProblem, inputProblem, permissionHint).forEach { problem ->
-                Text(
-                    stringResource(problem),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                )
-            }
-            if (host != null && permissionMissing) {
-                Row(modifier = Modifier.padding(horizontal = 8.dp)) {
-                    if (capture == CaptureStatus.PERMISSION_REQUIRED) {
-                        TextButton(onClick = host::requestScreenCapture) { Text(stringResource(Res.string.controlled_capture_again)) }
-                    }
-                    if (input == InputStatus.PERMISSION_REQUIRED) {
-                        TextButton(onClick = host::openInputSettings) { Text(stringResource(Res.string.home_input_enable)) }
-                    }
+                if (inputHost != null && input == InputStatus.PERMISSION_REQUIRED) {
+                    AppButton(
+                        stringResource(Res.string.home_input_enable),
+                        inputHost::openInputSettings,
+                        tone = ButtonTone.SURFACE,
+                        height = 36.dp,
+                    )
                 }
             }
         }
