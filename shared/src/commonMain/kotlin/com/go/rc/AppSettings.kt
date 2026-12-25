@@ -46,6 +46,10 @@ data class AppSettings(
     val privacyText: String? = null,
     /** 被控会话结束后锁定电脑：隐私屏一撤，桌面就露出来了。 */
     val lockAfterControl: Boolean = false,
+    /** 自动检查更新（ADR-037）；“仅局域网”打开时不检查。 */
+    val autoCheckUpdate: Boolean = true,
+    /** 用户选了“跳过这个版本”：自动检查到它时不再弹窗，更新的版本照常提醒。 */
+    val skippedUpdate: String = "",
 )
 
 /** 隐私屏的背景。 */

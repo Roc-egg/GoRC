@@ -17,9 +17,11 @@ val generateBuildInfo =
             libs.versions.app.versionName
                 .get()
         val defaultSignalServer = providers.gradleProperty("gorc.defaultSignalServer").getOrElse("")
+        val releasesUrl = providers.gradleProperty("gorc.releasesUrl").getOrElse("https://github.com/Roc-egg/GoRC/releases")
         val outputDirectory = layout.buildDirectory.dir("generated/buildInfo/commonMain/kotlin")
         inputs.property("versionName", versionName)
         inputs.property("defaultSignalServer", defaultSignalServer)
+        inputs.property("releasesUrl", releasesUrl)
         outputs.dir(outputDirectory)
         doLast {
             val file = outputDirectory.get().file("com/go/rc/BuildInfo.kt").asFile
@@ -34,6 +36,9 @@ val generateBuildInfo =
             |
             |    /** 设置里信令服务器留空时使用的地址；为空表示该构建没有内置服务器，只能用局域网或手动填写。 */
             |    const val DEFAULT_SIGNAL_SERVER: String = "$defaultSignalServer"
+            |
+            |    /** 从这里检查与下载更新（ADR-037）；自行分发的版本用 -Pgorc.releasesUrl 换成自己的，为空则不检查。 */
+            |    const val RELEASES_URL: String = "$releasesUrl"
             |}
             |
                 """.trimMargin(),
@@ -62,6 +67,10 @@ kotlin {
     }
 
     sourceSets {
+        androidMain.dependencies {
+            // 应用内更新用到的兼容接口（ADR-037）。
+            implementation(libs.androidx.core.ktx)
+        }
         jvmTest.dependencies {
             // 离屏渲染界面（隐私屏）要用本机的 Skia 库；应用里由 desktopApp 带上。
             implementation(compose.desktop.currentOs)
@@ -74,6 +83,9 @@ kotlin {
                 implementation(project(":core:engine"))
                 implementation(project(":core:signal"))
                 implementation(libs.kotlinx.datetime)
+                // 检查与下载更新（ADR-037）；引擎由 core:signal 按平台选择。
+                implementation(libs.ktor.client.core)
+                implementation(libs.kotlinx.ioCore)
             }
         }
         if (ohosBuild) {

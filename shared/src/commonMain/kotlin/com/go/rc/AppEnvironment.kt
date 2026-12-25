@@ -10,6 +10,8 @@ import com.go.rc.core.session.link.ClipboardAccess
 import com.go.rc.core.signal.LanNetwork
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.DocumentStore
+import com.go.rc.update.UpdateInstaller
+import com.go.rc.update.WebUpdate
 
 /**
  * 宿主传给共享界面的运行环境。平台与目录只能由宿主取得（Android 的 Context、鸿蒙的应用上下文、iOS 的沙箱），
@@ -58,6 +60,10 @@ data class AppEnvironment(
     val controlledIndicator: ControlledIndicator? = screenShareHost,
     /** 隐私屏的图片与绘制（桌面，ADR-034）；其他平台为 null，设置里不显示。 */
     val privacyHost: PrivacyHost? = null,
+    /** 能在应用里下载并安装更新的平台（桌面安装版、Android 发布版，ADR-037）；其他情况为 null，只提示去下载。 */
+    val updateInstaller: UpdateInstaller? = null,
+    /** 网页版怎么更新：取网站上部署的版本与刷新页面；其他平台为 null，从 GitHub 检查。 */
+    val webUpdate: WebUpdate? = null,
     /**
      * 开发联调：启动后按这段连接信息（与首页“粘贴”的格式相同）自动发起连接，省得在模拟器里手动输入。
      * 只由开发时的启动参数提供（iOS 为启动环境变量 GORC_DEBUG_CONNECT，普通用户无法设置），正式使用为 null。

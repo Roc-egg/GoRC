@@ -68,6 +68,8 @@ import com.go.rc.ui.components.hint
 import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.AccentGradient
 import com.go.rc.ui.theme.GoRcTheme
+import com.go.rc.ui.update.UpdateControls
+import com.go.rc.ui.update.UpdateOptions
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.app_name
 import gorc.shared.generated.resources.settings_about_title
@@ -136,6 +138,8 @@ internal fun SettingsScreen(
     privacyHost: PrivacyHost?,
     /** 自动解锁（ADR-035）；本机不支持时为 null，不显示。 */
     autoUnlock: AutoUnlockControls?,
+    /** 检查更新（ADR-037）；没有配置发布地址时为 null，不显示。 */
+    updates: UpdateControls?,
     modifier: Modifier = Modifier,
 ) {
     val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
@@ -198,7 +202,7 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.ABOUT -> {
-                                AboutSection(engine, onRunSelfTest)
+                                AboutSection(settings, onChange, engine, onRunSelfTest, updates)
                             }
                         }
                     }
@@ -293,8 +297,11 @@ private fun AppearanceSection(
 
 @Composable
 private fun AboutSection(
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
     engine: EngineStatus,
     onRunSelfTest: suspend () -> SelfTestResult,
+    updates: UpdateControls?,
 ) {
     SectionCard(title = stringResource(Res.string.settings_about_title)) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -305,6 +312,7 @@ private fun AboutSection(
                 if (engine is EngineStatus.Loaded) HintText(stringResource(Res.string.settings_engine_version, engine.version))
             }
         }
+        if (updates != null) UpdateOptions(settings, onChange, updates)
         when (engine) {
             is EngineStatus.Loaded -> {
                 SelfTestRow(onRunSelfTest)

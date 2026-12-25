@@ -127,6 +127,7 @@
 
 - 版本号：语义化版本 `MAJOR.MINOR.PATCH`，六端统一；唯一来源是 `gradle/libs.versions.toml` 的 `app-versionName` / `app-versionCode`，`iosApp/Configuration/Config.xcconfig`、`harmonyApp/AppScope/app.json5` 与 `native/CMakeLists.txt`（引擎版本）同步修改，由 `./gradlew checkVersionConsistency` 校验（CI 执行）。
 - 协议版本独立于应用版本（docs/03 §2）。
+- 安装包文件名 `GoRC-<版本>-<平台>` 与 `SHA256SUMS` 的格式是对外约定：已发布的应用按它们检查、下载更新（ADR-037），`gorc-server update` 也依赖它们，不能改名。
 - **签名材料一律不提交**：Android keystore 与 `keystore.properties`、iOS 证书与 `Local.xcconfig`、鸿蒙 `.p12/.p7b/.cer` 与 DevEco 写入 `harmonyApp/build-profile.json5` 的 `signingConfigs`、Windows 代码签名证书、Apple 公证凭据。`.gitignore` 已排除常见文件；提交前用 `git diff harmonyApp/build-profile.json5` 确认签名配置未混入。
 - 发布产物：Android APK/AAB、鸿蒙 HAP（DevEco 本机构建）、iOS 未签名 IPA（不上架 App Store，用户自行重签安装，ADR-016/022）、Windows MSI（代码签名）、macOS DMG（签名 + 公证）、Web 静态文件、服务端安装包（在服务器上构建 Docker 镜像，docs/02 §7.5）。每个发布附带 `SHA256SUMS`、许可证与第三方声明。
 - 打包脚本：iOS 未签名 IPA `tools/ios/package-unsigned-ipa.sh`（产物在 `build/ios/`，脚本确认未签名后才打包）；鸿蒙未签名 HAP `tools/harmony/package-unsigned-hap.sh [debug|release]`（产物在 `build/harmony/`，本机 `signingConfigs` 不为空时拒绝构建）；服务端安装包 `tools/server/package-server.sh`（产物在 `build/server/`，文件名是服务器上 `gorc-server update` 查找新版本的依据，不能改）。三者都附 `.sha256`。

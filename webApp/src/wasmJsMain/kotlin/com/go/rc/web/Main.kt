@@ -6,6 +6,7 @@ import com.go.rc.AppEnvironment
 import com.go.rc.BrowserClipboard
 import com.go.rc.WebApp
 import com.go.rc.core.model.DevicePlatform
+import com.go.rc.update.browserWebUpdate
 import kotlinx.browser.document
 import kotlinx.browser.window
 
@@ -15,6 +16,7 @@ fun main() {
     // 浏览器没有文件系统：设置与安全存储改存 IndexedDB（core:storage）。剪贴板只写（BrowserClipboard）。
     val environment =
         AppEnvironment(
+            webUpdate = browserWebUpdate(),
             platform = DevicePlatform.WEB,
             directories = null,
             clipboard = BrowserClipboard(),

@@ -19,6 +19,7 @@ import com.go.rc.core.engine.AndroidScreenCapture
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.signal.AndroidLanNetwork
 import com.go.rc.core.storage.AppDirectories
+import com.go.rc.update.androidUpdateInstaller
 import kotlinx.coroutines.CompletableDeferred
 
 /** Android 宿主：全屏铺到系统栏下方，共享界面按 WindowInsets 自行避让。 */
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
                 clipboard = AndroidClipboard(this),
                 lanNetwork = AndroidLanNetwork(this, localNetworkAccess::await),
                 controlledHost = controlledHost,
+                updateInstaller = androidUpdateInstaller(this),
                 // 设置里可以不跟随系统的深浅色，状态栏与导航栏的图标要按界面实际的颜色来。
                 onAppearanceChange = { dark, _ ->
                     val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }

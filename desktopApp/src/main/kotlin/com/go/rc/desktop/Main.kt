@@ -18,6 +18,7 @@ import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
 import com.go.rc.ui.controlled.DesktopPrivacyHost
+import com.go.rc.update.desktopUpdateInstaller
 import org.jetbrains.skia.Image
 import java.awt.Dimension
 import java.awt.DisplayMode
@@ -46,6 +47,8 @@ fun main() {
             clipboard = AwtClipboard(),
             controlledIndicator = indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
+            // 多开的实例共用同一个应用，由默认配置的那一个负责更新。
+            updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
