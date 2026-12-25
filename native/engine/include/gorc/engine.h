@@ -130,6 +130,7 @@ GORC_API int gorc_ed25519_verify(const uint8_t *public_key, const uint8_t *messa
  * 桌面与鸿蒙的安全存储，按名字保存小段机密字节：
  * - macOS：登录钥匙串的通用密码项，服务名 "com.go.rc.secret"；
  * - Windows：DPAPI（当前用户）加密，密文文件放在 gorc_secret_set_directory 指定目录的 secrets/ 下；
+ * - Linux：libsecret（系统钥匙环）；gorc_secret_set_directory 指定的目录用来存共享屏幕的授权凭据（ADR-036）；
  * - 鸿蒙：Asset Store Kit，设备首次解锁后可访问。
  * Android、iOS、Web 由 Kotlin 直接调用平台接口（core:storage），在这些平台上返回 GORC_ERR_NOT_SUPPORTED。
  *
@@ -398,6 +399,7 @@ GORC_API int gorc_video_sender_request_keyframe(gorc_peer *peer);
  * 主控端：开始接收、解码并渲染；已在接收时只更换渲染目标。
  * render_target 为平台图层：macOS 为 CALayer *（引擎在其中添加一个铺满的子图层，并自行持有引用）；
  * Windows 为 HWND（引擎在其上建交换链；更换或传 NULL 时同步释放，调用方随后可以销毁窗口）；
+ * Linux 为 X11 窗口编号（返回后引擎不再使用旧窗口，调用方随后可以销毁它）；
  * NULL 表示只解码不显示（诊断与测试）。macOS 的图层操作在主线程异步完成，可以从任意线程调用。
  */
 GORC_API int gorc_video_receiver_start(gorc_peer *peer, void *render_target);
@@ -420,6 +422,7 @@ GORC_API int gorc_video_get_stats(gorc_peer *peer, gorc_video_stats *out);
 
 /**
  * 屏幕采集权限：返回 1 已授权、0 未授权；不支持的平台返回 GORC_ERR_NOT_SUPPORTED。
+ * Linux 的 X11 会话不需要授权；Wayland 会话与 Android 相同，但允许过的可以记住。
  * Android 每次会话都要用户在系统弹窗里允许共享屏幕：1 表示正在共享，请求后由用户答复，调用方稍后再查。
  * request 非 0 且未授权时会弹出系统授权提示（macOS“屏幕录制”，用户授权后通常要重启应用才生效）。
  */
@@ -456,7 +459,8 @@ GORC_API int gorc_screen_frame_submit(void *pixel_buffer, int orientation);
  * 由调用方检查，引擎只负责注入。坐标是主显示器（即 gorc_video_sender_start 采集的显示器）上的归一化值
  * 0–65535；按钮与修饰键位图与 RealtimeCodec 相同。可以从任意线程调用，引擎内部串行化。
  * macOS 用 CGEvent，需要“辅助功能”授权（未授权时系统静默丢弃事件）；Windows 用 SendInput，不需要授权
- * （权限更高的窗口与 UAC 安全桌面收不到）；其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
+ * （权限更高的窗口与 UAC 安全桌面收不到）；Linux 的 X11 会话用 XTest，不需要授权，Wayland 会话经系统门户，
+ * 与屏幕采集在同一个弹窗里授权（ADR-036）；其他平台暂返回 GORC_ERR_NOT_SUPPORTED。
  * ================================================================================================== */
 
 /** 输入注入权限：1 已授权、0 未授权；request 非 0 且未授权时弹出系统授权提示（macOS“辅助功能”）。 */
@@ -514,7 +518,7 @@ GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_stat
 /* ==================================================================================================
  * 多显示器（docs/04 §7；控制消息 displays / select-display，docs/03 §9.2）
  *
- * 显示器 id 在显示器保持连接期间不变：macOS 为 CGDirectDisplayID，Windows 为 \\.\DISPLAYn 的 n。
+ * 显示器 id 在显示器保持连接期间不变：macOS 为 CGDirectDisplayID，Windows 为 \\.\DISPLAYn 的 n，Linux 由接口名算出（Wayland 为用户允许的第几块）。
  * 0 表示“主显示器”。采集与输入注入各自记着当前显示器，调用方切换时两者都要设置。
  * ================================================================================================== */
 

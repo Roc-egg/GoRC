@@ -1,6 +1,6 @@
 # Go远程（GoRC）
 
-开源、可自托管、端到端加密的跨平台远程控制软件，覆盖 **Android、iOS、HarmonyOS、Windows、macOS 和 Web**。
+开源、可自托管、端到端加密的跨平台远程控制软件，覆盖 **Android、iOS、HarmonyOS、Windows、macOS、Linux（Ubuntu）和 Web**。
 
 - **低延迟、高画质、高帧率**：平台硬件 H.265 / H.264 编解码，接收端不设抖动缓冲；局域网 1080p60 端到端延迟目标 P95 ≤ 50 ms
 - **三档画质**：自动 / 流畅 / 原画，会话中一键切换
@@ -14,6 +14,7 @@
 > | | 主控（控制别人） | 被控 |
 > |---|---|---|
 > | Windows、macOS | ✅ | ✅ |
+> | Linux（Ubuntu 22.04 起，v0.2.0 之后的版本） | ✅ | ✅ Wayland 会话第一次要点系统弹窗；没有隐私屏 |
 > | Android | ✅ | ✅ 每次连接要在手机上点一次系统的“共享屏幕” |
 > | 鸿蒙 | ✅ | 计划在 V1.0 之后 |
 > | iOS | ✅ 只在模拟器上验证过 | 计划中，仅共享画面 |
@@ -51,7 +52,7 @@
 build-logic/   Gradle 约定插件         core/        共享领域、协议、加密、会话逻辑
 shared/        Compose 界面与装配       native/      C++ 原生引擎
 androidApp/    Android 宿主            iosApp/      Xcode 工程
-harmonyApp/    DevEco 工程             desktopApp/  Windows / macOS（JVM）
+harmonyApp/    DevEco 工程             desktopApp/  Windows / macOS / Linux（JVM）
 webApp/        Kotlin/Wasm 入口        server/      Ktor 信令服务
 deploy/        服务器一键部署          docs/        文档
 ```
@@ -64,13 +65,13 @@ deploy/        服务器一键部署          docs/        文档
 
 ```bash
 git submodule update --init --recursive
-tools/native/build.sh host                 # 本机 macOS；其他平台：iossim-arm64、ios-arm64、android-arm64-v8a、android-x86_64、ohos-arm64-v8a
+tools/native/build.sh host                 # 本机 macOS 或 Linux；其他平台：iossim-arm64、ios-arm64、android-arm64-v8a、android-x86_64、ohos-arm64-v8a
 ```
 
 ```bash
 ./gradlew jvmTest :server:test             # 共享逻辑与服务端测试
 ./gradlew :androidApp:installDebug         # Android
-./gradlew :desktopApp:run                  # Windows / macOS 桌面
+./gradlew :desktopApp:run                  # Windows / macOS / Linux 桌面
 ./gradlew :webApp:wasmJsBrowserDevelopmentRun   # Web（浏览器需支持 WasmGC）
 ./gradlew :server:run                      # 信令服务，默认端口 21880
 open iosApp/iosApp.xcodeproj               # iOS：先复制 Configuration/Local.xcconfig.example 为 Local.xcconfig 并填写团队 ID
@@ -85,6 +86,13 @@ tools/native/build.sh ohos-arm64-v8a                                  # 鸿蒙�
 ./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 产出 libkn.so，连同引擎复制到 harmonyApp
 # 然后用 DevEco Studio 打开 harmonyApp/，配置签名后运行（签名配置不要提交）
 tools/harmony/package-unsigned-hap.sh debug                           # 或者命令行打未签名 HAP
+```
+
+Ubuntu（要发布的在 22.04 上打，才能装进 22.04 及以上）：
+
+```bash
+tools/linux/install-build-deps.sh          # 编译依赖（JDK 另装）
+tools/native/build.sh host && tools/linux/package-deb.sh   # 产物在 build/linux/，用 sudo apt install ./<文件> 安装
 ```
 
 自托管服务端见 [deploy/README.md](deploy/README.md)。

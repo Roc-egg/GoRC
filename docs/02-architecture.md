@@ -176,9 +176,9 @@ GoRC/
 - 会话类型按 `XDG_SESSION_TYPE` 与 `WAYLAND_DISPLAY` 判断；两条路径取得的画面都是 BGRx，经同一条编码管线。
 - X11：MIT-SHM 取整块显示器，XDamage 通知变化，按目标帧率限速，静止时每秒用最后一帧保活；光标由 XFixes 读取，主控端没有声明自己绘制时画进画面。显示器来自 XRandR。
 - Wayland：`PortalSession`（GDBus）在一个门户会话里同时申请屏幕与输入。`gorc_screen_capture_permission(1)` 弹出系统授权，会话层每半秒查询一次，允许后自动开始推流（与 Android 相同）。每块显示器是一路 PipeWire 流，换显示器就是换流；会话真正结束时才关闭门户会话。授权凭据（restore token）存在应用数据目录，只能用一次，每次连接后换成新的。
-- 编码：`appsrc → videoscale → videoconvert → 编码器 → h264parse → appsink`，输出 Annex-B，无 B 帧，关键帧带 SPS/PPS；改码率直接设属性，改尺寸或帧率重建管线。编码器逐个试启动，第一个成功的留用。
-- 解码与呈现：`appsrc → h264parse → 解码器 → glimagesink / ximagesink`，不按时间戳等待；经 `GstVideoOverlay` 画进 JAWT 取得的 X11 窗口。没有渲染目标时用 `fakesink` 只解码。
-- 输入：X11 用 XTest，按键为 evdev 键码 + 8；Wayland 用门户的 `NotifyKeyboardKeycode`。文本在 X11 上临时把空闲键位映射成目标字符，在 Wayland 上用 `NotifyKeyboardKeysym`。
+- 编码：`appsrc → videoscale → videoconvert → 编码器 → h264parse → appsink`，输出 Annex-B，无 B 帧，去掉分隔符与附加信息，关键帧以 SPS 开头（发送端按此认关键帧）；改码率直接设属性，改尺寸或帧率重建管线。编码器逐个试启动，第一个成功的留用。
+- 解码与呈现：`appsrc → h264parse → 解码器 → glimagesink / ximagesink`，不按时间戳等待；经 `GstVideoOverlay` 画进 JAWT 取得的 X11 窗口。没有渲染目标时只解码；换渲染目标只重建呈现的那条管线。
+- 输入：X11 用 XTest，按键为 evdev 键码 + 8；Wayland 用门户的 `NotifyKeyboardKeycode`。门户的事件由一个线程逐个发送，等到答复再发下一个，避免乱序。文本：布局里有的字符按键输入，其余经剪贴板粘贴（`paste_text.cpp`）。
 - 编译要在对应架构的 Linux 上进行（`tools/native/build.sh linux-x86_64 / linux-arm64`），以 Ubuntu 22.04 为基准，保证 glibc 与 GStreamer 的最低版本。
 
 ### 3.6 Web
@@ -226,7 +226,7 @@ native/engine/
 |---|---|---|
 | 生命周期 | `gorc_engine_init(config)`、`gorc_engine_shutdown()`、`gorc_set_log_callback(cb, user, min_level)` ✅、`gorc_engine_api_version()` ✅、`gorc_engine_version()` ✅ | 全部 |
 | 诊断 | `gorc_diag_datachannel_loopback(timeout_ms, elapsed_ms)` ✅：127.0.0.1 上两个 PeerConnection 回显一条消息（Spike S1） | 全部 |
-| 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
+| 安全存储 | `gorc_secret_set_directory` / `put` / `get` / `delete` ✅：macOS 钥匙串、Windows DPAPI、Linux 钥匙环、鸿蒙 Asset Store Kit（docs/03 §4.1） | 桌面、鸿蒙 |
 | 能力 | `gorc_query_codecs(out[])`（编码/解码 × H.264/H.265 × 硬件/软件）；`gorc_display_list(out, capacity, count)` ✅（显示器 id、桌面位置、像素尺寸、刷新率、缩放、是否主显示器、名称；macOS、Windows） | 全部 |
 | 对端连接 | `gorc_peer_create(config, callbacks, user, out)`、`gorc_peer_create_offer`（主控端）、`gorc_peer_create_answer`（被控端）、`gorc_peer_set_remote_answer`、`gorc_peer_add_remote_candidate`（远端描述前到达的候选由引擎暂存）、`gorc_peer_remote_fingerprint`、`gorc_peer_destroy`、`gorc_free` ✅（ADR-023 P1）；回调：本地候选、状态、链路类型（prflx 按已收到的远端候选还原类型）、通道打开/关闭/消息 | 原生端 |
 | 数据通道 | 通道规格随 `gorc_peer_create` 一次给全（预协商，两端各自建好）；`gorc_channel_send(peer, id, data, len, binary)`、`gorc_channel_buffered_amount` ✅ | 原生端 |

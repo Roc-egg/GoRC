@@ -12,7 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.fail
 
 /**
- * 桌面安全存储经原生引擎的往返测试：macOS 写登录钥匙串，Windows 写 DPAPI 密文文件。
+ * 桌面安全存储经原生引擎的往返测试：macOS 写登录钥匙串，Windows 写 DPAPI 密文文件，Linux 写钥匙环。
  * 本机未构建引擎时跳过（CI 用 -Pgorc.engine.tests=required 强制）；钥匙串被锁等系统存储不可用时也跳过。
  */
 class EngineSecretStoreTest {

@@ -225,6 +225,10 @@ if(MSVC)
 else()
     target_compile_options(gorc_engine PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC 11（Ubuntu 22.04）在 x86_64 上把空的 std::optional 误报成未初始化；Clang 与 MSVC 都不报。保留为告警。
+    target_compile_options(gorc_engine PRIVATE -Wno-error=maybe-uninitialized)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     # 鸿蒙工具链给每次编译都加 --gcc-toolchain，编译阶段用不到会告警；这不是代码问题。
     target_compile_options(gorc_engine PRIVATE -Wno-unused-command-line-argument)
