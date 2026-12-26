@@ -57,18 +57,20 @@ $Extras = @'
         </RegistryKey>
       </Component>
     </DirectoryRef>
-    <FeatureRef Id="DefaultFeature">
-      <ComponentRef Id="GorcInstallDirRecord" />
-    </FeatureRef>
     <!-- 总是装进名为 GoRC 的文件夹：卸载时整个安装目录都会删掉，不能是用户放着别的东西的文件夹。 -->
     <CustomAction Id="GorcInstallSubfolder" Directory="INSTALLDIR" Value="[INSTALLDIR]GoRC\" />
     <InstallExecuteSequence>
       <Custom Action="GorcInstallSubfolder" Before="JpSetARPINSTALLLOCATION"><![CDATA[NOT Installed AND NOT (INSTALLDIR ~>> "\GoRC\")]]></Custom>
     </InstallExecuteSequence>
 '@
+# 组件要列在功能里才会安装；功能在模板里定义，不能在别处用 FeatureRef 再引用一次（LGHT0095）。
+$Feature = '<ComponentGroupRef Id="Files"/>'
 $End = '</Product>'
-if (($Template -split $End).Count -ne 2) { throw 'jpackage 的 main.wxs 与预期不同，检查 JDK 版本' }
-$Template.Replace($End, "$Extras`n  $End") | Set-Content -Path "$Work/resources/main.wxs" -Encoding utf8NoBOM
+foreach ($anchor in $Feature, $End) {
+    if ($Template.Split($anchor).Count -ne 2) { throw "jpackage 的 main.wxs 与预期不同（$anchor），检查 JDK 版本" }
+}
+$Template.Replace($Feature, "$Feature<ComponentRef Id=`"GorcInstallDirRecord`" />").Replace($End, "$Extras`n  $End") |
+    Set-Content -Path "$Work/resources/main.wxs" -Encoding utf8NoBOM
 
 # ---- 打包 ----
 Write-Host "==> 打包 $Version"
