@@ -360,8 +360,8 @@ void Peer::dispatch(Body &&body) {
 
 // ---- 创建 ----------------------------------------------------------------------------------------
 
-Peer::Peer(Key, int role, const gorc_peer_callbacks &callbacks, void *user)
-    : role_(role), callbacks_(callbacks), user_(user), receiverCounters_(std::make_shared<video::ReceiverCounters>()) {}
+Peer::Peer(Key, int role, bool relayOnly, const gorc_peer_callbacks &callbacks, void *user)
+    : role_(role), relayOnly_(relayOnly), callbacks_(callbacks), user_(user), receiverCounters_(std::make_shared<video::ReceiverCounters>()) {}
 
 Peer::~Peer() = default;
 
@@ -407,18 +407,17 @@ int Peer::create(const gorc_peer_config &config, const gorc_peer_callbacks &call
     if (config.bind_address != nullptr && config.bind_address[0] != '\0') {
         configuration.bindAddress = std::string(config.bind_address);
     }
-    configuration.iceTransportPolicy = config.ice_transport_policy == GORC_ICE_POLICY_RELAY
-                                           ? rtc::TransportPolicy::Relay
-                                           : rtc::TransportPolicy::All;
+    const bool relayOnly = config.ice_transport_policy == GORC_ICE_POLICY_RELAY;
+    configuration.iceTransportPolicy = relayOnly ? rtc::TransportPolicy::Relay : rtc::TransportPolicy::All;
     // docs/03 §6.6：每个连接一张一次性 ECDSA P-256 证书（libdatachannel 为每个 PeerConnection 生成）。
     configuration.certificateType = rtc::CertificateType::Ecdsa;
     configuration.disableAutoNegotiation = true;
 
-    auto peer = std::make_shared<Peer>(Key(), config.role, callbacks, user);
+    auto peer = std::make_shared<Peer>(Key(), config.role, relayOnly, callbacks, user);
     peer->initialize(configuration, channels, labels);
     log::info(kTag, std::string("已创建对端连接（") + roleName(config.role) + "，数据通道 " +
                         std::to_string(channels.size()) + " 条，ICE 服务器 " +
-                        std::to_string(configuration.iceServers.size()) + " 个）");
+                        std::to_string(configuration.iceServers.size()) + " 个" + (relayOnly ? "，强制中继" : "") + "）");
     out = std::move(peer);
     return GORC_OK;
 }
@@ -431,6 +430,10 @@ void Peer::initialize(const rtc::Configuration &configuration, const std::vector
     pc_->onLocalCandidate([weak](rtc::Candidate candidate) {
         auto self = weak.lock();
         if (!self) return;
+        if (self->relayOnly_ && candidate.type() == rtc::Candidate::Type::Relayed) {
+            GateEntry entry(*self);
+            if (entry && candidate.address()) self->onOwnRelay(*candidate.address());
+        }
         const std::string line = candidate.candidate();
         const std::string mid = candidate.mid();
         self->dispatch([&] {
@@ -664,6 +667,9 @@ int Peer::setRemoteAnswer(const std::string &answer) {
 
 // 设置远端描述，再补上之前暂存的候选：对端的候选经同一条加密通道到达，但可能先于 offer/answer 被处理。
 void Peer::applyRemoteDescription(rtc::Description description) {
+    // SDP 里夹带的候选会直接进 ICE，强制中继时要先拿出来，和单独发来的一样过一遍。
+    std::vector<rtc::Candidate> embedded;
+    if (relayOnly_) embedded = description.extractCandidates();
     pc_->setRemoteDescription(std::move(description));
     std::vector<rtc::Candidate> pending;
     {
@@ -671,7 +677,36 @@ void Peer::applyRemoteDescription(rtc::Description description) {
         remoteDescriptionSet_ = true;
         pending.swap(pendingCandidates_);
     }
-    for (auto &candidate : pending) pc_->addRemoteCandidate(std::move(candidate));
+    for (auto &candidate : embedded) offerRemoteCandidate(std::move(candidate));
+    for (auto &candidate : pending) offerRemoteCandidate(std::move(candidate));
+}
+
+void Peer::offerRemoteCandidate(rtc::Candidate candidate) {
+    if (relayOnly_) {
+        candidate.resolve(rtc::Candidate::ResolveMode::Simple);  // 只认数字地址，不去解析域名
+        const bool relayed = candidate.type() == rtc::Candidate::Type::Relayed;
+        std::lock_guard<std::mutex> lock(mutex_);
+        switch (relayGate_.check(relayed, candidate.address())) {
+            case RelayOnly::Verdict::ACCEPT:
+                break;
+            case RelayOnly::Verdict::DROP:
+                return;
+            case RelayOnly::Verdict::WAIT:
+                if (awaitingRelay_.size() < 64) awaitingRelay_.push_back(std::move(candidate));
+                return;
+        }
+    }
+    pc_->addRemoteCandidate(std::move(candidate));
+}
+
+void Peer::onOwnRelay(const std::string &address) {
+    std::vector<rtc::Candidate> waiting;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        relayGate_.addOwn(address);
+        waiting.swap(awaitingRelay_);
+    }
+    for (auto &candidate : waiting) offerRemoteCandidate(std::move(candidate));
 }
 
 int Peer::addRemoteCandidate(const std::string &candidate, const std::string &mid) {
@@ -693,7 +728,7 @@ int Peer::addRemoteCandidate(const std::string &candidate, const std::string &mi
             return GORC_OK;
         }
     }
-    pc_->addRemoteCandidate(std::move(parsed));
+    offerRemoteCandidate(std::move(parsed));
     bool resolvePath = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);

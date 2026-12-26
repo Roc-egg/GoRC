@@ -263,7 +263,10 @@ GORC_API int gorc_p256_point_check(const uint8_t *point);
 #define GORC_PEER_ROLE_CONTROLLER 0
 #define GORC_PEER_ROLE_CONTROLLED 1
 
-/** ICE 候选策略，与 Kotlin IceTransportPolicy 声明顺序一致。 */
+/**
+ * ICE 候选策略，与 Kotlin IceTransportPolicy 声明顺序一致。RELAY 要在 ice_servers 里给出 TURN：只公布中继候选，也只与
+ * 同一台中继服务器上的对方候选通信，不向对方的其他地址发任何包——发了就等于把本机地址告诉对方。
+ */
 #define GORC_ICE_POLICY_ALL 0
 #define GORC_ICE_POLICY_RELAY 1
 

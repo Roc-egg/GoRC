@@ -5,8 +5,12 @@ import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.DataChannelSpec
 import com.go.rc.core.protocol.IceServerConfig
+import com.go.rc.core.rtc.IceTransportPolicy
+import com.go.rc.core.rtc.IceTransportPolicy.ALL
+import com.go.rc.core.rtc.IceTransportPolicy.RELAY_ONLY
 import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
+import com.go.rc.core.rtc.PeerRole
 import com.go.rc.core.rtc.RtcDataChannel
 import com.go.rc.core.rtc.RtcEngine
 import com.go.rc.core.rtc.RtcPeer
@@ -15,11 +19,13 @@ import com.go.rc.core.session.handshake.HandshakeEnv
 import com.go.rc.core.session.handshake.HandshakeFixtures.PASSWORD
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.SecureSession
+import com.go.rc.core.session.handshake.SessionRole
 import com.go.rc.core.session.handshake.realTimeHandshakeTest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -121,6 +127,23 @@ class DirectRetryTest {
             pair.close()
         }
 
+    /** 强制中继：不论哪一端打开，都不能再去试直连，那会把本机地址发给对方；打开的那一端每条连接都只准走中继。 */
+    @Test
+    fun relayOnlyNeverTriesADirectLink() =
+        realTimeHandshakeTest { env ->
+            for (role in SessionRole.entries) {
+                val engine = RelayedEngine(rtcEngine() ?: return@realTimeHandshakeTest)
+                val pair = connectRelayed(env, engine, relayOnly = role) ?: return@realTimeHandshakeTest
+                delay(1_500)
+                assertEquals(0, engine.createdDirect.get(), "$role 打开时不试直连")
+                assertEquals(ConnectionPath.RELAY, pair.path)
+                val expected = PeerRole.entries.associateWith { if (it.name == role.name) RELAY_ONLY else ALL }
+                assertEquals(expected, engine.policies.toMap(), "$role 打开")
+                pair.close()
+                withTimeout(5_000) { env.endpoint.activeSession.first { it == null } }
+            }
+        }
+
     @Test
     fun directAttemptsUseStunOnlyAndSlowDown() {
         val servers =
@@ -159,6 +182,7 @@ class DirectRetryTest {
     private suspend fun connectRelayed(
         env: HandshakeEnv,
         engine: RelayedEngine,
+        relayOnly: SessionRole? = null,
     ): LinkPair? {
         val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, setOf(SessionPermission.CONTROL_INPUT))).session
         val secure = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
@@ -176,6 +200,7 @@ class DirectRetryTest {
                 injector,
                 LocalCapabilities(DevicePlatform.MACOS),
                 directRetry = timing,
+                relayOnly = relayOnly == SessionRole.CONTROLLED,
             )
         val controller =
             PeerLink(
@@ -186,6 +211,7 @@ class DirectRetryTest {
                 env.scope,
                 local = LocalCapabilities(DevicePlatform.WINDOWS),
                 directRetry = timing,
+                relayOnly = relayOnly == SessionRole.CONTROLLER,
             )
         val states = CopyOnWriteArrayList<LinkState>()
         env.scope.launch { controller.state.collect(states::add) }
@@ -213,6 +239,9 @@ private class RelayedEngine(
     val createdDirect = AtomicInteger()
     val connectedDirect = AtomicInteger()
 
+    /** 每一端建连接时用的策略。 */
+    val policies = ConcurrentHashMap<PeerRole, IceTransportPolicy>()
+
     override fun createPeer(
         config: PeerConfig,
         listener: PeerListener,
@@ -220,6 +249,7 @@ private class RelayedEngine(
         val direct = config.iceServers.isEmpty()
         (if (direct) createdDirect else createdRelayed).incrementAndGet()
         open.incrementAndGet()
+        policies[config.role] = config.iceTransportPolicy
         val works = directWorks
         val observed =
             object : PeerListener by listener {
@@ -235,7 +265,11 @@ private class RelayedEngine(
                     listener.onPathChanged(if (direct) path else ConnectionPath.RELAY)
                 }
             }
-        return CountedPeer(real.createPeer(config.copy(iceServers = emptyList()), observed), blocked = direct && !works)
+        return CountedPeer(
+            real.createPeer(config.copy(iceServers = emptyList(), iceTransportPolicy = ALL), observed),
+            blocked =
+                direct && !works,
+        )
     }
 
     private inner class CountedPeer(

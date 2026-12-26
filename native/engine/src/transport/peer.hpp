@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "transport/relay_only.hpp"
 #include "video/video_pipeline.hpp"
 
 namespace gorc::rtp {
@@ -36,7 +37,7 @@ private:
     };
 
 public:
-    Peer(Key, int role, const gorc_peer_callbacks &callbacks, void *user);
+    Peer(Key, int role, bool relayOnly, const gorc_peer_callbacks &callbacks, void *user);
     ~Peer();
     Peer(const Peer &) = delete;
     Peer &operator=(const Peer &) = delete;
@@ -74,6 +75,10 @@ private:
     void addReceiveTrack();
     void configureSendTrack();
     void applyRemoteDescription(rtc::Description description);
+    /** 把对方的候选交给 ICE；强制中继时先按 [RelayOnly] 取舍，还拿不准的先留着。 */
+    void offerRemoteCandidate(rtc::Candidate candidate);
+    /** 强制中继：拿到了自己的中继地址，留着的候选可以定了。 */
+    void onOwnRelay(const std::string &address);
     void onStateChange(rtc::PeerConnection::State state);
     void reportPath();
     void onVideoFrame(rtc::binary &&frame, int64_t captureMicros);
@@ -92,6 +97,7 @@ private:
     void closeGate();
 
     const int role_;
+    const bool relayOnly_;
     const gorc_peer_callbacks callbacks_;
     void *const user_;
 
@@ -106,6 +112,8 @@ private:
     bool localDescriptionSet_ = false;
     bool remoteDescriptionSet_ = false;
     std::vector<rtc::Candidate> pendingCandidates_;
+    RelayOnly relayGate_;
+    std::vector<rtc::Candidate> awaitingRelay_;
     bool connected_ = false;
     std::optional<int> reportedPath_;
     bool remoteTypeUnresolved_ = false;

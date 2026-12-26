@@ -20,6 +20,7 @@ import com.go.rc.core.protocol.chunked.AuxObject
 import com.go.rc.core.protocol.realtime.RealtimeFrame
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.DisplayDescriptor
+import com.go.rc.core.rtc.IceTransportPolicy
 import com.go.rc.core.rtc.InputInjector
 import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
@@ -151,6 +152,8 @@ class PeerLink(
     private val directRetry: DirectRetryTiming = DirectRetryTiming(),
     /** 被控端的隐私屏；本机不能提供时为 null，主控端就不显示临时开关。 */
     private val privacy: PrivacyControl? = null,
+    /** 强制中继（docs/02 §5.2）：只走 TURN，也不在后台试直连，不让对方看到本机地址。[iceServers] 里要有 TURN。 */
+    private val relayOnly: Boolean = false,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -325,6 +328,7 @@ class PeerLink(
             engine.createPeer(
                 PeerConfig(
                     iceServers = if (direct) iceServers.withoutRelay() else iceServers,
+                    iceTransportPolicy = if (relayOnly) IceTransportPolicy.RELAY_ONLY else IceTransportPolicy.ALL,
                     role = if (role == SessionRole.CONTROLLER) PeerRole.CONTROLLER else PeerRole.CONTROLLED,
                     bindAddress = bindAddress,
                 ),
@@ -637,7 +641,8 @@ class PeerLink(
             return
         }
         if (offer.direct) {
-            answerDirect(offer)
+            // 强制中继时 caps 里没有声明支持，对方不该来试。
+            if (relayOnly) log.w { "强制中继，不试直连" } else answerDirect(offer)
             return
         }
         val current = connection
@@ -797,7 +802,7 @@ class PeerLink(
 
     /** 主控端：正在走中继、对方也支持时，安排下一次尝试；已经安排或正在试就不重复。 */
     private fun scheduleDirect() {
-        if (role != SessionRole.CONTROLLER || !peerSwitchesLink || connection.path != ConnectionPath.RELAY) return
+        if (relayOnly || role != SessionRole.CONTROLLER || !peerSwitchesLink || connection.path != ConnectionPath.RELAY) return
         if (direct != null || directTimer != null) return
         val generation = connection.generation
         directTimer =
@@ -1030,7 +1035,7 @@ class PeerLink(
             SessionRole.CONTROLLED -> {
                 refreshDisplays()
                 val list = displayListMessage(displays, activeDisplayId)
-                current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays, switchesLink = true))
+                current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays, switchesLink = !relayOnly))
                 current.control.send(list)
                 captureStateMessage()?.let(current.control::send)
                 privacy?.let { current.control.send(it.state.value) }

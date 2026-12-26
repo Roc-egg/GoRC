@@ -330,6 +330,12 @@ if(GORC_BUILD_TESTS)
         target_link_libraries(gorc_loss_test PRIVATE gorc_engine)
         add_test(NAME loss COMMAND gorc_loss_test)
         set_tests_properties(loss PROPERTIES SKIP_RETURN_CODE 77)
+
+        # “强制中继”不能让对方看到本机地址（docs/02 §5.2）：用 libjuice 自带的 TURN 服务器，在本机走一遍。
+        add_executable(gorc_relay_test engine/test/relay_test.cpp)
+        target_include_directories(gorc_relay_test PRIVATE engine/src)
+        target_link_libraries(gorc_relay_test PRIVATE gorc_engine LibJuice::LibJuiceStatic)
+        add_test(NAME relay COMMAND gorc_relay_test)
     endif()
 
     # X11 上真实的屏幕采集、呈现与键鼠（ADR-036）：会占用整个屏幕，只在 GORC_TEST_DISPLAY 指明的专用 X 服务器上跑。
