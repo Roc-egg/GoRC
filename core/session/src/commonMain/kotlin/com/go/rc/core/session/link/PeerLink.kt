@@ -85,6 +85,8 @@ enum class CaptureStatus {
 
     /** 本平台还没有视频实现（ADR-023 先做 macOS）。 */
     UNSUPPORTED,
+
+    /** 没能启动（多半是没有亮着的显示器）；每隔几秒自动再试，好了就变成 [STREAMING]。 */
     FAILED,
 }
 
@@ -475,8 +477,8 @@ class PeerLink(
             return handleDirect(attempt, event)
         }
         when (event) {
-            is Event.CaptureGranted -> {
-                onCaptureGranted()
+            is Event.CaptureRetry -> {
+                retryCapture()
             }
 
             is Event.LocalCandidate -> {
@@ -1236,9 +1238,11 @@ class PeerLink(
     /**
      * 被控端：开始采集推流。没有权限时弹出系统授权，会话继续（对方看不到画面，经 `capture-state` 得知原因），
      * 之后定时复查，允许后自动开始（Android 每次会话都要允许一次；macOS 多半要重启应用才查得到）。
+     * 没能启动（显示器关着、正在切换显示模式）时隔几秒再试，对方不用重连，本机也不用有人去重开应用。
      */
     private suspend fun startCapture() {
         val target = connection.peer
+        val before = mutableCapture.value
         val result = withContext(Dispatchers.Default) { target.startVideoSender(VideoSenderConfig(source = videoSource)) }
         mutableCapture.value =
             when (result) {
@@ -1257,10 +1261,11 @@ class PeerLink(
                 }
 
                 VideoStartResult.FAILED -> {
+                    after(CAPTURE_RETRY_MILLIS, Event.CaptureRetry(connection.generation))
                     CaptureStatus.FAILED
                 }
             }
-        log.i { "屏幕采集：${mutableCapture.value}" }
+        if (mutableCapture.value != before) log.i { "屏幕采集：${mutableCapture.value}" }
         // 控制通道通常还没打开（打开时会发）；重连时新一代的通道也是打开后再发。已经开着就立即告诉主控端。
         if (connection.controlOpen) captureStateMessage()?.let(connection.control::send)
     }
@@ -1271,13 +1276,13 @@ class PeerLink(
         capturePermissionPoll =
             loopScope?.launch {
                 while (engine.screenCapturePermission(request = false) != true) delay(CAPTURE_POLL_MILLIS)
-                events.send(Event.CaptureGranted(generation))
+                events.send(Event.CaptureRetry(generation))
             }
     }
 
-    /** 用户在会话中途允许了采集：补上开始推流时本该做的事（光标、显示器列表、编码目标）。 */
-    private suspend fun onCaptureGranted() {
-        if (mutableCapture.value != CaptureStatus.PERMISSION_REQUIRED) return
+    /** 会话中途才开始采集（用户刚允许，或上次没能启动）：补上开始推流时本该做的事（光标、显示器列表、编码目标）。 */
+    private suspend fun retryCapture() {
+        if (mutableCapture.value != CaptureStatus.PERMISSION_REQUIRED && mutableCapture.value != CaptureStatus.FAILED) return
         startCapture()
         if (mutableCapture.value != CaptureStatus.STREAMING) return
         if (cursorWanted.value) connection.peer.showVideoSenderCursor(false)
@@ -1361,8 +1366,8 @@ class PeerLink(
             val frame: RealtimeFrame,
         ) : FromConnection
 
-        /** 被控端：没有采集权限时开始的会话，用户现在允许了。 */
-        class CaptureGranted(
+        /** 被控端：再开始一次采集。用户刚允许了，或者上次没能启动、等了一会儿。 */
+        class CaptureRetry(
             override val generation: Int,
         ) : FromConnection
 
@@ -1478,6 +1483,9 @@ private const val REPORT_TOLERANCE = 0.15
 
 /** 等用户允许共享屏幕时的复查间隔：允许后应尽快出画面。 */
 private const val CAPTURE_POLL_MILLIS = 500L
+
+/** 采集没能启动时隔多久再试。 */
+private const val CAPTURE_RETRY_MILLIS = 3_000L
 
 /** 换显示器后多久复核一次编码目标：等采集线程切换完、推流状态更新为新显示器的尺寸。 */
 private const val DISPLAY_SWITCH_RECHECK_MILLIS = 500L

@@ -154,6 +154,10 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 - **多显示器**：V1 一次只传一块显示器，切换时重建采集与编码并发 IDR。被控端在 `gorc-control` 打开时与显示器变化（插拔、改分辨率，每 2 秒复查）时发 `displays`；主控端选中后发 `select-display`，被控端改采集的显示器（`gorc_video_sender_select_display`）并把输入坐标映射到它（`gorc_input_set_display`），再按新显示器的原始尺寸重算画质目标（§3.6）。所看的显示器被拔掉时退回主显示器。
   - macOS：`SCStream` 的 `updateContentFilter` 与 `updateConfiguration` 换显示器与输出尺寸，完成后下一帧编为关键帧；显示器 id 为 `CGDirectDisplayID`，名称取 `NSScreen.localizedName`。
   - Windows：采集线程重开桌面复制，选 `\\.\DISPLAYn` 对应的输出，显示器 id 即 n；名称取显示器的友好名（`DisplayConfigGetDeviceInfo`）。输入用 `MOUSEEVENTF_VIRTUALDESK` 把坐标映射到该显示器在虚拟桌面上的区域。
+- **显示器熄灭与采集中断**：显示器熄灭后，macOS 不再把它列为可采集的内容（枚举结果为空，进行中的采集以 -3815 停止）。
+  - macOS 开始采集前先点亮显示器；采集期间声明“不要自动关闭显示器”，只看不动的会话也不会熄屏；仍被关掉时（本机锁屏等）每秒检查一次并重新点亮。
+  - 采集意外停止时每 2 秒重新开始一次，期间保活继续发最后一帧。用户在菜单栏里点了“停止共享”不算意外，不再开始。
+  - 各平台通用：采集没能启动（`capture-state` 为 failed）时会话层每 3 秒再试，好了就补发 `capture-state`、显示器列表与光标，主控端不用重连。
 - **帧率控制**：采集按显示器刷新率触发，按目标帧率均匀抽帧。
 
 ## 8. 接收与呈现

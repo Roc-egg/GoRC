@@ -275,6 +275,34 @@ class PeerLinkTest {
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
+    /** 被控端的显示器熄灭着，采集没能启动：主控端先知道原因，显示器亮起来后不用重连就有画面。 */
+    @Test
+    fun captureIsRetriedAfterItFailsToStart() =
+        realTimeHandshakeTest { env ->
+            val real = rtcEngine() ?: return@realTimeHandshakeTest
+            val engine = ConsentEngine(real, refusal = VideoStartResult.FAILED)
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val local = LocalCapabilities(DevicePlatform.MACOS)
+            val controlledLink = PeerLink(controlled, engine, emptyList(), LOOPBACK, env.scope, VideoSource.TEST_PATTERN, null, local)
+            val controllerLink =
+                PeerLink(session, real, emptyList(), LOOPBACK, env.scope, local = LocalCapabilities(DevicePlatform.ANDROID))
+            withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
+            assertEquals(CaptureStateKind.FAILED, withTimeout(5_000) { controllerLink.remoteCapture.first { it != null } })
+
+            engine.granted = true
+            withTimeout(10_000) { controlledLink.capture.first { it != CaptureStatus.FAILED } }
+            if (controlledLink.capture.value == CaptureStatus.STREAMING) {
+                withTimeout(5_000) { controllerLink.remoteCapture.first { it == CaptureStateKind.STREAMING } }
+                withTimeout(10_000) { while (controllerLink.peer.videoStats().framesDecoded == 0L) delay(50) }
+            } else {
+                println("本平台还没有视频实现，只验证会再试一次")
+            }
+            assertEquals(0, engine.requests, "不是缺权限，不该弹系统授权")
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
     /** 断线重连（ADR-025）：被控端这一代的 WebRTC 连接直接关掉，主控端在同一会话里重建第 1 代连接，画面与输入恢复。 */
     @Test
     fun mediaConnectionIsRebuiltAfterTheLinkDrops() =
@@ -461,6 +489,7 @@ class PeerLinkTest {
 /** 用户允许之前不能推流的引擎，其余照常。 */
 private class ConsentEngine(
     private val real: RtcEngine,
+    private val refusal: VideoStartResult = VideoStartResult.PERMISSION_DENIED,
 ) : RtcEngine by real {
     @Volatile
     var granted = false
@@ -481,8 +510,7 @@ private class ConsentEngine(
     private inner class ConsentPeer(
         private val peer: RtcPeer,
     ) : RtcPeer by peer {
-        override fun startVideoSender(config: VideoSenderConfig): VideoStartResult =
-            if (granted) peer.startVideoSender(config) else VideoStartResult.PERMISSION_DENIED
+        override fun startVideoSender(config: VideoSenderConfig): VideoStartResult = if (granted) peer.startVideoSender(config) else refusal
     }
 }
 

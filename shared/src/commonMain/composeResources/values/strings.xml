@@ -132,7 +132,7 @@
     <string name="remote_capture_unavailable">对方没有共享画面</string>
     <string name="remote_capture_permission">对方还没有允许 GoRC 录制屏幕，所以看不到画面。请对方在“系统设置 → 隐私与安全性 → 录屏与系统录音”（旧版 macOS 为“屏幕录制”）中允许 GoRC，重新打开 GoRC 后再连接。</string>
     <string name="remote_capture_unsupported">对方的设备还不能共享屏幕。</string>
-    <string name="remote_capture_failed">对方的屏幕采集没能启动，请对方重新打开 GoRC 后再连接。</string>
+    <string name="remote_capture_failed">对方的屏幕采集没能启动，正在重试。请确认对方的显示器开着；一直没有画面时，请对方重新打开 GoRC 再连接。</string>
     <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
     <string name="remote_stats">统计</string>
     <string name="remote_picture_menu">画质与显示器</string>

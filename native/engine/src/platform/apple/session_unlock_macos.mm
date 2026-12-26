@@ -75,14 +75,14 @@ int wake() {
     if (IOPMAssertionDeclareUserActivity(CFSTR("GoRC remote session"), kIOPMUserActiveLocal, &assertion) != kIOReturnSuccess) {
         return GORC_ERR_INTERNAL;
     }
-    for (int i = 0; i < kWakePolls; ++i) {
-        if (!CGDisplayIsAsleep(CGMainDisplayID())) {
-            usleep(kLockScreenReadyMicros);
-            return GORC_OK;
-        }
-        usleep(kPollMicros);
+    bool awake = false;
+    for (int i = 0; i < kWakePolls && !awake; ++i) {
+        awake = !CGDisplayIsAsleep(CGMainDisplayID());
+        usleep(awake ? kLockScreenReadyMicros : kPollMicros);
     }
-    return GORC_ERR_TIMEOUT;
+    // 只借它点亮：不放掉会一直记在系统里（设成“永不关闭显示器”时不会过期）。
+    IOPMAssertionRelease(assertion);
+    return awake ? GORC_OK : GORC_ERR_TIMEOUT;
 }
 
 int checkPassword(const std::string &password) {

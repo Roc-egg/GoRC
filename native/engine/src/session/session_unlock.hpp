@@ -11,7 +11,7 @@ bool unlockSupported();
 /** 1 锁着，0 没锁。 */
 int isLocked();
 
-/** 点亮屏幕，等到显示器可用；已经亮着时立即返回。 */
+/** 点亮屏幕，等到显示器可用；已经亮着时立即返回。macOS 的屏幕采集也用它：显示器熄灭着就采集不到画面。 */
 int wake();
 
 /** 登录密码对不对：GORC_OK 或 GORC_ERR_AUTH_FAILED。只问系统，不影响当前会话。 */

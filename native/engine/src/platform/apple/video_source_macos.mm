@@ -4,9 +4,11 @@
 // 画面静止时用最后一帧每秒重编一次保活，收到关键帧请求时立即重编，接收端随时可以起播。
 // 推流中调整参数（画质档位）：改码率直接作用于编码器；改尺寸或帧率时更新 SCStream 配置，编码器跟随实际送来的缓冲尺寸重建，
 // 所以配置生效前的旧尺寸帧照常编码，不会出现尺寸对不上的一帧。全部状态只在采集串行队列上修改。
+// 显示器休眠后系统不再把它列为可采集的内容，也会中止正在进行的采集：开始前先点亮，采集期间不让它自己熄灭，意外停止后重新开始。
 // 合成测试画面不需要“屏幕录制”权限，用于引擎自检与 ctest（不弹系统授权窗口）。
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <unistd.h>
@@ -23,6 +25,7 @@
 #include "gorc/engine.h"
 #include "platform/apple/h264_encoder_apple.hpp"
 #include "platform/apple/privacy_screen_macos.hpp"
+#include "session/session_unlock.hpp"
 #include "util/log.hpp"
 #include "video/display.hpp"
 #include "video/frame_size.hpp"
@@ -35,6 +38,8 @@ class ScreenSource;
 // ScreenCaptureKit 的回调对象。owner 是裸指针：ScreenSource::stop 先停流并排空队列，之后才释放 owner。
 @interface GorcScreenStreamOutput : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, assign) gorc::video::apple::ScreenSource *owner;
+/** 采集意外停止，要重新开始。记在这里而不是 owner 里：系统在自己的线程上通知，owner 可能正在释放。 */
+@property(atomic) BOOL lost;
 @end
 
 namespace gorc::video::apple {
@@ -110,6 +115,14 @@ bool coversAll(const std::vector<CGWindowID> &excluded) {
     });
 }
 
+/** 刚点亮的显示器要过一会儿才进系统的内容列表，最多试这么多次。 */
+constexpr int kDisplayAttempts = 20;
+constexpr useconds_t kDisplayRetryMicros = 100'000;
+/** 采集意外停止后隔多久再试一次。 */
+constexpr double kReopenIntervalSeconds = 2.0;
+/** 采集期间隔多久看一眼显示器是否熄灭了。 */
+constexpr double kDisplayCheckIntervalSeconds = 1.0;
+
 /** 显示器当前是否可采集（已连接、未关闭）。 */
 bool isActiveDisplay(CGDirectDisplayID id) {
     uint32_t count = 0;
@@ -173,10 +186,6 @@ public:
         lastBuffer_ = buffer;
     }
 
-    void onStreamStopped(NSError *error) {
-        log::warn(kTag, "屏幕采集意外停止（" + std::to_string(static_cast<long>(error.code)) + "）");
-    }
-
 private:
     /**
      * 在 queue_ 上调用。编码器跟随缓冲的实际尺寸：更改采集尺寸后，新尺寸的第一帧到达时才重建，
@@ -198,11 +207,19 @@ private:
 
     // 静止画面保活与按需关键帧（docs/04 §7）：ScreenCaptureKit 在内容不变时不给新帧。
     void onIdleTimer() {
-        if (stopped_.load() || lastBuffer_ == nullptr) return;
+        if (stopped_.load()) return;
+        keepCapturing();
+        if (lastBuffer_ == nullptr) return;
         const double idle = CACurrentMediaTime() - lastEncodeTime_;
         if ((keyframeRequested_.load() && idle > 0.05) || idle >= 1.0) encode(lastBuffer_);
     }
 
+    /** 点亮显示器，按 options_ 建立并启动一路采集；preferred 不在时采主显示器。 */
+    int openStream(CGDirectDisplayID preferred);
+    /** 在 queue_ 上调用：显示器熄灭时点亮，采集意外停止时重新开始。 */
+    void keepCapturing();
+    /** 在 queue_ 上调用，见 [refreshFilter]。 */
+    bool updateFilter();
     void applyOptions(const SenderOptions &next);
     void switchDisplay(CGDirectDisplayID target);
     /** 按显示器的显示模式取像素尺寸与刷新率（SCDisplay 的宽高是点，Retina 屏会被降成一半清晰度）。 */
@@ -219,6 +236,9 @@ private:
     GorcScreenStreamOutput *output_ = nil;
     CVPixelBufferRef lastBuffer_ = nullptr;
     double lastEncodeTime_ = 0;
+    double nextReopen_ = 0;
+    double nextDisplayCheck_ = 0;
+    IOPMAssertionID displayAwake_ = kIOPMNullAssertionID;  // 采集期间不让显示器自己熄灭
     CGDirectDisplayID displayId_ = kCGNullDirectDisplay;  // 正在采集的显示器
     std::vector<CGWindowID> excludedWindows_;             // 当前过滤器排除的隐私屏窗口
     int pixelWidth_ = 0;  // 显示器像素尺寸与刷新率，start 与换显示器时确定
@@ -252,31 +272,32 @@ bool ScreenSource::refreshFilter() {
     __block bool updated = false;
     ScreenSource *self = this;
     dispatch_sync(queue_, ^{
-      if (self->stopped_.load() || self->stream_ == nil) {
-          updated = true;  // 已经不采集了
-          return;
-      }
-      SCContentFilter *filter = nil;
-      for (int attempt = 0; attempt < kFilterAttempts; ++attempt) {
-          if (attempt > 0) usleep(kFilterRetryMicros);
-          int result = GORC_OK;
-          SCShareableContent *content = fetchShareableContent(result);
-          SCDisplay *display = content != nil ? findDisplay(content, self->displayId_) : nil;
-          if (display == nil) return;
-          filter = displayFilter(content, display, self->excludedWindows_);
-          if (coversAll(self->excludedWindows_)) break;
-          filter = nil;
-      }
-      if (filter == nil) {
-          log::warn(kTag, "采集内容里找不到隐私屏的窗口");
-          return;
-      }
-      SCStream *stream = self->stream_;
-      updated = awaitStreamUpdate(^(void (^completion)(NSError *)) {
-        [stream updateContentFilter:filter completionHandler:completion];
-      });
+      updated = self->updateFilter();
     });
     return updated;
+}
+
+bool ScreenSource::updateFilter() {
+    if (stopped_.load() || stream_ == nil) return true;  // 已经不采集了
+    SCContentFilter *filter = nil;
+    for (int attempt = 0; attempt < kFilterAttempts; ++attempt) {
+        if (attempt > 0) usleep(kFilterRetryMicros);
+        int result = GORC_OK;
+        SCShareableContent *content = fetchShareableContent(result);
+        SCDisplay *display = content != nil ? findDisplay(content, displayId_) : nil;
+        if (display == nil) return false;
+        filter = displayFilter(content, display, excludedWindows_);
+        if (coversAll(excludedWindows_)) break;
+        filter = nil;
+    }
+    if (filter == nil) {
+        log::warn(kTag, "采集内容里找不到隐私屏的窗口");
+        return false;
+    }
+    SCStream *stream = stream_;
+    return awaitStreamUpdate(^(void (^completion)(NSError *)) {
+      [stream updateContentFilter:filter completionHandler:completion];
+    });
 }
 
 int ScreenSource::start() {
@@ -285,18 +306,58 @@ int ScreenSource::start() {
         log::warn(kTag, "没有屏幕录制权限，无法开始屏幕采集");
         return GORC_ERR_PERMISSION_DENIED;
     }
-    int contentResult = GORC_OK;
-    SCShareableContent *content = fetchShareableContent(contentResult);
-    if (content == nil) return contentResult;
+    queue_ = dispatch_queue_create("com.go.rc.engine.screen-capture", DISPATCH_QUEUE_SERIAL);
     // 先采主显示器；换显示器由 selectDisplay 完成。
-    SCDisplay *display = findDisplay(content, CGMainDisplayID());
-    if (display == nil) display = content.displays.firstObject;
-    if (display == nil) return GORC_ERR_NOT_FOUND;
+    const int opened = openStream(CGMainDisplayID());
+    if (opened != GORC_OK) return opened;
+    // 只看不动的远程会话没有键鼠操作，系统会当成没人在用，到时间就关显示器。
+    if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
+                                    CFSTR("GoRC remote session"), &displayAwake_) != kIOReturnSuccess) {
+        displayAwake_ = kIOPMNullAssertionID;
+        log::warn(kTag, "无法阻止显示器自动熄灭");
+    }
+    ScreenSource *self = this;
+    idleTimer_ = startTimer(queue_, 0.1, ^{
+      self->onIdleTimer();
+    });
+    {
+        std::lock_guard<std::mutex> lock(activeSourcesMutex);
+        activeSources.push_back(this);
+    }
+    // 隐私屏可能正好在建立过滤器之后、登记之前出现，那一次更新没有包括这里。
+    if (!coversAll(excludedWindows_)) refreshFilter();
+    return GORC_OK;
+}
+
+int ScreenSource::openStream(CGDirectDisplayID preferred) {
+    const bool asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0;
+    if (asleep) {
+        const int awake = session::wake();
+        log::info(kTag, awake == GORC_OK ? "显示器原来熄灭着，已点亮" : "显示器熄灭着，没能点亮");
+    }
+    SCShareableContent *content = nil;
+    SCDisplay *display = nil;
+    for (int attempt = 0; attempt < (asleep ? kDisplayAttempts : 1) && display == nil && !stopped_.load(); ++attempt) {
+        if (attempt > 0) usleep(kDisplayRetryMicros);
+        int contentResult = GORC_OK;
+        content = fetchShareableContent(contentResult);
+        if (content == nil) return contentResult;
+        display = findDisplay(content, preferred);
+        if (display == nil) display = findDisplay(content, CGMainDisplayID());
+        if (display == nil) display = content.displays.firstObject;
+    }
+    if (display == nil) {
+        log::warn(kTag, "没有可采集的显示器：可能已熄灭、关机或没有连接");
+        return GORC_ERR_NOT_FOUND;
+    }
     readGeometry(display);
     fitSize(pixelWidth_, pixelHeight_, options_.maxLongSide, captureWidth_, captureHeight_);
 
-    encoder_ = H264Encoder::create(captureWidth_, captureHeight_, options_.fps, options_.bitrateKbps, sink_);
-    if (!encoder_) return GORC_ERR_INTERNAL;
+    if (!encoder_ || encoder_->width() != captureWidth_ || encoder_->height() != captureHeight_) {
+        if (encoder_) encoder_->stop();
+        encoder_ = H264Encoder::create(captureWidth_, captureHeight_, options_.fps, options_.bitrateKbps, sink_);
+        if (!encoder_) return GORC_ERR_INTERNAL;
+    }
 
     configuration_ = [[SCStreamConfiguration alloc] init];
     configuration_.width = static_cast<size_t>(captureWidth_);
@@ -309,7 +370,7 @@ int ScreenSource::start() {
     configuration_.queueDepth = 5;
 
     SCContentFilter *filter = displayFilter(content, display, excludedWindows_);
-    queue_ = dispatch_queue_create("com.go.rc.engine.screen-capture", DISPATCH_QUEUE_SERIAL);
+    output_.owner = nullptr;
     output_ = [[GorcScreenStreamOutput alloc] init];
     output_.owner = this;
     stream_ = [[SCStream alloc] initWithFilter:filter configuration:configuration_ delegate:output_];
@@ -334,20 +395,31 @@ int ScreenSource::start() {
     }
     started_ = true;
     publishState();
-    ScreenSource *self = this;
-    idleTimer_ = startTimer(queue_, 0.1, ^{
-      self->onIdleTimer();
-    });
-    {
-        std::lock_guard<std::mutex> lock(activeSourcesMutex);
-        activeSources.push_back(this);
-    }
-    // 隐私屏可能正好在建立过滤器之后、登记之前出现，那一次更新没有包括这里。
-    if (!coversAll(excludedWindows_)) refreshFilter();
-    log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(pixelWidth_) + "×" + std::to_string(pixelHeight_) + " @" +
+    log::info(kTag, "屏幕采集已开始（显示器 " + std::to_string(pixelWidth_) + "×" + std::to_string(pixelHeight_) + " @" +
                         std::to_string(refreshRate_) + " Hz → " + std::to_string(captureWidth_) + "×" +
                         std::to_string(captureHeight_) + "）");
     return GORC_OK;
+}
+
+// 重新开始之前保活照旧用最后一帧，对方看到的是停住的画面而不是断线。
+void ScreenSource::keepCapturing() {
+    const double now = CACurrentMediaTime();
+    if (output_.lost) {
+        if (now < nextReopen_) return;
+        const bool reopened = openStream(displayId_) == GORC_OK;
+        nextReopen_ = CACurrentMediaTime() + kReopenIntervalSeconds;
+        if (!reopened) {
+            output_.lost = YES;  // 失败时可能已经换成了新的输出对象
+            return;
+        }
+        keyframeRequested_.store(true);
+        if (!coversAll(excludedWindows_)) updateFilter();
+        return;
+    }
+    if (now < nextDisplayCheck_) return;
+    nextDisplayCheck_ = now + kDisplayCheckIntervalSeconds;
+    // 本机锁屏等操作会直接关掉显示器，上面的“不自动熄灭”管不到。
+    if (CGDisplayIsAsleep(displayId_)) session::wake();
 }
 
 // 调用方（Peer）持锁调用，且 stop 之前不会再调用：stop 在队列上同步排空，之前投递的块都执行完（检查 stopped_ 后返回）。
@@ -478,6 +550,11 @@ void ScreenSource::stop() {
         std::lock_guard<std::mutex> lock(activeSourcesMutex);
         activeSources.erase(std::remove(activeSources.begin(), activeSources.end(), this), activeSources.end());
     }
+    // 先停定时器并排空队列：重新开始采集时会换掉 stream_，要等它做完才能碰。
+    if (queue_ != nil) {
+        stopTimer(idleTimer_, queue_);
+        idleTimer_ = nil;
+    }
     if (stream_ != nil && started_) {
         dispatch_semaphore_t stoppedSignal = dispatch_semaphore_create(0);
         [stream_ stopCaptureWithCompletionHandler:^(NSError *) {
@@ -486,10 +563,12 @@ void ScreenSource::stop() {
         dispatch_semaphore_wait(stoppedSignal, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
     }
     if (queue_ != nil) {
-        stopTimer(idleTimer_, queue_);
-        idleTimer_ = nil;
         dispatch_sync(queue_, ^{
                       });
+    }
+    if (displayAwake_ != kIOPMNullAssertionID) {
+        IOPMAssertionRelease(displayAwake_);
+        displayAwake_ = kIOPMNullAssertionID;
     }
     output_.owner = nullptr;
     stream_ = nil;
@@ -684,8 +763,11 @@ private:
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
-    gorc::video::apple::ScreenSource *owner = self.owner;
-    if (owner != nullptr) owner->onStreamStopped(error);
+    // 用户在菜单栏里点了“停止共享”：照他的意思停下，不重新开始。
+    const bool byUser = error.code == SCStreamErrorUserStopped;
+    gorc::log::warn("video", (byUser ? "用户停止了屏幕共享（" : "屏幕采集意外停止，将重新开始（") +
+                                 std::to_string(static_cast<long>(error.code)) + "）");
+    if (!byUser) self.lost = YES;
 }
 
 @end

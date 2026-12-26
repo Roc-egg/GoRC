@@ -132,7 +132,7 @@
     <string name="remote_capture_unavailable">No picture from the other side</string>
     <string name="remote_capture_permission">The other device hasn’t allowed GoRC to record its screen, so there’s no picture. Ask them to allow GoRC in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording (Screen Recording on older macOS), reopen GoRC, then connect again.</string>
     <string name="remote_capture_unsupported">The other device can’t share its screen yet.</string>
-    <string name="remote_capture_failed">Screen capture didn’t start on the other device. Ask them to reopen GoRC, then connect again.</string>
+    <string name="remote_capture_failed">Screen capture didn’t start on the other device; retrying. Check that its display is on. If there’s still no picture, ask them to reopen GoRC, then connect again.</string>
     <string name="remote_reconnecting">Connection lost, reconnecting (attempt %1$s)</string>
     <string name="remote_stats">Stats</string>
     <string name="remote_picture_menu">Quality and displays</string>
