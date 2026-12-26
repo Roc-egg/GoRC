@@ -141,6 +141,10 @@ bool create(Side &side, const Turn &turn, int role, int policy) {
     return gorc_peer_create(&config, &callbacks, &side, &side.peer) == GORC_OK;
 }
 
+bool hasDirectCandidate(const std::string &sdp) {
+    return sdp.find("typ host") != std::string::npos || sdp.find("typ srflx") != std::string::npos || sdp.find(kHost) != std::string::npos;
+}
+
 void testConnects(const Turn &turn, int controllerPolicy, int controlledPolicy, const char *name) {
     std::printf("%s\n", name);
     Side controller;
@@ -158,6 +162,11 @@ void testConnects(const Turn &turn, int controllerPolicy, int controlledPolicy, 
               gorc_peer_create_answer(controlled.peer, offer, &answer) == GORC_OK &&
               gorc_peer_set_remote_answer(controller.peer, answer) == GORC_OK,
           "交换 SDP");
+    // SDP 里也可能带着候选，强制中继的一端不能在那里露出地址。
+    const std::string offerSdp = offer != nullptr ? offer : "";
+    const std::string answerSdp = answer != nullptr ? answer : "";
+    if (controllerPolicy == GORC_ICE_POLICY_RELAY) check(!hasDirectCandidate(offerSdp), "offer 里没有本机地址");
+    if (controlledPolicy == GORC_ICE_POLICY_RELAY) check(!hasDirectCandidate(answerSdp), "answer 里没有本机地址");
     gorc_free(offer);
     gorc_free(answer);
     const bool open = controller.waitFor(15000, [&] { return controller.open; }) &&
@@ -189,6 +198,13 @@ void testConnects(const Turn &turn, int controllerPolicy, int controlledPolicy, 
     controlled.other = nullptr;
     gorc_peer_destroy(controller.peer);
     gorc_peer_destroy(controlled.peer);
+}
+
+std::string withoutCandidates(std::string sdp) {
+    for (size_t line = sdp.find("a=candidate:"); line != std::string::npos; line = sdp.find("a=candidate:", line)) {
+        sdp.erase(line, sdp.find('\n', line) - line + 1);
+    }
+    return sdp;
 }
 
 /** 冒充对方的一个 UDP 端口：收到任何包就说明对方看到了我们的地址。 */
@@ -245,7 +261,8 @@ bool sendsToHost(const Turn &turn, int policy) {
     char *answer = nullptr;
     gorc_peer_create_offer(controller.peer, &offer);
     gorc_peer_create_answer(controlled.peer, offer, &answer);
-    std::string sdp = answer != nullptr ? answer : "";
+    // 收集得快时 answer 里已经带着被控端真正的候选，两端直接连上，就不会再去试下面这两个。
+    std::string sdp = withoutCandidates(answer != nullptr ? answer : "");
     // 第一个 m= 段里加一行候选。
     const size_t line = sdp.find("a=mid:");
     if (line != std::string::npos) sdp.insert(line, "a=" + embedded.candidate("host") + "\r\n");
