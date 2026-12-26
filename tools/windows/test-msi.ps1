@@ -38,27 +38,35 @@ function Assert-Installed([string]$Directory) {
 function Wait-Until([scriptblock]$Condition, [string]$Message) {
     $deadline = (Get-Date).AddSeconds(60)
     while (-not (& $Condition)) {
-        if ((Get-Date) -gt $deadline) { throw "等不到：$Message" }
+        if ((Get-Date) -gt $deadline) {
+            Get-Process GoRC -ErrorAction SilentlyContinue | Format-Table Id, MainWindowHandle, MainWindowTitle, Responding | Out-Host
+            Get-Content "$env:LOCALAPPDATA\GoRC\Cache\logs\gorc.log" -Tail 40 -Encoding utf8 -ErrorAction SilentlyContinue | Out-Host
+            throw "等不到：$Message"
+        }
         Start-Sleep -Milliseconds 300
     }
     Write-Host "  ✓ $Message"
 }
-# 关闭窗口只是收起，再打开一次叫出原来的窗口（ADR-038）。启动器会再开一个子进程，所以按名字找有窗口的那个。
+# 有窗口的 GoRC。启动器会再开一个子进程，所以按名字找。
+function Get-Windowed { Get-Process GoRC -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 }
+# 函数返回空集合时得到的是空值，计数前都要包一层 @()。
+function Measure-Windowed { @(Get-Windowed).Count }
+function Measure-Running { @(Get-Process GoRC -ErrorAction SilentlyContinue).Count }
+# 关闭窗口只是收起，再打开一次叫出原来的窗口（ADR-038）。
 function Test-Background([string]$Directory) {
-    function Get-Windowed { @(Get-Process GoRC -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0) }
     Start-Process "$Directory\GoRC.exe"
-    Wait-Until { (Get-Windowed).Count -eq 1 } '打开后有窗口'
+    Wait-Until { (Measure-Windowed) -eq 1 } '打开后有窗口'
     Start-Sleep -Seconds 3
-    $app = (Get-Windowed)[0]
-    $before = @(Get-Process GoRC).Count
+    $app = @(Get-Windowed)[0]
+    $before = Measure-Running
     [void]$app.CloseMainWindow()
-    Wait-Until { (Get-Windowed).Count -eq 0 } '关闭后窗口收起'
+    Wait-Until { (Measure-Windowed) -eq 0 } '关闭后窗口收起'
     Start-Sleep -Seconds 2
-    Assert (@(Get-Process GoRC -ErrorAction SilentlyContinue).Count -eq $before) '收起后还在运行'
+    Assert ((Measure-Running) -eq $before) '收起后还在运行'
     Start-Process "$Directory\GoRC.exe"
-    Wait-Until { (Get-Windowed).Count -eq 1 } '再打开一次，窗口回来了'
-    Assert ((Get-Windowed)[0].Id -eq $app.Id) '还是原来的那一个'
-    Wait-Until { @(Get-Process GoRC).Count -eq $before } '没有多开'
+    Wait-Until { (Measure-Windowed) -eq 1 } '再打开一次，窗口回来了'
+    Assert (@(Get-Windowed)[0].Id -eq $app.Id) '还是原来的那一个'
+    Wait-Until { (Measure-Running) -eq $before } '没有多开'
     Get-Process GoRC | Stop-Process -Force
     Start-Sleep -Seconds 2
 }

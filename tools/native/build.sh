@@ -202,7 +202,7 @@ build_engine() {
       if [ "$platform" = "macos-$(uname -m)" ]; then
         args+=(-DGORC_BUILD_TESTS=ON)
         targets+=(gorc_redact_test gorc_sps_test gorc_frame_assembler_test gorc_congestion_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
-          gorc_loss_test)
+          gorc_loss_test gorc_relay_test)
         run_tests=1
       fi
       ;;
@@ -223,7 +223,7 @@ build_engine() {
         die "$platform 要在 ${platform#linux-} 的 Linux 上编译（依赖系统的 GStreamer 等开发包，见 native/README.md）"
       args+=(-DGORC_WITH_JNI=ON "-DJAVA_HOME=$(find_java_home)" -DGORC_BUILD_TESTS=ON)
       targets+=(gorc_redact_test gorc_sps_test gorc_frame_assembler_test gorc_congestion_test gorc_loopback_test gorc_secret_test gorc_crypto_test gorc_peer_test
-        gorc_loss_test gorc_x11_test)
+        gorc_loss_test gorc_relay_test gorc_x11_test)
       run_tests=1
       ;;
     ohos-arm64-v8a)
