@@ -86,6 +86,8 @@ kotlin {
                 // 检查与下载更新（ADR-037）；引擎由 core:signal 按平台选择。
                 implementation(libs.ktor.client.core)
                 implementation(libs.kotlinx.ioCore)
+                // 系统的返回键与返回手势（Android、鸿蒙）。
+                implementation(libs.compose.backhandler)
             }
         }
         if (ohosBuild) {

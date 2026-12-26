@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,7 +32,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +69,7 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.ic_privacy
 import gorc.shared.generated.resources.ic_shield
 import gorc.shared.generated.resources.ic_stats
+import gorc.shared.generated.resources.remote_back_again
 import gorc.shared.generated.resources.remote_capture_consent
 import gorc.shared.generated.resources.remote_capture_failed
 import gorc.shared.generated.resources.remote_capture_permission
@@ -101,6 +105,7 @@ import org.jetbrains.compose.resources.stringResource
  * [viewOnly] 以被控端实际授予的权限为准（没有操控权限即为仅查看）。[link] 为 null 表示本机没有传输实现。
  * [windowControlsWidth] 为左上角被系统窗口按钮占用的宽度（macOS）。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun RemoteScreen(
     peerName: String,
@@ -111,6 +116,8 @@ internal fun RemoteScreen(
     qualityMode: QualityMode,
     onQualityModeChange: (QualityMode) -> Unit,
     onDisconnect: () -> Unit,
+    /** 本机系统有返回键或返回手势。 */
+    hasSystemBack: Boolean,
     windowControlsWidth: Dp,
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
@@ -152,6 +159,7 @@ internal fun RemoteScreen(
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
     var keyboardRequests by remember { mutableIntStateOf(0) }
     val viewport = remember(link) { Viewport() }
+    val pointer = remember(link) { TouchPointer() }
     var pictureTouches by remember { mutableIntStateOf(0) }
     val stats = rememberSessionStats(link, current, connected != null)
     // 解出第一帧之前提示“等待画面”；统计只是读计数，轮询代价很小。
@@ -186,6 +194,22 @@ internal fun RemoteScreen(
             onDisconnect = onDisconnect,
         )
 
+    // 系统的返回：控制 Android 时替对方按“返回”；其余情况连按两次才断开——在触控板上滑动时很容易从屏幕边缘误触返回手势。
+    var leaving by remember { mutableStateOf(false) }
+    LaunchedEffect(leaving) {
+        if (!leaving) return@LaunchedEffect
+        delay(LEAVE_CONFIRM_MILLIS)
+        leaving = false
+    }
+    BackHandler(enabled = hasSystemBack) {
+        val remoteBack = controls.androidInput?.takeIf { connected != null && captureProblem == null }
+        when {
+            remoteBack != null -> remoteBack.androidBack()
+            leaving -> onDisconnect()
+            else -> leaving = true
+        }
+    }
+
     val picture: @Composable (Modifier) -> Unit = { modifier ->
         Box(modifier = modifier) {
             when {
@@ -200,8 +224,10 @@ internal fun RemoteScreen(
                         input = current.input,
                         cursor = link.remoteCursor,
                         mode = touchMode,
+                        remoteIsTouch = remotePlatform == DevicePlatform.ANDROID,
                         remoteDisplayWidth = remoteDisplays?.let { it.displays.getOrNull(it.active)?.width },
                         viewport = viewport,
+                        pointer = pointer,
                         onTouch = { pictureTouches += 1 },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -238,12 +264,27 @@ internal fun RemoteScreen(
                 input = current?.input,
                 mode = touchMode,
                 onModeChange = { touchMode = it },
+                pointer = pointer,
                 onShowKeyboard = { keyboardRequests += 1 },
                 // 画面还没出来时没有黑边可放，也没有画面怕挡。
                 picture = viewport.rect.takeIf { connected != null && captureProblem == null && viewport.video != IntSize.Zero },
                 pictureTouches = pictureTouches,
                 statsLine = statsLine(stats, remoteVideo).takeIf { showStats },
             ) { modifier -> StatsOverlay(stats, remoteVideo, safetyNumber, modifier) }
+            if (leaving) {
+                Text(
+                    stringResource(Res.string.remote_back_again),
+                    color = GoRcColors.OnHud,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(bottom = 24.dp)
+                            .background(GoRcColors.Hud, CircleShape)
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+            }
         }
     } else {
         Column(modifier = Modifier.fillMaxSize().background(GoRcColors.RemoteCanvas)) {
@@ -401,6 +442,9 @@ private fun ConnectingView(safetyNumber: String) {
         }
     }
 }
+
+/** 按过一次返回后，这段时间内再按一次才断开。 */
+private const val LEAVE_CONFIRM_MILLIS = 2_500L
 
 /** 没有传输实现时的固定状态。 */
 private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)

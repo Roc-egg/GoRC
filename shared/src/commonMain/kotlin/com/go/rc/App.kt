@@ -13,7 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -88,6 +90,7 @@ private val NoUpdates: StateFlow<UpdateState> = MutableStateFlow(UpdateState.Idl
  * 六端共享的应用根界面；各平台宿主只负责创建窗口，并把平台与应用目录通过 [environment] 传进来。
  * [fontFamily] 只有 Web 传入（随应用打包的中文字体，见 WebApp）。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun App(
     environment: AppEnvironment,
@@ -104,6 +107,8 @@ fun App(
     val inputEnabled = controlledHost?.inputEnabled?.collectAsState()?.value ?: true
     // 浏览器没有局域网发现，设备列表空着时不能说“正在查找”。
     val discoversLan = environment.platform != DevicePlatform.WEB
+    // 只有这两个系统有随时可用的返回键或返回手势；iOS 没有，桌面上不能让 Esc 之类的键退出会话。
+    val hasSystemBack = environment.platform == DevicePlatform.ANDROID || environment.platform == DevicePlatform.HARMONY_OS
 
     var settings by remember { mutableStateOf(AppSettings()) }
     val dark =
@@ -440,6 +445,12 @@ fun App(
             if (link != null) withTimeoutOrNull(HANDOFF_MILLIS) { link.state.first { it !is LinkState.Connecting } }
             sessionVisible = activeSession != null
         }
+        // 系统的返回（Android、鸿蒙）：先回首页，再取消正在进行的连接；在首页空闲时交还系统，应用退到后台。会话页自己处理。
+        val remoteShown = activeSession != null && sessionVisible
+        val connecting = connectStatus.inProgress || activeSession != null
+        BackHandler(enabled = hasSystemBack && !remoteShown && (destination != Destination.HOME || connecting)) {
+            if (destination != Destination.HOME) destination = Destination.HOME else cancelConnect()
+        }
         // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
         LaunchedEffect(activeSession) {
             val remote = activeSession ?: return@LaunchedEffect
@@ -454,7 +465,7 @@ fun App(
             recentConnections = services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
         }
         // 触屏的会话页是全黑的，系统栏图标要用浅色。
-        val blackout = activeSession != null && sessionVisible && touchRemote
+        val blackout = remoteShown && touchRemote
         val followsSystem = settings.themeMode == ThemeMode.SYSTEM && !blackout
         LaunchedEffect(dark, blackout, followsSystem) { environment.onAppearanceChange?.invoke(dark || blackout, followsSystem) }
         // 会话中切换画质（docs/01 §6.3）：档位、帧率上限或编码偏好变化时发给被控端，进入会话时先发一次。
@@ -502,6 +513,7 @@ fun App(
                         qualityMode = settings.qualityMode,
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
                         onDisconnect = endSession,
+                        hasSystemBack = hasSystemBack,
                         // 被控提示条在上面时已经让开了窗口按钮。
                         windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
                     )

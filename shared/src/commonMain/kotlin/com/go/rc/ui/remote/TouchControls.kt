@@ -144,7 +144,7 @@ internal fun AndroidNavigationButtons(
     size: Dp = 36.dp,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-    IconAction(Res.drawable.ic_back, stringResource(Res.string.remote_nav_back), { input.combo(KEY_ESCAPE) }, size = size, tint = tint)
+    IconAction(Res.drawable.ic_back, stringResource(Res.string.remote_nav_back), { input.androidBack() }, size = size, tint = tint)
     IconAction(Res.drawable.ic_home, stringResource(Res.string.remote_nav_home), { input.combo(KEY_LEFT_META) }, size = size, tint = tint)
     IconAction(
         Res.drawable.ic_recents,
@@ -154,6 +154,9 @@ internal fun AndroidNavigationButtons(
         tint = tint,
     )
 }
+
+/** 控制 Android 时替对方按“返回”。 */
+internal fun InputSender.androidBack() = combo(KEY_ESCAPE)
 
 /** 依次按下 [usages]（修饰键在前），再倒序抬起；修饰键位图随之更新（docs/03 §9.3 的 `Key.modifiers`）。 */
 internal fun InputSender.combo(vararg usages: Int) {

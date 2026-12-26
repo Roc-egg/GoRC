@@ -74,6 +74,7 @@ import gorc.shared.generated.resources.ic_chevron_right
 import gorc.shared.generated.resources.ic_command
 import gorc.shared.generated.resources.ic_keyboard
 import gorc.shared.generated.resources.ic_monitor
+import gorc.shared.generated.resources.ic_mouse_right
 import gorc.shared.generated.resources.ic_pointer
 import gorc.shared.generated.resources.ic_power
 import gorc.shared.generated.resources.ic_touch
@@ -86,6 +87,7 @@ import gorc.shared.generated.resources.remote_mode_direct
 import gorc.shared.generated.resources.remote_mode_trackpad
 import gorc.shared.generated.resources.remote_picture_menu
 import gorc.shared.generated.resources.remote_privacy
+import gorc.shared.generated.resources.remote_right_click
 import gorc.shared.generated.resources.remote_special_keys
 import gorc.shared.generated.resources.remote_stats
 import gorc.shared.generated.resources.remote_view_only_badge
@@ -109,6 +111,7 @@ internal fun TouchToolbar(
     input: InputSender?,
     mode: TouchInputMode,
     onModeChange: (TouchInputMode) -> Unit,
+    pointer: TouchPointer,
     onShowKeyboard: () -> Unit,
     picture: Rect?,
     pictureTouches: Int,
@@ -125,7 +128,7 @@ internal fun TouchToolbar(
     }
     LaunchedEffect(statsLine == null) { statsExpanded = true }
     val buttons: @Composable () -> Unit = {
-        ToolbarButtons(controls, input, mode, onModeChange, onShowKeyboard)
+        ToolbarButtons(controls, input, mode, onModeChange, pointer, onShowKeyboard)
     }
     val navigation: (@Composable () -> Unit)? =
         controls.androidInput?.let { { AndroidNavigationButtons(it, size = BUTTON_SIZE, tint = GoRcColors.OnHud) } }
@@ -273,13 +276,14 @@ private fun Density.freeSpace(
         right = width - margins.right - picture.right.toDp(),
     )
 
-/** 断开、输入方式、键盘、特殊按键、画质与显示器；放在横排或竖排里都行。 */
+/** 断开、输入方式、右键、键盘、特殊按键、画质与显示器；放在横排或竖排里都行。 */
 @Composable
 private fun ToolbarButtons(
     controls: SessionControls,
     input: InputSender?,
     mode: TouchInputMode,
     onModeChange: (TouchInputMode) -> Unit,
+    pointer: TouchPointer,
     onShowKeyboard: () -> Unit,
 ) {
     HudButton(
@@ -293,9 +297,21 @@ private fun ToolbarButtons(
         HudButton(
             if (trackpad) Res.drawable.ic_pointer else Res.drawable.ic_touch,
             stringResource(if (trackpad) Res.string.remote_mode_trackpad else Res.string.remote_mode_direct),
-            onClick = { onModeChange(if (trackpad) TouchInputMode.DIRECT else TouchInputMode.TRACKPAD) },
+            onClick = {
+                pointer.rightClickNext = false
+                onModeChange(if (trackpad) TouchInputMode.DIRECT else TouchInputMode.TRACKPAD)
+            },
             selected = true,
         )
+        // 控制 Android 时右键就是“返回”，已经有单独的按钮。
+        if (controls.androidInput == null) {
+            HudButton(
+                Res.drawable.ic_mouse_right,
+                stringResource(Res.string.remote_right_click),
+                onClick = { pointer.toolbarRightClick(mode, input) },
+                selected = pointer.rightClickNext,
+            )
+        }
         HudButton(Res.drawable.ic_keyboard, stringResource(Res.string.remote_keyboard), onShowKeyboard)
         Box {
             var open by remember { mutableStateOf(false) }

@@ -150,6 +150,8 @@
     <string name="remote_keyboard">Keyboard</string>
     <string name="remote_mode_trackpad">Trackpad</string>
     <string name="remote_mode_direct">Touch</string>
+    <string name="remote_right_click">Right click</string>
+    <string name="remote_back_again">Press back again to disconnect</string>
     <string name="remote_special_keys">Keys</string>
     <string name="approval_title">“%1$s” wants to control this device</string>
     <string name="approval_subtitle">%1$s · Device ID %2$s</string>

@@ -150,6 +150,8 @@
     <string name="remote_keyboard">键盘</string>
     <string name="remote_mode_trackpad">触控板</string>
     <string name="remote_mode_direct">直接触控</string>
+    <string name="remote_right_click">右键</string>
+    <string name="remote_back_again">再按一次返回，断开连接</string>
     <string name="remote_special_keys">特殊按键</string>
     <string name="approval_title">“%1$s”请求远程控制本机</string>
     <string name="approval_subtitle">%1$s · 设备码 %2$s</string>

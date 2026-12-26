@@ -23,12 +23,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -51,10 +53,10 @@ import kotlin.time.TimeSource
 
 /** 移动端主控的输入方式（docs/01 §8.2）。 */
 enum class TouchInputMode {
-    /** 触控板（默认）：屏幕当触控板，单指移动光标、单击左键、双指单击右键、双指滑动滚动、长按后拖动为拖拽。 */
+    /** 触控板（默认）：屏幕当触控板，单指移动光标、单击左键、双指单击或长按后松手右键、双指滑动滚动、长按后拖动为拖拽。 */
     TRACKPAD,
 
-    /** 直接触控：点哪里就点哪里，单指拖动为按住左键拖动，长按为右键，适合控制手机、平板。 */
+    /** 直接触控：点哪里就点哪里，单指拖动为按住左键拖动，长按后松手为右键，适合控制手机、平板。 */
     DIRECT,
 }
 
@@ -68,6 +70,7 @@ enum class TouchInputMode {
  * - 光标（docs/04 §7）：触控板模式下光标位置由本机计算（零延迟），对方自己移动了光标（我们半秒内没有操作）时采用对方的位置；
  *   直接触控模式下显示对方报告的位置。形状来自被控端，按画面缩放显示，至少 16dp 高。
  * - [input] 为 null（仅查看）时只能缩放平移，不发送输入。
+ * - [remoteIsTouch]：对方是手机，那里的右键是“返回”，所以长按就是手指按着不放，不是右键。
  */
 @Composable
 internal fun TouchRemoteView(
@@ -75,16 +78,19 @@ internal fun TouchRemoteView(
     input: InputSender?,
     cursor: StateFlow<RemoteCursor?>,
     mode: TouchInputMode,
+    remoteIsTouch: Boolean,
     /** 被控端正在看的显示器的像素宽度（光标形状按它与画面宽度的比例缩放）；未知时按视频宽度。 */
     remoteDisplayWidth: Int?,
     /** 由会话页持有：工具栏按画面的位置放到旁边的黑边里（[TouchToolbar]）。 */
     viewport: Viewport,
+    /** 由会话页持有：工具栏上的“右键”点在光标的位置。 */
+    pointer: TouchPointer,
     /** 手指碰到画面。 */
     onTouch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentOnTouch by rememberUpdatedState(onTouch)
-    val pointer = remember { TouchPointer() }
+    val haptics by rememberUpdatedState(LocalHapticFeedback.current)
     val remoteCursor by cursor.collectAsState()
     // 视频尺寸很少变化，低频读引擎统计即可。
     LaunchedEffect(peer) {
@@ -121,7 +127,18 @@ internal fun TouchRemoteView(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(mode, input) { handleGestures(mode, input, viewport, pointer) { currentOnTouch() } },
+                    .pointerInput(mode, input, remoteIsTouch, pointer) {
+                        handleGestures(
+                            mode,
+                            input,
+                            remoteIsTouch,
+                            viewport,
+                            pointer,
+                            // 震一下：告诉用户按够了，这时松手是右键，拖动是拖拽。
+                            onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                            onTouch = { currentOnTouch() },
+                        )
+                    },
         ) {
             val position =
                 when {
@@ -225,6 +242,9 @@ internal class Viewport {
 internal class TouchPointer {
     var position by mutableStateOf(Offset(COORDINATE_MAX / 2f, COORDINATE_MAX / 2f))
     var buttons = 0
+
+    /** 直接触控模式下按了工具栏的“右键”：下一次点画面是右键。 */
+    var rightClickNext by mutableStateOf(false)
     private var lastLocalMove = 0L
     private var seededFromRemote = false
 
@@ -234,6 +254,17 @@ internal class TouchPointer {
     ) {
         position = Offset(to.x.coerceIn(0f, COORDINATE_MAX.toFloat()), to.y.coerceIn(0f, COORDINATE_MAX.toFloat()))
         lastLocalMove = now
+    }
+
+    /** 工具栏的“右键”：触控板模式立即点在光标处；直接触控模式没有光标可依，改为下一次点画面时点右键，再按一次取消。 */
+    fun toolbarRightClick(
+        mode: TouchInputMode,
+        input: InputSender,
+    ) {
+        when (mode) {
+            TouchInputMode.TRACKPAD -> input.click(PointerButton.RIGHT, position)
+            TouchInputMode.DIRECT -> rightClickNext = !rightClickNext
+        }
     }
 
     /** 第一次收到对方位置时采用；之后只在我们半秒内没有移动时采用（对方本机的人在动鼠标）。 */
@@ -249,11 +280,13 @@ internal class TouchPointer {
 }
 
 /** 手势：单指、双指的轻点、拖动、长按与捏合，按输入方式翻译成远端的指针、按钮与滚轮。 */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGestures(
+internal suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGestures(
     mode: TouchInputMode,
     input: InputSender?,
+    remoteIsTouch: Boolean,
     viewport: Viewport,
     pointer: TouchPointer,
+    onLongPress: () -> Unit,
     onTouch: () -> Unit,
 ) {
     val slop = viewConfiguration.touchSlop
@@ -266,6 +299,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
         var moved = false
         var longPressed = false
         var dragging = false
+        var cancelled = false
         var twoFinger = TwoFinger.UNDECIDED
         var startCentroid = Offset.Unspecified
         var startSpread = 0f
@@ -286,12 +320,8 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
             button: PointerButton,
             remote: Offset,
         ) {
-            val sender = input ?: return
-            val x = remote.x.roundToInt()
-            val y = remote.y.roundToInt()
-            sender.pointerMove(x, y, pointer.buttons)
-            sender.pointerButton(button, pressed = true, x = x, y = y)
-            sender.pointerButton(button, pressed = false, x = x, y = y)
+            pointer.rightClickNext = false
+            input?.click(button, remote)
         }
 
         fun press(
@@ -312,23 +342,22 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
                     awaitPointerEvent()
                 }
             if (event == null) {
-                // 单指按住不动够久：触控板模式开始拖拽（按下左键），直接触控模式点右键。
+                // 单指按住不动够久：等手指的下一步，松手是右键，拖动是拖拽。
                 longPressed = true
-                when (mode) {
-                    TouchInputMode.TRACKPAD -> {
-                        press(true, pointer.position)
-                        dragging = true
-                    }
-
-                    TouchInputMode.DIRECT -> {
-                        click(PointerButton.RIGHT, viewport.toRemote(downPosition))
-                    }
+                if (input != null) onLongPress()
+                if (remoteIsTouch) {
+                    press(true, if (mode == TouchInputMode.TRACKPAD) pointer.position else viewport.toRemote(downPosition))
+                    dragging = true
                 }
                 continue
             }
             event.changes.firstOrNull()?.let { lastUptime = it.uptimeMillis }
             val pressed = event.changes.filter { it.pressed }
-            if (pressed.isEmpty()) break
+            if (pressed.isEmpty()) {
+                // 系统中途收走了手势（从边缘滑动返回、下拉通知）：抬起是补发的、已被消费，不是用户松手，不能当成点击。
+                cancelled = event.changes.any { it.isConsumed }
+                break
+            }
             maxPointers = max(maxPointers, pressed.size)
             if (maxPointers == 1) {
                 val change = pressed.first()
@@ -336,6 +365,10 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
                 if (moved) {
                     when (mode) {
                         TouchInputMode.TRACKPAD -> {
+                            if (longPressed && !dragging) {
+                                press(true, pointer.position)
+                                dragging = true
+                            }
                             val delta = change.positionChange()
                             val area = viewport.rect
                             if (area.width > 0f) {
@@ -348,13 +381,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
                         }
 
                         TouchInputMode.DIRECT -> {
-                            if (!longPressed) {
-                                if (!dragging) {
-                                    press(true, viewport.toRemote(downPosition))
-                                    dragging = true
-                                }
-                                send(viewport.toRemote(change.position), pointer.buttons)
+                            if (!dragging) {
+                                press(true, viewport.toRemote(downPosition))
+                                dragging = true
                             }
+                            send(viewport.toRemote(change.position), pointer.buttons)
                         }
                     }
                 }
@@ -366,6 +397,12 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
             if (dragging) {
                 press(false, if (mode == TouchInputMode.TRACKPAD) pointer.position else viewport.toRemote(lastPosition))
                 dragging = false
+            }
+            // 手指总是先后抬起的：只剩一指时手势已经做完，等它抬起。照样算下去，间距会变成 0，被当成捏合——双指轻点点不出右键，
+            // 捏合好的画面一抬手就弹回原来大小。
+            if (pressed.size < 2) {
+                pressed.forEach(PointerInputChange::consume)
+                continue
             }
             val centroid = pressed.fold(Offset.Zero) { sum, change -> sum + change.position } / pressed.size.toFloat()
             val spread = pressed.sumOf { (it.position - centroid).getDistance().toDouble() }.toFloat() / pressed.size
@@ -424,11 +461,13 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
                 press(false, if (mode == TouchInputMode.TRACKPAD) pointer.position else viewport.toRemote(lastPosition))
             }
 
-            maxPointers == 1 && !moved && !longPressed -> {
-                when (mode) {
-                    TouchInputMode.TRACKPAD -> click(PointerButton.LEFT, pointer.position)
-                    TouchInputMode.DIRECT -> click(PointerButton.LEFT, viewport.toRemote(downPosition))
-                }
+            cancelled -> {}
+
+            maxPointers == 1 && !moved -> {
+                click(
+                    if (longPressed || pointer.rightClickNext) PointerButton.RIGHT else PointerButton.LEFT,
+                    if (mode == TouchInputMode.TRACKPAD) pointer.position else viewport.toRemote(downPosition),
+                )
             }
 
             maxPointers == 2 && twoFinger == TwoFinger.UNDECIDED -> {
@@ -442,6 +481,18 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.handleGe
 }
 
 private enum class TwoFinger { UNDECIDED, PINCH, SCROLL, PAN }
+
+/** 移到 [remote]（远端归一化坐标）点一下。 */
+private fun InputSender.click(
+    button: PointerButton,
+    remote: Offset,
+) {
+    val x = remote.x.roundToInt()
+    val y = remote.y.roundToInt()
+    pointerMove(x, y, buttons = 0)
+    pointerButton(button, pressed = true, x = x, y = y)
+    pointerButton(button, pressed = false, x = x, y = y)
+}
 
 /** 在 [at]（热点位置）画光标：形状按画面缩放，至少 [minHeight] 像素高；还没有形状时画一个简单的箭头。 */
 private fun DrawScope.drawRemoteCursor(
