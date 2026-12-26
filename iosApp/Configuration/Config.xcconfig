@@ -8,5 +8,5 @@ PRODUCT_BUNDLE_IDENTIFIER=com.go.rc$(TEAM_ID)
 GORC_KEYCHAIN_GROUP=com.go.rc$(TEAM_ID).shared
 
 // 与 gradle/libs.versions.toml 中的 app-versionCode / app-versionName 保持一致。
-CURRENT_PROJECT_VERSION=3
-MARKETING_VERSION=0.3.0
+CURRENT_PROJECT_VERSION=4
+MARKETING_VERSION=0.3.1
