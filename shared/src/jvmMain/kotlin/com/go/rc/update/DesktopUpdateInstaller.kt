@@ -148,7 +148,9 @@ internal class MacUpdateInstaller(
 }
 
 /**
- * Windows：应用退出后由 msiexec 升级安装（MSI 的升级标识不变，会替换旧版本），装完重新打开。
+ * Windows：应用退出后由 msiexec 升级安装（MSI 的升级标识不变，会替换旧版本，并装到原来的目录），装完重新打开。
+ *
+ * 先把安装包复制到临时目录：缓存目录在默认的安装目录里面，升级时会随旧版本一起删掉，不能边装边删自己。
  */
 internal class WindowsUpdateInstaller(
     private val launcher: File,
@@ -179,7 +181,10 @@ internal class WindowsUpdateInstaller(
     private companion object {
         const val SCRIPT =
             "Wait-Process -Id \$env:GORC_UPDATE_PID -Timeout 60 -ErrorAction SilentlyContinue\n" +
-                "Start-Process msiexec.exe -ArgumentList @('/i', ('\"' + \$env:GORC_UPDATE_MSI + '\"'), '/passive', '/norestart') -Wait\n" +
+                "\$msi = Join-Path ([IO.Path]::GetTempPath()) ('GoRC-update-' + \$env:GORC_UPDATE_PID + '.msi')\n" +
+                "Copy-Item -LiteralPath \$env:GORC_UPDATE_MSI -Destination \$msi -Force\n" +
+                "Start-Process msiexec.exe -ArgumentList @('/i', ('\"' + \$msi + '\"'), '/passive', '/norestart') -Wait\n" +
+                "Remove-Item -LiteralPath \$msi -Force -ErrorAction SilentlyContinue\n" +
                 "Start-Process -FilePath \$env:GORC_UPDATE_EXE\n"
     }
 }

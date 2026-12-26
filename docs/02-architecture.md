@@ -140,7 +140,7 @@ GoRC/
 
 ### 3.4 桌面 JVM 宿主（Windows / macOS / Linux 共用）
 
-- Compose Desktop 应用，jpackage 打包为 MSI / DMG，内置 JRE 21。
+- Compose Desktop 应用，jpackage 打包为 MSI / DMG，内置 JRE 21（MSI 改过安装模板，docs/05 §9）。
 - 引擎经 JNI 加载（`System.load` 从应用目录加载对应平台的动态库），JNI 绑定类与 Android 共用一份 Kotlin 代码（`jvmAndAndroidMain` 中间源集，B1 建立）。
 - 远程画面：`SwingPanel` 承载重量级 AWT `Canvas`（`shared` 的 `RemoteVideoSurface`），经 JAWT 取得原生渲染目标交给引擎直接渲染：
   - macOS（ADR-023 P2 已实现）：core:engine 的 `DesktopVideoLayer` 经 JAWT 取得窗口根图层（`JAWT_SurfaceLayers.windowLayer`），在其中加一个宿主 `CALayer`，位置按组件在根面板中的位置下发（与 Compose 自己的 Skiko 图层做法相同；不用 `JAWT_SurfaceLayers.layer`，它按含标题栏的窗口坐标定位）。引擎的视频接收器在宿主图层里加一个铺满的 `AVSampleBufferDisplayLayer`。libjawt 在运行时 `dlsym`，不在链接期依赖。

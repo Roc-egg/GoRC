@@ -151,6 +151,13 @@ jobs:
           path: desktopApp/build/compose/binaries/main/app/
           if-no-files-found: error
           retention-days: 14
+      # 升级用一个版本号更高的包来测；内容相同。
+      - name: 打包 MSI，安装、升级、卸载各一遍
+        shell: pwsh
+        run: |
+          tools/windows/package-msi.ps1 -Version 0.0.1
+          tools/windows/package-msi.ps1 -Version 0.0.2
+          tools/windows/test-msi.ps1 -Old (Resolve-Path build/windows/GoRC-0.0.1-windows-x64.msi) -New (Resolve-Path build/windows/GoRC-0.0.2-windows-x64.msi)
 
   linux:
     name: Linux 引擎测试与安装包（${{ matrix.arch }}）

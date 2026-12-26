@@ -199,11 +199,8 @@ internal class WindowsAutostart(
     }
 }
 
-/** MSI 按用户安装在 `%LOCALAPPDATA%\GoRC`；别处运行的是免安装版。 */
-internal fun installedByMsi(launcher: File): Boolean {
-    val home = System.getenv("LOCALAPPDATA") ?: return false
-    return launcher.parentFile?.canonicalFile == File(home, "GoRC").canonicalFile
-}
+/** 安装目录由用户选，看不出是不是安装版；MSI 里多放了这个文件（tools/windows/package-msi.ps1），免安装版没有。 */
+internal fun installedByMsi(launcher: File): Boolean = File(launcher.parentFile, "app/installed-by-msi").isFile
 
 private const val LOG_TAG = "autostart"
 

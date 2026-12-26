@@ -53,7 +53,8 @@ compose.desktop {
             // 用到 jdk.unsupported（ktor-server-core）与 java.management（ktor-utils），缺了只会在安装包里失败，开发运行时发现不了。
             // 新增依赖后用 ./gradlew :desktopApp:suggestRuntimeModules 复查。
             modules("java.management", "jdk.unsupported")
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
+            // Windows 安装包由 tools/windows/package-msi.ps1、Ubuntu 的由 tools/linux/package-deb.sh 从应用目录打，原因见脚本。
+            targetFormats(TargetFormat.Dmg)
             packageName = "GoRC"
             packageVersion =
                 libs.versions.app.versionName
@@ -84,12 +85,7 @@ compose.desktop {
             }
 
             windows {
-                // Windows 安装包跨版本复用的升级标识，生成后不得修改。
-                upgradeUuid = "D6CE87F0-2FEA-4CA3-B3DC-27EFCAB338BF"
-                menuGroup = "Go远程"
                 iconFile.set(project.file("icons/gorc.ico"))
-                perUserInstall = true
-                dirChooser = false
             }
         }
     }
