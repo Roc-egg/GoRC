@@ -4,8 +4,9 @@
 #   先编译引擎：tools/native/build-windows.ps1。需要 JDK 21（JAVA_HOME）与 WiX 3。-Version 只在测试升级时用。
 #
 # 产物写到 build/windows/：
-#   GoRC-<版本>-windows-x64.msi          双击安装
-#   GoRC-<版本>-windows-x64.msi.sha256   SHA-256 校验值
+#   GoRC-<版本>-windows-x64-setup.msi          双击安装
+#   GoRC-<版本>-windows-x64-setup.msi.sha256   SHA-256 校验值
+# 文件名是应用内更新的约定（ADR-037），不能改回没有 -setup 的旧名字：0.3.0 按旧名字找安装包，它的应用内更新会把自己卸载掉却装不上新版。
 #
 # 不用 Compose 的 packageMsi：jpackage 生成的安装包在卸载与升级时会删掉整个安装目录，里面不是 GoRC 的文件也一起删。安装目录能由
 # 用户选之后，选了“D:\软件”这样已有内容的文件夹就会丢东西，所以要改安装包的模板，而 Compose 不让换模板。
@@ -109,7 +110,7 @@ try {
     $env:JAVA_TOOL_OPTIONS = $Previous
 }
 
-$Package = "GoRC-$Version-windows-x64.msi"
+$Package = "GoRC-$Version-windows-x64-setup.msi"
 Move-Item -Force "$Work/msi/GoRC-$Version.msi" "$Out/$Package"
 $Hash = (Get-FileHash -Algorithm SHA256 "$Out/$Package").Hash.ToLower()
 Set-Content -Path "$Out/$Package.sha256" -Value "$Hash  $Package" -Encoding ascii

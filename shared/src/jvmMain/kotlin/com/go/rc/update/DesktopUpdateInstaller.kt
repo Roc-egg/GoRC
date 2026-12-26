@@ -157,7 +157,11 @@ internal class WindowsUpdateInstaller(
     override val downloadDirectory: String,
     private val quit: suspend () -> Unit = ::quitApp,
 ) : UpdateInstaller {
-    override val packageSuffix: String = "-windows-x64.msi"
+    /**
+     * 不能改回 `-windows-x64.msi`：0.3.0 按那个名字找安装包，而它的更新会把自己卸载掉却装不上新版；
+     * 找不到就只会打开下载页。
+     */
+    override val packageSuffix: String = "-windows-x64-setup.msi"
 
     override suspend fun install(
         file: String,

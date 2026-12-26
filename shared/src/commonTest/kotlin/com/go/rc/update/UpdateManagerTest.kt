@@ -18,7 +18,7 @@ class UpdateManagerTest {
     private val hash = "ab".repeat(32)
 
     private fun sums(version: String) =
-        listOf("android.apk", "macos-arm64.dmg", "windows-x64.msi", "server.tar.gz").joinToString("\n") { "$hash  GoRC-$version-$it" } +
+        listOf("android.apk", "macos-arm64.dmg", "windows-x64-setup.msi", "server.tar.gz").joinToString("\n") { "$hash  GoRC-$version-$it" } +
             "\n$hash  LICENSE.txt\n"
 
     private class FakeSource(
@@ -63,7 +63,7 @@ class UpdateManagerTest {
         assertEquals(AppVersion(0, 10, 3), release.version)
         assertTrue(release.version > AppVersion(0, 9, 12), "按数字比较，不按字符串")
         assertEquals(
-            setOf("android.apk", "macos-arm64.dmg", "windows-x64.msi", "server.tar.gz"),
+            setOf("android.apk", "macos-arm64.dmg", "windows-x64-setup.msi", "server.tar.gz"),
             release.checksums.keys
                 .map {
                     it.removePrefix("GoRC-0.10.3-")

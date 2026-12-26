@@ -157,7 +157,7 @@ jobs:
         run: |
           tools/windows/package-msi.ps1 -Version 0.0.1
           tools/windows/package-msi.ps1 -Version 0.0.2
-          tools/windows/test-msi.ps1 -Old (Resolve-Path build/windows/GoRC-0.0.1-windows-x64.msi) -New (Resolve-Path build/windows/GoRC-0.0.2-windows-x64.msi)
+          tools/windows/test-msi.ps1 -Old (Resolve-Path build/windows/GoRC-0.0.1-windows-x64-setup.msi) -New (Resolve-Path build/windows/GoRC-0.0.2-windows-x64-setup.msi)
 
   linux:
     name: Linux 引擎测试与安装包（${{ matrix.arch }}）

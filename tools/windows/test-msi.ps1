@@ -43,20 +43,16 @@ function Assert-Removed([string]$Directory) {
 Write-Host '==> 默认目录'
 Invoke-Msi '/i', "`"$Old`"", '/qn'
 Assert-Installed $Default
-# 0.3.0 的应用内更新直接从缓存目录安装，而缓存目录就在默认的安装目录里，升级时会一起删掉。0.3.0 已经发布、改不了，
-# 所以不成功也不算测试失败，只给出警告，发布说明里要写明。
+# 与应用内更新的做法一样：安装包下载在缓存目录，而缓存目录就在默认的安装目录里，升级时会一起删掉，所以先复制出来再装。
+# 0.3.0 没有复制，旧版卸载了、新版却装不上（1316），因此安装包改了名字，让它找不到（package-msi.ps1）。
 $Updates = New-Item -ItemType Directory -Force "$Default\Cache\updates"
 $Cached = Join-Path $Updates 'update.msi'
+$Copy = Join-Path ([IO.Path]::GetTempPath()) 'GoRC-update-test.msi'
 Copy-Item $New $Cached
-try {
-    Invoke-Msi '/i', "`"$Cached`"", '/passive'
-    Assert-Installed $Default
-    Write-Host '  ✓ 从安装目录里的缓存升级成功（0.3.0 的应用内更新）'
-} catch {
-    Write-Host "::warning::从安装目录里的缓存升级不成功，0.3.0 的应用内更新会失败：$_"
-    Invoke-Msi '/i', "`"$New`"", '/qn'
-    Assert-Installed $Default
-}
+Copy-Item $Cached $Copy
+Invoke-Msi '/i', "`"$Copy`"", '/passive'
+Remove-Item $Copy
+Assert-Installed $Default
 Invoke-Msi '/x', "`"$New`"", '/qn'
 Assert-Removed $Default
 

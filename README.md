@@ -31,7 +31,7 @@ Windows · macOS · Ubuntu · Android · iOS · 鸿蒙 · Web
 
 | 平台 | 系统要求 | 下载文件名结尾 |
 |---|---|---|
-| Windows | 10 1809 及以上，x64 | `windows-x64.msi`，免安装版为 `windows-x64.zip` |
+| Windows | 10 1809 及以上，x64 | `windows-x64-setup.msi`，免安装版为 `windows-x64.zip` |
 | macOS | 13 及以上，Apple 芯片 | `macos-arm64.dmg` |
 | Ubuntu | 22.04 及以上 | `linux-amd64.deb`，ARM 设备为 `linux-arm64.deb` |
 | Android | 8.0 及以上 | `android.apk` |
