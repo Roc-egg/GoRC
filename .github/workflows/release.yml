@@ -65,7 +65,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 安装 NDK 与 Ninja
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
@@ -129,7 +129,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 计算 OpenSSL 缓存键
         id: openssl
         run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
@@ -180,7 +180,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 安装 NASM 与 Ninja
         shell: pwsh
         run: |
@@ -263,7 +263,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 安装编译依赖
         run: tools/linux/install-build-deps.sh
       - name: 计算 OpenSSL 缓存键
@@ -306,7 +306,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 构建并打包
         run: |
           set -euo pipefail
@@ -337,7 +337,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       # 文件名必须是 GoRC-<版本>-server.tar.gz：服务器上的 gorc-server update 按这个名字在 SHA256SUMS 里找新版本。
       - name: 构建并打包
         run: |

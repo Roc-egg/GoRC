@@ -35,7 +35,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 格式、版本一致性、JVM 测试、服务端测试、Web 密码学测试（Node.js）、Web 正式打包与桌面编译
         run: ./gradlew checkVersionConsistency spotlessCheck jvmTest :server:test :core:crypto:wasmJsNodeTest :webApp:wasmJsBrowserDistribution :desktopApp:compileKotlin
       - name: 安装 NDK 与 Ninja
@@ -74,7 +74,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 计算 OpenSSL 缓存键
         id: openssl
         run: echo "key=$(git rev-parse HEAD:native/third_party/openssl)-${{ hashFiles('tools/native/build.sh') }}" >> "$GITHUB_OUTPUT"
@@ -117,7 +117,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 安装 NASM 与 Ninja
         shell: pwsh
         run: |
@@ -197,7 +197,7 @@ jobs:
           distribution: zulu
           java-version: "21"
       - name: 配置 Gradle
-        uses: gradle/actions/setup-gradle@67621b124fd2e251c5e8a0e6e3b91318f2287669 # v6.3.0
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: 安装编译依赖
         run: tools/linux/install-build-deps.sh
       - name: 计算 OpenSSL 缓存键
