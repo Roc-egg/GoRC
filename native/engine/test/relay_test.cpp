@@ -197,7 +197,7 @@ public:
     Listener() : socket_(socket(AF_INET, SOCK_DGRAM, 0)) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        inet_pton(AF_INET, kHost.c_str(), &address.sin_addr);  // 和两端用同一个地址，与真实的主机候选一样
         socklen_t length = sizeof(address);
         if (bind(socket_, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0 &&
             getsockname(socket_, reinterpret_cast<sockaddr *>(&address), &length) == 0) {
@@ -206,7 +206,7 @@ public:
     }
     ~Listener() { close(socket_); }
     std::string candidate(const char *type) const {
-        return "candidate:1 1 UDP 2122317823 127.0.0.1 " + std::to_string(port_) + " typ " + type +
+        return "candidate:1 1 UDP 2122317823 " + kHost + " " + std::to_string(port_) + " typ " + type +
                (std::string(type) == "host" ? "" : " raddr 0.0.0.0 rport 0");
     }
     bool receives(int timeoutMs) const {
@@ -220,6 +220,15 @@ private:
     int socket_;
     int port_ = 0;
 };
+
+std::mutex logMutex;
+std::vector<std::string> logs;
+
+/** 引擎日志先攒着，只在结果不对时打印，查原因用。 */
+void onLog(int, const char *tag, const char *message, void *) {
+    std::lock_guard<std::mutex> lock(logMutex);
+    logs.push_back(std::string("[") + tag + "] " + message);
+}
 
 /** 向 [policy] 的主控端给出两个主机候选（一个夹在 answer 里，一个单独发），看有没有包发过去。 */
 bool sendsToHost(const Turn &turn, int policy) {
@@ -279,7 +288,14 @@ int main() {
     testConnects(turn, GORC_ICE_POLICY_ALL, GORC_ICE_POLICY_RELAY, "只有被控端强制中继");
     testConnects(turn, GORC_ICE_POLICY_RELAY, GORC_ICE_POLICY_RELAY, "两端都强制中继");
     std::printf("向对方的主机候选发包\n");
-    check(sendsToHost(turn, GORC_ICE_POLICY_ALL), "不强制时会发（对照）");
+    gorc_set_log_callback(onLog, nullptr, GORC_LOG_DEBUG);
+    const bool sends = sendsToHost(turn, GORC_ICE_POLICY_ALL);
+    gorc_set_log_callback(nullptr, nullptr, GORC_LOG_DEBUG);
+    check(sends, "不强制时会发（对照）");
+    if (!sends) {
+        std::lock_guard<std::mutex> lock(logMutex);
+        for (const auto &line : logs) std::printf("    %s\n", line.c_str());
+    }
     check(!sendsToHost(turn, GORC_ICE_POLICY_RELAY), "强制中继时一个包都不发");
     std::printf(failures == 0 ? "全部通过\n" : "%d 项失败\n", failures);
     return failures == 0 ? 0 : 1;
