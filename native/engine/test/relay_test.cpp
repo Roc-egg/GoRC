@@ -261,7 +261,8 @@ bool sendsToHost(const Turn &turn, int policy) {
     char *answer = nullptr;
     gorc_peer_create_offer(controller.peer, &offer);
     gorc_peer_create_answer(controlled.peer, offer, &answer);
-    // 收集得快时 answer 里已经带着被控端真正的候选，两端直接连上，就不会再去试下面这两个。
+    // 只借它生成 answer。留着的话，候选收集得快时 offer、answer 里都带着真实地址，两端会直接连上，就不会再去试下面这两个。
+    gorc_peer_destroy(controlled.peer);
     std::string sdp = withoutCandidates(answer != nullptr ? answer : "");
     // 第一个 m= 段里加一行候选。
     const size_t line = sdp.find("a=mid:");
@@ -274,7 +275,6 @@ bool sendsToHost(const Turn &turn, int policy) {
     gorc_free(offer);
     gorc_free(answer);
     gorc_peer_destroy(controller.peer);
-    gorc_peer_destroy(controlled.peer);
     return one || two;
 }
 
