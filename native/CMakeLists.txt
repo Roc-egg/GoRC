@@ -7,7 +7,7 @@
 # 各平台的完整构建（含 OpenSSL）用 tools/native/build.sh，见 native/README.md。
 # 3.25 起支持 add_subdirectory(... SYSTEM)：第三方头文件的告警不受本项目 -Werror 约束。
 cmake_minimum_required(VERSION 3.25)
-project(gorc_engine VERSION 0.3.1 LANGUAGES C CXX)
+project(gorc_engine VERSION 0.3.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
