@@ -35,6 +35,7 @@ import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.core.signal.LanAddress
+import com.go.rc.core.signal.LanDevice
 import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
@@ -158,7 +159,7 @@ fun App(
         var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
         var connectJob by remember { mutableStateOf<Job?>(null) }
         // 被控端的局域网发现与直连随设置开关（ADR-024）。
-        LaunchedEffect(services, settings.lanDirect, settingsLoaded) {
+        LaunchedEffect(services, settings.acceptsLan, settingsLoaded) {
             if (settingsLoaded) services.applyLanSettings(settings)
         }
         val yielding = sharing != null && !handingOver
@@ -361,12 +362,31 @@ fun App(
                         }
                     }
                 }
+            // 强制中继：不管对方在不在局域网里，都按设备码经服务器连。
+            val relayTarget = if (settings.relayOnly) relayTarget(request.target, trustedHost, lanDevices) else null
+            if (settings.relayOnly) {
+                val problem =
+                    when {
+                        relayTarget == null -> ConnectStatus.RelayOnly
+                        localStatus.connection != ServerConnection.ONLINE -> ConnectStatus.NotConnected
+                        !services.hasRelay -> ConnectStatus.NoRelay
+                        else -> null
+                    }
+                if (problem != null) {
+                    connectStatus = problem
+                    return@connect
+                }
+            }
             val password = request.password
             connectStatus = ConnectStatus.Resolving
             connectJob =
                 scope.launch {
                     connectStatus =
                         when {
+                            relayTarget != null -> {
+                                resolveRelay(request, relayTarget, trustedHost)
+                            }
+
                             trustedHost != null -> {
                                 connectTrusted(request, trustedHost)
                             }
@@ -445,6 +465,14 @@ fun App(
             if (link != null) withTimeoutOrNull(HANDOFF_MILLIS) { link.state.first { it !is LinkState.Connecting } }
             sessionVisible = activeSession != null
         }
+        // 桌面收起到后台（ADR-038）：看不到画面了，主控会话与正在进行的连接随之结束；有人等着确认时把窗口叫出来。
+        val background = environment.background
+        val windowShown = background?.windowShown?.collectAsState()?.value ?: true
+        LaunchedEffect(background, settings.keepRunning, settingsLoaded) {
+            if (settingsLoaded) background?.setKeepRunning(settings.keepRunning)
+        }
+        LaunchedEffect(windowShown) { if (!windowShown && (activeSession != null || connectStatus.inProgress)) cancelConnect() }
+        LaunchedEffect(background, pendingApproval) { if (pendingApproval != null) background?.bringToFront() }
         // 系统的返回（Android、鸿蒙）：先回首页，再取消正在进行的连接；在首页空闲时交还系统，应用退到后台。会话页自己处理。
         val remoteShown = activeSession != null && sessionVisible
         val connecting = connectStatus.inProgress || activeSession != null
@@ -607,6 +635,7 @@ fun App(
                                             AutoUnlockControls(state, unlock::enable, unlock::disable)
                                         },
                                     autostart = environment.autostart,
+                                    canKeepRunning = background != null,
                                     updates =
                                         updates?.let { manager ->
                                             UpdateControls(updateState, onCheck = {
@@ -666,6 +695,18 @@ private fun rememberSharingApproval(
     LaunchedEffect(answer) { process.send(SharingCommand.Answer.of(approval.sessionId, answer.await())) }
     return remember(answer) { PendingApproval(approval.toRequest(), answer) }
 }
+
+/** 强制中继时用哪个设备码去找对方：输入的、信任时记下的，或局域网里发现的；都没有就连不了。 */
+internal fun relayTarget(
+    target: ConnectTarget,
+    trustedHost: TrustedHost?,
+    lanDevices: List<LanDevice>,
+): DeviceId? =
+    when (target) {
+        is ConnectTarget.Device -> target.deviceId
+        is ConnectTarget.Trusted -> target.host.deviceId
+        is ConnectTarget.Lan -> trustedHost?.deviceId ?: lanDevices.firstOrNull { it.address == target.address }?.deviceId
+    }
 
 /** 连接路线：经服务器（[Relay.publicKey] 为服务器登记的对方身份公钥，base64url），或局域网直连。 */
 private sealed interface Route {

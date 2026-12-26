@@ -1,17 +1,27 @@
 package com.go.rc.desktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.AwtClipboard
+import com.go.rc.background.DesktopBackground
+import com.go.rc.background.SingleInstance
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
@@ -23,20 +33,35 @@ import com.go.rc.ui.controlled.DesktopPrivacyHost
 import com.go.rc.ui.controlled.PortalScreenShareHost
 import com.go.rc.ui.controlled.isWaylandSession
 import com.go.rc.update.desktopUpdateInstaller
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.PictureRecorder
+import org.jetbrains.skia.Rect
+import org.jetbrains.skiko.SkiaLayer
+import java.awt.Component
+import java.awt.Container
 import java.awt.Dimension
 import java.awt.DisplayMode
 import java.awt.GraphicsEnvironment
+import java.awt.image.BufferedImage
 import java.io.File
 import java.net.InetAddress
+import javax.imageio.ImageIO
+import kotlin.system.exitProcess
 
 /** Windows / macOS / Linux 桌面入口（JVM）。原生引擎经 JNI 加载，见 docs/02-architecture.md §3.4。 */
 fun main(args: Array<String>) {
     // Windows：远程画面由引擎在画面组件（重量级 Canvas）的 HWND 上直接呈现；禁止 AWT 用 GDI 擦背景，
     // 否则缩放窗口时会与交换链的画面互相覆盖、闪烁。必须在 AWT 初始化之前设置，其他系统忽略此属性。
     System.setProperty("sun.awt.noerasebackground", "true")
-    val indicator = DesktopControlledIndicator()
     val base = desktopEnvironment(desktopProfile())
+    val autostarted = AUTOSTART_ARGUMENT in args
+    // 已经在运行（窗口可能收起了）：叫它显示出来，这一个不再打开。
+    val instance = base.directories?.let { SingleInstance.acquire(File(it.dataDir), wake = !autostarted) ?: return println("GoRC 已经在运行") }
+    val indicator = DesktopControlledIndicator()
+    val background = DesktopBackground.create(autostarted, base.directories?.dataDir, iconImage(), quit = ::quit)
+    instance?.onRequest { background?.bringToFront() }
     // Wayland 不许应用自己截屏和模拟输入，要用户在系统弹窗里允许（ADR-036）。
     val portal = if (base.platform == DevicePlatform.LINUX && isWaylandSession()) PortalScreenShareHost(indicator) else null
     val environment =
@@ -57,16 +82,24 @@ fun main(args: Array<String>) {
             // 多开的实例共用同一个应用，由默认配置的那一个负责更新与自启动。
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
             autostart = if (base.profile == null) desktopAutostart() else null,
+            background = background,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
     application {
+        val shown = background?.windowShown?.collectAsState()?.value ?: true
+        // 不能收起的桌面，登录后自动启动时最小化。
+        val state = rememberWindowState(isMinimized = autostarted && background == null, width = 1120.dp, height = 720.dp)
+        var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
+        BackgroundWindowEffects(background, shown, state, mainWindow)
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = { if (background?.closeWindow() != true) exitApplication() },
+            visible = shown,
             title = environment.profile?.let { "Go远程（$it）" } ?: "Go远程",
-            state = rememberWindowState(isMinimized = AUTOSTART_ARGUMENT in args, width = 1120.dp, height = 720.dp),
+            state = state,
             icon = remember { windowIcon() },
         ) {
+            SideEffect { mainWindow = window }
             val hosted =
                 remember {
                     window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
@@ -78,6 +111,58 @@ fun main(args: Array<String>) {
         ControlledFloatingBar(indicator)
     }
 }
+
+/**
+ * 收起与叫回窗口（ADR-038）。放在应用的组合里而不是窗口里：窗口隐藏后，里面的组合不再推进。
+ *
+ * 界面里不只有画面，还有连接服务器、弹出确认这些事，隐藏时也得照常进行，所以由 [advanceHidden] 代替屏幕刷新来推进。
+ */
+@Composable
+private fun BackgroundWindowEffects(
+    background: DesktopBackground?,
+    shown: Boolean,
+    state: WindowState,
+    window: ComposeWindow?,
+) {
+    if (background == null || window == null) return
+    LaunchedEffect(background, window) {
+        background.frontRequests.collect {
+            state.isMinimized = false
+            window.comeToFront()
+        }
+    }
+    LaunchedEffect(shown, window) {
+        while (!shown) {
+            window.advanceHidden()
+            delay(HIDDEN_FRAME_MILLIS)
+        }
+    }
+}
+
+/** Windows 不让后台程序抢到最前面，只会闪任务栏；临时置顶一下就可以。 */
+private suspend fun ComposeWindow.comeToFront() {
+    // 刚从隐藏改为显示，等窗口真的出来。
+    withTimeoutOrNull(1_000) { while (!isShowing) delay(20) }
+    isAlwaysOnTop = true
+    toFront()
+    requestFocus()
+    isAlwaysOnTop = false
+}
+
+private fun ComposeWindow.advanceHidden() {
+    val layer = findSkiaLayer(contentPane) ?: return
+    PictureRecorder().use { recorder ->
+        val canvas = recorder.beginRecording(Rect.makeWH(1f, 1f))
+        layer.renderDelegate?.onRender(canvas, layer.width.coerceAtLeast(1), layer.height.coerceAtLeast(1), System.nanoTime())
+        recorder.finishRecordingAsPicture().close()
+    }
+}
+
+private fun findSkiaLayer(component: Component): SkiaLayer? =
+    component as? SkiaLayer ?: (component as? Container)?.components?.firstNotNullOfOrNull(::findSkiaLayer)
+
+/** 隐藏时隔多久推进一次：别人等着确认时，四分之一秒内就能弹出来，平时也不占处理器。 */
+private const val HIDDEN_FRAME_MILLIS = 250L
 
 /**
  * macOS：界面铺到标题栏下面，标题栏透明、不显示标题文字，只留左上角三个按钮（docs/01 §8）；标题栏仍可以拖动窗口。
@@ -97,12 +182,17 @@ private fun AppEnvironment.inUnifiedWindow(window: ComposeWindow): AppEnvironmen
     )
 }
 
-/** 窗口与任务栏图标（design/branding/export-icons.py 导出）。安装包的图标另在 build.gradle.kts 里指定。 */
-private fun windowIcon(): Painter? =
-    object {}
-        .javaClass
-        .getResourceAsStream("/gorc-icon.png")
-        ?.use { BitmapPainter(Image.makeFromEncoded(it.readBytes()).toComposeImageBitmap()) }
+/** 从托盘退出：执行关闭钩子，引擎与会话随之收尾。不能在界面线程上等它结束，关闭钩子里要用到界面线程。 */
+private fun quit() {
+    Thread { exitProcess(0) }.start()
+}
+
+/** 窗口、任务栏与托盘的图标（design/branding/export-icons.py 导出）。安装包的图标另在 build.gradle.kts 里指定。 */
+private fun iconBytes(): ByteArray = checkNotNull(object {}.javaClass.getResourceAsStream("/gorc-icon.png")).use { it.readBytes() }
+
+private fun windowIcon(): Painter = BitmapPainter(Image.makeFromEncoded(iconBytes()).toComposeImageBitmap())
+
+private fun iconImage(): BufferedImage = ImageIO.read(iconBytes().inputStream())
 
 /** 关闭、最小化、全屏三个按钮连同两侧留白的宽度（dp）。 */
 private const val MAC_WINDOW_CONTROLS_WIDTH = 62

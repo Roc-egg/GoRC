@@ -62,6 +62,8 @@ data class AppEnvironment(
     val privacyHost: PrivacyHost? = null,
     /** 登录系统后自动启动（安装好的桌面应用）；其他情况为 null，设置里不显示。 */
     val autostart: Autostart? = null,
+    /** 关闭窗口后留在后台（桌面，ADR-038）；其他平台、以及收起后没法再打开的桌面为 null。 */
+    val background: BackgroundHost? = null,
     /** 能在应用里下载并安装更新的平台（桌面安装版、Android 发布版，ADR-037）；其他情况为 null，只提示去下载。 */
     val updateInstaller: UpdateInstaller? = null,
     /** 网页版怎么更新：取网站上部署的版本与刷新页面；其他平台为 null，从 GitHub 检查。 */

@@ -81,6 +81,12 @@ internal sealed interface ConnectStatus {
     /** 局域网直连连不上（对方没开 Go远程、关了局域网直连、不在同一网段，或地址上已不是所选设备）。 */
     data object LanUnreachable : ConnectStatus
 
+    /** 打开了“强制中继”，而对方只能按局域网地址直连（不知道它的设备码）。 */
+    data object RelayOnly : ConnectStatus
+
+    /** 打开了“强制中继”，但服务器没有提供中继。 */
+    data object NoRelay : ConnectStatus
+
     /** 服务器返回错误（如限流）。 */
     data object Failed : ConnectStatus
 }

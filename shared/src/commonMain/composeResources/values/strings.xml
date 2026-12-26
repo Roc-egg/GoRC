@@ -73,7 +73,7 @@
     <string name="settings_lan_only">仅局域网</string>
     <string name="settings_lan_only_hint">不连接任何服务器，只与同一局域网内的设备互连；除信任的设备外，连接仍需临时密码。</string>
     <string name="settings_force_relay">强制中继</string>
-    <string name="settings_force_relay_hint">向对方隐藏本机 IP 地址，延迟会增加。</string>
+    <string name="settings_force_relay_hint">所有连接都经服务器中继，对方看不到本机 IP；延迟会增加，局域网直连也会停用。</string>
     <string name="settings_security_title">安全</string>
     <string name="settings_general_title">通用</string>
     <string name="settings_theme">主题</string>
@@ -290,5 +290,12 @@
     <string name="update_failed_cancelled">安装已取消。</string>
     <string name="update_failed_install">没有安装成功，仍在使用当前版本。</string>
     <string name="settings_autostart">开机后自动启动</string>
-    <string name="settings_autostart_hint">登录系统后在后台打开 GoRC，窗口最小化，随时可以远程连接这台电脑。</string>
+    <string name="settings_autostart_hint">登录系统后在后台打开 GoRC，不弹出窗口，随时可以远程连接这台电脑。</string>
+    <string name="home_connect_relay_only">已打开“强制中继”，不能直连局域网设备。请输入对方的设备码，或到“设置 → 网络”里关掉它</string>
+    <string name="home_connect_no_relay">服务器没有提供中继，打开“强制中继”时无法连接</string>
+    <string name="settings_keep_running">关闭窗口后继续运行</string>
+    <string name="settings_keep_running_hint">关闭窗口只是收起，别人仍可以连接这台电脑。关掉这项后，关闭窗口就会退出。</string>
+    <string name="background_open">打开 Go远程</string>
+    <string name="background_quit">退出</string>
+    <string name="background_explained">Go远程 还在后台运行，可以继续被连接。点这个图标打开窗口，右键可以退出。</string>
 </resources>

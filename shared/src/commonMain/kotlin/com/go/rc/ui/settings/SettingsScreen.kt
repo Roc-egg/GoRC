@@ -85,6 +85,8 @@ import gorc.shared.generated.resources.settings_force_relay
 import gorc.shared.generated.resources.settings_force_relay_hint
 import gorc.shared.generated.resources.settings_fps_follow
 import gorc.shared.generated.resources.settings_general_title
+import gorc.shared.generated.resources.settings_keep_running
+import gorc.shared.generated.resources.settings_keep_running_hint
 import gorc.shared.generated.resources.settings_lan_direct
 import gorc.shared.generated.resources.settings_lan_direct_hint
 import gorc.shared.generated.resources.settings_lan_direct_hint_controller
@@ -148,6 +150,7 @@ internal fun SettingsScreen(
     updates: UpdateControls?,
     /** 登录后自动启动；本机不支持时为 null，不显示。 */
     autostart: Autostart?,
+    canKeepRunning: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
@@ -206,7 +209,7 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.GENERAL -> {
-                                GeneralSection(settings, onChange, autostart)
+                                GeneralSection(settings, onChange, autostart, canKeepRunning)
                             }
 
                             SettingsGroup.ABOUT -> {
@@ -286,9 +289,18 @@ private fun GeneralSection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
     autostart: Autostart?,
+    canKeepRunning: Boolean,
 ) {
     SectionCard(title = stringResource(Res.string.settings_general_title)) {
         if (autostart != null) AutostartOption(autostart, onDecide = { onChange(settings.copy(autostartDecided = true)) })
+        if (canKeepRunning) {
+            SwitchRow(
+                title = stringResource(Res.string.settings_keep_running),
+                hint = stringResource(Res.string.settings_keep_running_hint),
+                checked = settings.keepRunning,
+                onCheckedChange = { onChange(settings.copy(keepRunning = it)) },
+            )
+        }
         OptionRow(stringResource(Res.string.settings_theme)) {
             val names =
                 ThemeMode.entries.map {
@@ -558,7 +570,8 @@ private fun NetworkSection(
                 stringResource(
                     if (canBeControlled) Res.string.settings_lan_direct_hint else Res.string.settings_lan_direct_hint_controller,
                 ),
-            checked = settings.lanDirect,
+            checked = settings.acceptsLan,
+            enabled = !settings.relayOnly,
             onCheckedChange = { onChange(settings.copy(lanDirect = it)) },
         )
         SwitchRow(

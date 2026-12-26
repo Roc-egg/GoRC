@@ -77,11 +77,13 @@ import gorc.shared.generated.resources.home_connect_lan_unreachable
 import gorc.shared.generated.resources.home_connect_locked_out
 import gorc.shared.generated.resources.home_connect_negotiating
 import gorc.shared.generated.resources.home_connect_network_failed
+import gorc.shared.generated.resources.home_connect_no_relay
 import gorc.shared.generated.resources.home_connect_no_response
 import gorc.shared.generated.resources.home_connect_not_allowed
 import gorc.shared.generated.resources.home_connect_not_connected
 import gorc.shared.generated.resources.home_connect_peer_offline
 import gorc.shared.generated.resources.home_connect_protocol_unsupported
+import gorc.shared.generated.resources.home_connect_relay_only
 import gorc.shared.generated.resources.home_connect_remote_hangup
 import gorc.shared.generated.resources.home_connect_resolving
 import gorc.shared.generated.resources.home_connect_security_violation
@@ -367,6 +369,10 @@ internal fun errorText(status: ConnectStatus): String? =
         ConnectStatus.NotConnected -> stringResource(Res.string.home_connect_not_connected)
 
         ConnectStatus.LanUnreachable -> stringResource(Res.string.home_connect_lan_unreachable)
+
+        ConnectStatus.RelayOnly -> stringResource(Res.string.home_connect_relay_only)
+
+        ConnectStatus.NoRelay -> stringResource(Res.string.home_connect_no_relay)
 
         ConnectStatus.Failed -> stringResource(Res.string.home_connect_failed)
 

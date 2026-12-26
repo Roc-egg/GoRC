@@ -35,6 +35,33 @@ function Assert-Installed([string]$Directory) {
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut($Desktop).TargetPath
     Assert ($target -eq "$Directory\GoRC.exe") "桌面快捷方式指向 $target"
 }
+function Wait-Until([scriptblock]$Condition, [string]$Message) {
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (& $Condition)) {
+        if ((Get-Date) -gt $deadline) { throw "等不到：$Message" }
+        Start-Sleep -Milliseconds 300
+    }
+    Write-Host "  ✓ $Message"
+}
+# 关闭窗口只是收起，再打开一次叫出原来的窗口（ADR-038）。启动器会再开一个子进程，所以按名字找有窗口的那个。
+function Test-Background([string]$Directory) {
+    function Get-Windowed { @(Get-Process GoRC -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0) }
+    Start-Process "$Directory\GoRC.exe"
+    Wait-Until { (Get-Windowed).Count -eq 1 } '打开后有窗口'
+    Start-Sleep -Seconds 3
+    $app = (Get-Windowed)[0]
+    $before = @(Get-Process GoRC).Count
+    [void]$app.CloseMainWindow()
+    Wait-Until { (Get-Windowed).Count -eq 0 } '关闭后窗口收起'
+    Start-Sleep -Seconds 2
+    Assert (@(Get-Process GoRC -ErrorAction SilentlyContinue).Count -eq $before) '收起后还在运行'
+    Start-Process "$Directory\GoRC.exe"
+    Wait-Until { (Get-Windowed).Count -eq 1 } '再打开一次，窗口回来了'
+    Assert ((Get-Windowed)[0].Id -eq $app.Id) '还是原来的那一个'
+    Wait-Until { @(Get-Process GoRC).Count -eq $before } '没有多开'
+    Get-Process GoRC | Stop-Process -Force
+    Start-Sleep -Seconds 2
+}
 function Assert-Removed([string]$Directory) {
     Assert (-not (Test-Path "$Directory\GoRC.exe")) "程序已从 $Directory 删除"
     Assert (-not (Test-Path $Desktop)) '桌面快捷方式已删除'
@@ -43,6 +70,7 @@ function Assert-Removed([string]$Directory) {
 Write-Host '==> 默认目录'
 Invoke-Msi '/i', "`"$Old`"", '/qn'
 Assert-Installed $Default
+Test-Background $Default
 # 与应用内更新的做法一样：安装包下载在缓存目录，而缓存目录就在默认的安装目录里，升级时会一起删掉，所以先复制出来再装。
 # 0.3.0 没有复制，旧版卸载了、新版却装不上（1316），因此安装包改了名字，让它找不到（package-msi.ps1）。
 $Updates = New-Item -ItemType Directory -Force "$Default\Cache\updates"

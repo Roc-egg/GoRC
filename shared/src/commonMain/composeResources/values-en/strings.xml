@@ -73,7 +73,7 @@
     <string name="settings_lan_only">LAN only</string>
     <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect. Except for trusted devices, the temporary password is still required.</string>
     <string name="settings_force_relay">Always relay</string>
-    <string name="settings_force_relay_hint">Hides your IP address from the partner. Adds latency.</string>
+    <string name="settings_force_relay_hint">Routes every connection through the relay server, so the other side never sees your IP address. Adds latency and turns off LAN connections.</string>
     <string name="settings_security_title">Security</string>
     <string name="settings_general_title">General</string>
     <string name="settings_theme">Theme</string>
@@ -290,5 +290,12 @@
     <string name="update_failed_cancelled">Installation cancelled.</string>
     <string name="update_failed_install">Installation failed. You’re still on the current version.</string>
     <string name="settings_autostart">Open at login</string>
-    <string name="settings_autostart_hint">Opens GoRC minimized after you log in, so you can connect to this computer at any time.</string>
+    <string name="settings_autostart_hint">Opens GoRC in the background after you log in, so you can connect to this computer at any time.</string>
+    <string name="home_connect_relay_only">“Always relay” is on, so LAN devices can’t be reached directly. Enter the other side’s device code, or turn it off in Settings → Network.</string>
+    <string name="home_connect_no_relay">The server doesn’t offer a relay, so you can’t connect while “Always relay” is on.</string>
+    <string name="settings_keep_running">Keep running when the window is closed</string>
+    <string name="settings_keep_running_hint">Closing the window only hides it; this computer can still be connected to. Turn this off to quit when the window is closed.</string>
+    <string name="background_open">Open GoRC</string>
+    <string name="background_quit">Quit</string>
+    <string name="background_explained">GoRC is still running in the background and can be connected to. Click this icon to open it, or right-click to quit.</string>
 </resources>

@@ -52,7 +52,15 @@ data class AppSettings(
     val skippedUpdate: String = "",
     /** 自启动已经按默认打开过，或用户自己动过开关：不再自动打开（[Autostart]）。 */
     val autostartDecided: Boolean = false,
-)
+    /** 关闭窗口后在后台继续运行，照常可以被连接；关掉后关闭窗口就退出（桌面，ADR-038）。 */
+    val keepRunning: Boolean = true,
+) {
+    /** 所有连接都只走中继（docs/02 §5.2）；“仅局域网”不连服务器，也就没有中继。 */
+    val relayOnly: Boolean get() = forceRelay && !lanOnly
+
+    /** 在局域网里发布本机、接受直连。强制中继时停用：那等于把本机地址告诉局域网里的每个人。 */
+    val acceptsLan: Boolean get() = lanDirect && !relayOnly
+}
 
 /** 隐私屏的背景。 */
 @Serializable

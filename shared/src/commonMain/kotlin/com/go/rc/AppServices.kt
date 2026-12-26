@@ -15,6 +15,7 @@ import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.LanMessage
 import com.go.rc.core.protocol.ProtocolVersion
 import com.go.rc.core.protocol.RejectReason
@@ -287,6 +288,9 @@ internal class AppServices(
     /** “被控时需要我确认”；设置读出来之前按“需要”处理。 */
     private val requireApproval = MutableStateFlow(true)
 
+    /** 之后建立的连接只走中继；已经在进行的会话不变。 */
+    private val relayOnly = MutableStateFlow(false)
+
     private val endpoint: ControlledEndpoint? =
         if (hub != null && crypto != null && localDevice != null && password != null && rtc != null) {
             ControlledEndpoint(
@@ -465,7 +469,13 @@ internal class AppServices(
      */
     fun openLink(secure: SecureSession): PeerLink? {
         val engine = rtc ?: return null
-        val iceServers = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
+        val iceServers = iceServers()
+        val relayed = relayOnly.value
+        if (relayed && !hasRelay) {
+            Log.w(LOG_TAG) { "打开了强制中继，但服务器没有提供中继" }
+            scope.launch { secure.close("no-relay") }
+            return null
+        }
         return try {
             PeerLink(
                 secure,
@@ -477,6 +487,7 @@ internal class AppServices(
                 inputInjector = environment.controlledHost?.inputInjector ?: engine.inputInjector,
                 clipboard = environment.clipboard,
                 privacy = privacy.takeIf { secure.role == SessionRole.CONTROLLED },
+                relayOnly = relayed,
             )
         } catch (e: Exception) {
             Log.w(LOG_TAG, e) { "无法创建媒体连接" }
@@ -484,6 +495,11 @@ internal class AppServices(
             null
         }
     }
+
+    private fun iceServers(): List<IceServerConfig> = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
+
+    /** 服务器给了中继；“强制中继”没有它就连不上。 */
+    val hasRelay: Boolean get() = iceServers().any { server -> server.urls.any { it.startsWith("turn", ignoreCase = true) } }
 
     /** “刷新”临时密码：旧密码立即作废。 */
     fun refreshTemporaryPassword() {
@@ -612,6 +628,7 @@ internal class AppServices(
     /** 被控时的确认（docs/03 §8）、隐私屏与断开后锁屏（ADR-034）；可以重复调用。 */
     fun applySecuritySettings(settings: AppSettings) {
         requireApproval.value = settings.requireApproval
+        relayOnly.value = settings.relayOnly
         privacy?.applySettings(settings)
     }
 
@@ -695,10 +712,10 @@ internal class AppServices(
         val network = lanNetwork ?: return
         val transport = lan ?: return
         if (!network.canListen || endpoint == null) {
-            applyLanPresence(network, settings.lanDirect && !sharingElsewhere)
+            applyLanPresence(network, settings.acceptsLan && !sharingElsewhere)
             return
         }
-        val enabled = settings.lanDirect && !sharingElsewhere
+        val enabled = settings.acceptsLan && !sharingElsewhere
         scope.launch {
             lanMutex.withLock {
                 val running = lanPort != null
