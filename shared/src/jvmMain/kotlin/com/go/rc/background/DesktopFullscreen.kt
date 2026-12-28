@@ -1,11 +1,22 @@
 package com.go.rc.background
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import com.go.rc.FullscreenHost
+import com.go.rc.PictureOverlay
 import com.go.rc.core.engine.hideMenuBarInFullscreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,14 +27,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.MouseInfo
+import java.awt.Rectangle
 import java.awt.event.KeyEvent
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
- * 桌面会话页的全屏（docs/01 §8.2）。窗口建好后由宿主 [attach]，窗口的摆放变化时调用 [onPlacementChanged]。
+ * 桌面会话页的全屏，以及画面上悬浮的小窗口（docs/01 §8.2）。窗口建好后由宿主 [attach]，窗口的摆放变化时调用 [onPlacementChanged]。
  *
  * 快捷键 Ctrl+Alt+Shift+Q（macOS 为 Ctrl+Option+Cmd+Q）在分发按键之前拦下，不发给对方；Esc、F11 对方可能要用，不占。
  */
-class DesktopFullscreen : FullscreenHost {
+class DesktopFullscreen :
+    FullscreenHost,
+    PictureOverlay {
     private val mutableActive = MutableStateFlow(false)
     override val active: StateFlow<Boolean> = mutableActive.asStateFlow()
 
@@ -84,6 +100,30 @@ class DesktopFullscreen : FullscreenHost {
         content: @Composable () -> Unit,
     ) {
         TopOverlayWindow(window ?: return, visible, content)
+    }
+
+    @Composable
+    override fun Show(
+        modifier: Modifier,
+        fullscreen: Boolean,
+        content: @Composable () -> Unit,
+    ) {
+        val window = window ?: return
+        val density = LocalDensity.current
+        var bounds by remember { mutableStateOf<Rectangle?>(null) }
+        // 原处照样排一份，看不见，只用来得到位置与大小。
+        Box(
+            modifier.alpha(0f).onGloballyPositioned { coordinates ->
+                val at = coordinates.boundsInWindow()
+                bounds =
+                    with(density) {
+                        val left = floor(at.left.toDp().value).toInt()
+                        val top = floor(at.top.toDp().value).toInt()
+                        Rectangle(left, top, ceil(at.right.toDp().value).toInt() - left, ceil(at.bottom.toDp().value).toInt() - top)
+                    }
+            },
+        ) { content() }
+        bounds?.takeIf { it.width > 0 && it.height > 0 }?.let { PictureOverlayWindow(window, it, fullscreen, content) }
     }
 }
 

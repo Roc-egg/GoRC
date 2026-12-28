@@ -46,7 +46,10 @@ internal object EngineJawt {
     @JvmStatic external fun hideMenuBarInFullscreen(hidden: Boolean)
 
     /** 只在 macOS 的引擎里注册。 */
-    @JvmStatic external fun fullscreenSettled(): Boolean
+    @JvmStatic external fun isFullscreen(): Boolean
+
+    /** 只在 macOS 的引擎里注册。 */
+    @JvmStatic external fun bypassInputMethod(bypassed: Boolean)
 
     /** 只在 macOS 的引擎里注册。 */
     @JvmStatic external fun stickToTopOf(
@@ -65,10 +68,19 @@ fun hideMenuBarInFullscreen(hidden: Boolean) {
 }
 
 /**
- * macOS：窗口是不是已经完全进入全屏，切换的动画也结束了；调用过 [hideMenuBarInFullscreen] 之后才知道。
- * 其他系统没有这段动画，总是 true。
+ * macOS：窗口现在是不是全屏，进出的动画结束后才变；调用过 [hideMenuBarInFullscreen] 之后才知道。
+ * 其他系统没有这段动画，为 null。
  */
-fun fullscreenSettled(): Boolean = !osName.startsWith("mac") || Engines.load() == null || EngineJawt.fullscreenSettled()
+fun nativeFullscreen(): Boolean? = if (!osName.startsWith("mac") || Engines.load() == null) null else EngineJawt.isFullscreen()
+
+/**
+ * macOS：远程画面取得、失去键盘焦点时调用，期间按键不经过本机的输入法。AWT 自己的 `enableInputMethods(false)` 在 macOS
+ * 上拦不住候选条；其他系统上有效，这里什么也不做。
+ */
+fun bypassInputMethod(bypassed: Boolean) {
+    if (!osName.startsWith("mac") || Engines.load() == null) return
+    EngineJawt.bypassInputMethod(bypassed)
+}
 
 /**
  * macOS：让 [window] 的上边始终贴着 [owner] 的上边（都是 NSWindow 指针），不被系统挪到菜单栏下面。

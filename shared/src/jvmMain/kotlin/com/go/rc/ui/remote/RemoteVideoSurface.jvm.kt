@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import com.go.rc.core.engine.DesktopVideoLayer
+import com.go.rc.core.engine.bypassInputMethod
 import com.go.rc.core.rtc.RtcPeer
 import com.go.rc.core.session.link.CursorDrawing
 import com.go.rc.core.session.link.CursorShape
@@ -22,6 +23,8 @@ import java.awt.Canvas
 import java.awt.Graphics
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.FocusEvent
+import java.awt.event.FocusListener
 import java.awt.event.HierarchyBoundsListener
 import java.awt.event.HierarchyEvent
 
@@ -101,6 +104,13 @@ private class RemoteVideoCanvas : Canvas() {
         addMouseWheelListener(forwarder)
         addKeyListener(forwarder)
         addFocusListener(forwarder)
+        addFocusListener(
+            object : FocusListener {
+                override fun focusGained(event: FocusEvent) = bypassInputMethod(true)
+
+                override fun focusLost(event: FocusEvent) = bypassInputMethod(false)
+            },
+        )
         addComponentListener(
             object : ComponentAdapter() {
                 override fun componentResized(event: ComponentEvent) = syncBounds()
@@ -141,6 +151,8 @@ private class RemoteVideoCanvas : Canvas() {
     }
 
     override fun removeNotify() {
+        // 带着焦点被移除时不一定还会收到 focusLost；漏掉的话，应用里的输入框就打不了中文。
+        bypassInputMethod(false)
         layer?.let {
             peer?.setVideoRenderTarget(0)
             it.release()

@@ -66,6 +66,8 @@ data class AppEnvironment(
     val background: BackgroundHost? = null,
     /** 会话页的全屏（桌面、Android）；其他平台还没有做，为 null，不显示按钮。 */
     val fullscreen: FullscreenHost? = null,
+    /** 把统计悬浮在画面上（桌面、Web，那里的画面盖在界面之上）；触屏平台直接叠放，为 null。 */
+    val pictureOverlay: PictureOverlay? = null,
     /** 能在应用里下载并安装更新的平台（桌面安装版、Android 发布版，ADR-037）；其他情况为 null，只提示去下载。 */
     val updateInstaller: UpdateInstaller? = null,
     /** 网页版怎么更新：取网站上部署的版本与刷新页面；其他平台为 null，从 GitHub 检查。 */

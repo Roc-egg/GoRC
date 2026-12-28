@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.go.rc.FullscreenHost
+import com.go.rc.PictureOverlay
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
@@ -109,8 +110,8 @@ import kotlin.time.TimeSource
  * 进入本页时端到端加密握手已经完成（[safetyNumber] 为双方身份的安全码）；[link] 在加密会话上建立 WebRTC 连接，
  * 核对 DTLS 指纹后画面由原生引擎直接渲染到平台图层（[RemoteVideoSurface]），视频帧不经过 Kotlin。
  *
- * 桌面与浏览器：工具栏在画面上方，统计停靠在右侧，都不压住画面——桌面上画面是重量级图层，会盖住叠放在同一区域的
- * Compose 内容（Spike S3）；全屏时工具栏改用单独的小窗口悬浮（[FullscreenBar]）。触屏：画面铺满，工具栏放在画面旁边的黑边里，放不下时才浮在画面上（[TouchToolbar]）。
+ * 桌面与浏览器：工具栏在画面上方，统计浮在画面右上角，全屏时工具栏也浮着（[FullscreenBar]）。画面盖在界面之上，
+ * 叠放的 Compose 内容看不见（Spike S3），要经 [PictureOverlay] 与 [FullscreenHost]。触屏：画面铺满，工具栏放在画面旁边的黑边里，放不下时才浮在画面上（[TouchToolbar]）。
  *
  * 被控端有多块显示器时可以选“显示器 1 2 …”（1 为主显示器，其余按桌面上从左到右，docs/04 §7），画面与键鼠一起切换。
  * [remotePlatform] 为 Android 时多出“返回 / 主页 / 最近任务”（全面屏手机没有这几个键，用鼠标很难划出系统手势）。
@@ -131,6 +132,7 @@ internal fun RemoteScreen(
     /** 本机系统有返回键或返回手势。 */
     hasSystemBack: Boolean,
     fullscreen: FullscreenHost?,
+    overlay: PictureOverlay?,
     windowControlsWidth: Dp,
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
@@ -325,9 +327,16 @@ internal fun RemoteScreen(
             // 全屏时工具栏悬浮在画面上，出来与收回都不改变画面的大小：鼠标指着的东西不会挪位置。
             val host = fullscreen?.takeIf { inFullscreen }
             if (host != null) FullscreenBar(host, status, controls) else SessionBar(status, controls, windowControlsWidth)
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                picture(Modifier.weight(1f).fillMaxHeight())
-                if (showStats) StatsPanel(stats, remoteVideo, safetyNumber)
+            // 统计同样悬浮：打开、关掉都不能让画面忽大忽小。
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                picture(Modifier.fillMaxSize())
+                if (showStats) {
+                    overlay?.Show(
+                        // 往下让开一点：对方窗口的关闭按钮常常就在画面的右上角。
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = STATS_TOP.dp, end = 14.dp, bottom = 14.dp),
+                        fullscreen = inFullscreen,
+                    ) { StatsOverlay(stats, remoteVideo, safetyNumber) }
+                }
             }
         }
     }
@@ -439,9 +448,9 @@ private fun SessionBar(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(
-                        min = SESSION_BAR_HEIGHT.dp,
-                    ).padding(start = windowControlsWidth + 16.dp, end = 14.dp),
+                    // 高度固定：状态文字换行时不能把工具栏撑高，画面会跟着变小。
+                    .height(SESSION_BAR_HEIGHT.dp)
+                    .padding(start = windowControlsWidth + 16.dp, end = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -579,6 +588,7 @@ private fun ConnectingView(safetyNumber: String) {
 /** 桌面工具栏的高度（dp）；全屏时悬浮着，压得扁一些，少挡一点画面。 */
 private const val SESSION_BAR_HEIGHT = 56
 private const val FULLSCREEN_BAR_HEIGHT = 50
+private const val STATS_TOP = 62
 
 /** 全屏时隔多久看一次鼠标在不在屏幕上边。 */
 private const val EDGE_POLL_MILLIS = 80L

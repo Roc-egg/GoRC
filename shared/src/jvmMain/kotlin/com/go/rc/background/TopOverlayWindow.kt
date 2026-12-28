@@ -27,10 +27,8 @@ import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberDialogState
-import com.go.rc.core.engine.fullscreenSettled
 import com.go.rc.core.engine.stickToTopOf
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import kotlin.math.ceil
@@ -70,13 +68,7 @@ internal fun TopOverlayWindow(
         state.size = size
         state.position = WindowPosition((area.x + (area.width - size.width.value) / 2).dp, area.y.dp)
     }
-    // macOS 切换到全屏的动画还没结束时就显示，小窗口会留在原来的桌面里，全屏里看不到。等不到通知也不能一直不出来。
-    var settled by remember(owner) { mutableStateOf(false) }
-    LaunchedEffect(owner) {
-        withTimeoutOrNull(SETTLE_TIMEOUT_MILLIS) { while (!fullscreenSettled()) delay(SETTLE_POLL_MILLIS) }
-        settled = true
-    }
-    val open = visible && settled
+    val open = visible && fullscreenSettled(fullscreen = true)
     // 0 为完全收在上边之外。收起后连窗口一起隐藏，那一块才点得到下面的画面。
     val shown = remember { Animatable(0f) }
     val sliding by remember { derivedStateOf { shown.value > 0f } }
@@ -113,5 +105,3 @@ internal fun TopOverlayWindow(
 
 private const val SLIDE_MILLIS = 180
 private const val SHOWING_POLL_MILLIS = 5L
-private const val SETTLE_POLL_MILLIS = 30L
-private const val SETTLE_TIMEOUT_MILLIS = 3_000L

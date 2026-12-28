@@ -4,6 +4,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
 import com.go.rc.AppEnvironment
 import com.go.rc.BrowserClipboard
+import com.go.rc.BrowserPictureOverlay
 import com.go.rc.WebApp
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.update.browserWebUpdate
@@ -20,6 +21,7 @@ fun main() {
             platform = DevicePlatform.WEB,
             directories = null,
             clipboard = BrowserClipboard(),
+            pictureOverlay = BrowserPictureOverlay,
             securePage = window.location.protocol == "https:",
             secureContext = isSecureContext(),
         )

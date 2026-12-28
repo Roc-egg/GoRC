@@ -508,7 +508,8 @@ fun App(
             if (reason != CloseReason.LOCAL_HANGUP && reason != null) connectStatus = ConnectStatus.Ended(reason)
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        // 本机正在被别人控制的提示。
+        val controlledBanners: @Composable () -> Unit = {
             controlledSession?.let { controlled ->
                 ControlledBanner(
                     peerName = controlled.peer.name,
@@ -528,6 +529,10 @@ fun App(
                     onDisconnect = { sharingProcess.send(SharingCommand.Disconnect) },
                 )
             }
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 会话页上不插在画面上方，否则提示出现、消失时画面会突然变小、变大。
+            if (!remoteShown) controlledBanners()
             Box(modifier = Modifier.weight(1f)) {
                 if (activeSession != null && sessionVisible) {
                     RemoteScreen(
@@ -543,9 +548,11 @@ fun App(
                         onDisconnect = endSession,
                         hasSystemBack = hasSystemBack,
                         fullscreen = environment.fullscreen,
-                        // 被控提示条在上面时已经让开了窗口按钮。
-                        windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
+                        overlay = environment.pictureOverlay,
+                        windowControlsWidth = environment.windowControlsWidth.dp,
                     )
+                    // 触屏上直接浮在画面上；桌面的画面盖得住它，靠窗口之外一直置顶的浮条提示（docs/01 §7.4）。
+                    if (touchRemote) controlledBanners()
                 } else {
                     AppShell(
                         destination = destination,

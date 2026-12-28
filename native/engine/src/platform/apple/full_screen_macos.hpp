@@ -10,9 +10,9 @@ namespace gorc::platform::apple {
 void hideMenuBarInFullScreen(bool hidden);
 
 /**
- * 窗口是不是已经完全进入全屏（切换的动画也结束了）。调用过 hideMenuBarInFullScreen 之后才知道。任何线程都可以调用。
+ * 窗口现在是不是全屏；进出的动画结束后才变。调用过 hideMenuBarInFullScreen 之后才知道。任何线程都可以调用。
  */
-bool fullScreenSettled();
+bool isFullScreen();
 
 /**
  * 让 [window] 的上边始终贴着 [owner] 的上边（都是 NSWindow *，已经关掉的不理会）。系统会把显示着的窗口都挪到菜单栏

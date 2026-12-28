@@ -87,6 +87,7 @@ fun main(args: Array<String>) {
             autostart = if (base.profile == null) desktopAutostart() else null,
             background = background,
             fullscreen = fullscreen,
+            pictureOverlay = fullscreen,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )

@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -37,6 +36,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.go.rc.PictureOverlay
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.session.link.LinkConnection
@@ -139,25 +139,7 @@ internal fun statsLine(
         video?.let { "${it.bitrateKbps / 1000}.${it.bitrateKbps % 1000 / 100} Mbps" },
     ).joinToString(" · ")
 
-/** 桌面与浏览器停靠在画面右侧的统计栏：不压住画面（桌面的画面是重量级图层，盖上去也看不见，Spike S3）。 */
-@Composable
-internal fun StatsPanel(
-    stats: SessionStats,
-    video: ControlMessage.VideoState?,
-    safetyNumber: String,
-) {
-    Column(
-        modifier =
-            Modifier
-                .width(230.dp)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.surface)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-    ) { StatsContent(stats, video, safetyNumber, Muted(MaterialTheme.colorScheme.onSurfaceVariant)) }
-}
-
-/** 触屏主控时浮在画面左上角的统计，半透明深底。 */
+/** 浮在画面上的统计，半透明深底，在什么画面上都看得清；触屏在左上角，桌面与浏览器在右上角。 */
 @Composable
 internal fun StatsOverlay(
     stats: SessionStats,
@@ -169,26 +151,20 @@ internal fun StatsOverlay(
         modifier =
             modifier
                 .width(224.dp)
-                .background(GoRcColors.Hud, RoundedCornerShape(20.dp))
+                .background(GoRcColors.Hud, RoundedCornerShape(PictureOverlay.CORNER_RADIUS.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) { StatsContent(stats, video, safetyNumber, Muted(GoRcColors.OnHudMuted, GoRcColors.OnHud)) }
+    ) { StatsContent(stats, video, safetyNumber) }
 }
-
-/** 统计文字的两档颜色：说明用 [label]，数值用 [value]（为 null 时用主题的正文色）。 */
-private class Muted(
-    val label: Color,
-    val value: Color? = null,
-)
 
 @Composable
 private fun StatsContent(
     stats: SessionStats,
     video: ControlMessage.VideoState?,
     safetyNumber: String,
-    colors: Muted,
 ) {
-    val value = colors.value ?: MaterialTheme.colorScheme.onSurface
+    val label = GoRcColors.OnHudMuted
+    val value = GoRcColors.OnHud
     var picked by remember(stats) { mutableStateOf<Int?>(null) }
     val index = picked?.takeIf { it in stats.history.indices }
     val secondsAgo = index?.let { stats.history.lastIndex - it } ?: 0
@@ -198,25 +174,25 @@ private fun StatsContent(
             stats.endToEnd -> stringResource(Res.string.remote_stat_latency)
             else -> stringResource(Res.string.remote_stat_round_trip)
         }
-    HintText(title, color = colors.label)
+    HintText(title, color = label)
     val shown = index?.let { stats.history[it] } ?: stats.latency?.let { it.endToEndP50Millis ?: it.roundTripMillis }
     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         NumberText(shown?.let(::formatMillis) ?: "—", size = 34, weight = FontWeight.Medium, color = value)
-        NumberText("ms", size = 14, color = colors.label, modifier = Modifier.padding(bottom = 7.dp))
+        NumberText("ms", size = 14, color = label, modifier = Modifier.padding(bottom = 7.dp))
     }
-    LatencyChart(stats.history, index, { picked = it }, colors.label, Modifier.fillMaxWidth().height(58.dp))
+    LatencyChart(stats.history, index, { picked = it }, label, Modifier.fillMaxWidth().height(58.dp))
     Row(modifier = Modifier.padding(top = 5.dp, bottom = 10.dp)) {
-        HintText(stringResource(Res.string.remote_stat_range), Modifier.weight(1f), color = colors.label)
-        stats.latency?.endToEndP95Millis?.let { NumberText("P95 ${formatMillis(it)} ms", size = 12, color = colors.label) }
+        HintText(stringResource(Res.string.remote_stat_range), Modifier.weight(1f), color = label)
+        stats.latency?.endToEndP95Millis?.let { NumberText("P95 ${formatMillis(it)} ms", size = 12, color = label) }
     }
 
     @Composable
     fun line(
-        label: String,
+        name: String,
         text: String,
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.label)
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = label)
             NumberText(text, size = 13, color = value)
         }
     }
@@ -239,7 +215,7 @@ private fun StatsContent(
             null -> "—"
         },
     )
-    HintText(stringResource(Res.string.safety_number_label), Modifier.padding(top = 10.dp, bottom = 3.dp), color = colors.label)
+    HintText(stringResource(Res.string.safety_number_label), Modifier.padding(top = 10.dp, bottom = 3.dp), color = label)
     SafetyDigits(safetyNumber, groupsPerRow = 3, size = 13, color = value)
 }
 

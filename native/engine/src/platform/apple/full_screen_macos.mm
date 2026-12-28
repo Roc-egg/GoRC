@@ -121,7 +121,7 @@ NSWindow *existingWindow(const void *pointer) {
 
 }  // namespace
 
-bool fullScreenSettled() { return gFullScreen; }
+bool isFullScreen() { return gFullScreen; }
 
 void stickToTopOf(void *window, void *owner) {
     dispatch_async(dispatch_get_main_queue(), ^{

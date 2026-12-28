@@ -3,10 +3,20 @@ package com.go.rc.ui.remote
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.HtmlElementView
+import com.go.rc.BrowserPictureOverlay
+import com.go.rc.PictureOverlay
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.protocol.realtime.RealtimeEvent
 import com.go.rc.core.rtc.BrowserRtcPeer
@@ -61,7 +71,35 @@ actual fun RemoteVideoSurface(
             jsSetCursor(video, "default")
         }
     }
-    HtmlElementView(factory = { video }, modifier = modifier)
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    val hole = BrowserPictureOverlay.hole
+    val density = LocalDensity.current.density
+    LaunchedEffect(video, bounds, hole, density) {
+        jsClip(
+            video,
+            hole?.takeIf { it.overlaps(bounds) }?.let { clipAround(it.translate(-bounds.topLeft), bounds.size, density) } ?: "none",
+        )
+    }
+    HtmlElementView(factory = { video }, modifier = modifier.onGloballyPositioned { bounds = it.boundsInWindow() })
+}
+
+/** CSS `clip-path`：整块 [size] 减去圆角矩形 [hole]，都是像素，换算成 CSS 的长度。 */
+private fun clipAround(
+    hole: Rect,
+    size: Size,
+    density: Float,
+): String {
+    val left = hole.left / density
+    val top = hole.top / density
+    val right = hole.right / density
+    val bottom = hole.bottom / density
+    val r = PictureOverlay.CORNER_RADIUS
+    // 外框是画面，内框是圆角矩形；evenodd 让内框变成洞。
+    val outer = "M0 0H${size.width / density}V${size.height / density}H0Z"
+    val inner =
+        "M${left + r} ${top}H${right - r}A$r $r 0 0 1 $right ${top + r}V${bottom - r}A$r $r 0 0 1 ${right - r} $bottom" +
+            "H${left + r}A$r $r 0 0 1 $left ${bottom - r}V${top + r}A$r $r 0 0 1 ${left + r} ${top}Z"
+    return "path(evenodd, \"$outer$inner\")"
 }
 
 /** 与桌面相同：只在操控时由本机绘制（CSS 光标），仅查看时被控端把光标画进画面。 */
@@ -312,6 +350,19 @@ private fun jsSetCursor(
     element: JsAny,
     css: String,
 ): Unit = js("element.style.cursor = css")
+
+/** 外面还包着一层 Compose 放的元素，它不剪，也不能接住洞里的鼠标事件。 */
+private fun jsClip(
+    element: JsAny,
+    path: String,
+): Unit =
+    js(
+        """{
+        element.style.clipPath = path;
+        element.style.pointerEvents = 'auto';
+        if (element.parentElement) element.parentElement.style.pointerEvents = 'none';
+    }""",
+    )
 
 private fun jsNumber(
     obj: JsAny,
