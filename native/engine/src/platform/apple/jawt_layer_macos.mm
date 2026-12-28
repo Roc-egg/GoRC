@@ -16,6 +16,7 @@
 
 #include <string>
 
+#include "platform/apple/full_screen_macos.hpp"
 #include "util/log.hpp"
 
 namespace gorc::platform {
@@ -127,11 +128,22 @@ void detachLayer(JNIEnv *, jclass, jlong handle) {
     });
 }
 
+void hideMenuBarInFullscreen(JNIEnv *, jclass, jboolean hidden) { apple::hideMenuBarInFullScreen(hidden == JNI_TRUE); }
+
+jboolean fullscreenSettled(JNIEnv *, jclass) { return apple::fullScreenSettled() ? JNI_TRUE : JNI_FALSE; }
+
+void stickToTopOf(JNIEnv *, jclass, jlong window, jlong owner) {
+    apple::stickToTopOf(reinterpret_cast<void *>(window), reinterpret_cast<void *>(owner));
+}
+
 const JNINativeMethod kMethods[] = {
     {const_cast<char *>("attachLayer"), const_cast<char *>("(Ljava/awt/Component;Ljava/lang/String;)J"),
      reinterpret_cast<void *>(attachLayer)},
     {const_cast<char *>("setLayerBounds"), const_cast<char *>("(JIIIIZ)V"), reinterpret_cast<void *>(setLayerBounds)},
     {const_cast<char *>("detachLayer"), const_cast<char *>("(J)V"), reinterpret_cast<void *>(detachLayer)},
+    {const_cast<char *>("hideMenuBarInFullscreen"), const_cast<char *>("(Z)V"), reinterpret_cast<void *>(hideMenuBarInFullscreen)},
+    {const_cast<char *>("fullscreenSettled"), const_cast<char *>("()Z"), reinterpret_cast<void *>(fullscreenSettled)},
+    {const_cast<char *>("stickToTopOf"), const_cast<char *>("(JJ)V"), reinterpret_cast<void *>(stickToTopOf)},
 };
 
 }  // namespace

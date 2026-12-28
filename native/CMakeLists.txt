@@ -241,8 +241,9 @@ if(GORC_WITH_JNI)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         # 桌面 macOS 的远程画面经 JAWT 挂到 AWT 窗口；libjawt 在运行时 dlsym，不在链接期依赖。
-        target_sources(gorc_engine PRIVATE engine/src/platform/apple/jawt_layer_macos.mm)
-        set_source_files_properties(engine/src/platform/apple/jawt_layer_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(gorc_engine PRIVATE engine/src/platform/apple/jawt_layer_macos.mm engine/src/platform/apple/full_screen_macos.mm)
+        set_source_files_properties(engine/src/platform/apple/jawt_layer_macos.mm engine/src/platform/apple/full_screen_macos.mm
+                                    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
     elseif(WIN32)
         # 桌面 Windows 经 JAWT 取画面组件的 HWND；jawt.dll 在运行时加载，不在链接期依赖。

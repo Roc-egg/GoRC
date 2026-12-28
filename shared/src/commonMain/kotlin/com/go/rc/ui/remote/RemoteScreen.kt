@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -24,12 +25,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -37,11 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.go.rc.FullscreenHost
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
@@ -63,9 +69,12 @@ import com.go.rc.ui.components.Segmented
 import com.go.rc.ui.components.Tag
 import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.GoRcColors
+import com.go.rc.ui.theme.GoRcTheme
 import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.ic_fullscreen
+import gorc.shared.generated.resources.ic_fullscreen_exit
 import gorc.shared.generated.resources.ic_privacy
 import gorc.shared.generated.resources.ic_shield
 import gorc.shared.generated.resources.ic_stats
@@ -77,6 +86,8 @@ import gorc.shared.generated.resources.remote_capture_unavailable
 import gorc.shared.generated.resources.remote_capture_unsupported
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
+import gorc.shared.generated.resources.remote_fullscreen
+import gorc.shared.generated.resources.remote_fullscreen_exit
 import gorc.shared.generated.resources.remote_link_connecting
 import gorc.shared.generated.resources.remote_privacy_off
 import gorc.shared.generated.resources.remote_privacy_on
@@ -90,6 +101,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
+import kotlin.time.TimeSource
 
 /**
  * 远程会话页（docs/01-product-design.md §8.2）。
@@ -98,7 +110,7 @@ import org.jetbrains.compose.resources.stringResource
  * 核对 DTLS 指纹后画面由原生引擎直接渲染到平台图层（[RemoteVideoSurface]），视频帧不经过 Kotlin。
  *
  * 桌面与浏览器：工具栏在画面上方，统计停靠在右侧，都不压住画面——桌面上画面是重量级图层，会盖住叠放在同一区域的
- * Compose 内容（Spike S3）。触屏：画面铺满，工具栏放在画面旁边的黑边里，放不下时才浮在画面上（[TouchToolbar]）。
+ * Compose 内容（Spike S3）；全屏时工具栏改用单独的小窗口悬浮（[FullscreenBar]）。触屏：画面铺满，工具栏放在画面旁边的黑边里，放不下时才浮在画面上（[TouchToolbar]）。
  *
  * 被控端有多块显示器时可以选“显示器 1 2 …”（1 为主显示器，其余按桌面上从左到右，docs/04 §7），画面与键鼠一起切换。
  * [remotePlatform] 为 Android 时多出“返回 / 主页 / 最近任务”（全面屏手机没有这几个键，用鼠标很难划出系统手势）。
@@ -118,6 +130,7 @@ internal fun RemoteScreen(
     onDisconnect: () -> Unit,
     /** 本机系统有返回键或返回手势。 */
     hasSystemBack: Boolean,
+    fullscreen: FullscreenHost?,
     windowControlsWidth: Dp,
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
@@ -180,6 +193,24 @@ internal fun RemoteScreen(
             else -> null
         }
     val status = SessionStatus(peerName, remotePlatform, viewOnly, problem, connected?.path, stats.latency?.roundTripMillis)
+    // 全屏（docs/01 §8.2）。手机的方向跟着对方的画面：控制电脑横过来，控制竖着的手机保持竖屏，对方转屏时跟着转。
+    val inFullscreen = fullscreen?.active?.collectAsState()?.value == true
+    val portrait = viewport.video.height > viewport.video.width
+    val currentPortrait by rememberUpdatedState(portrait)
+    val toggleFullscreen: (FullscreenHost) -> Unit = { if (it.active.value) it.exit() else it.enter(currentPortrait) }
+    if (fullscreen != null) {
+        LaunchedEffect(portrait) { if (fullscreen.active.value) fullscreen.enter(portrait) }
+        LaunchedEffect(fullscreen) { fullscreen.toggles.collect { toggleFullscreen(fullscreen) } }
+        // 画面区域的形状变了，之前的缩放与平移不再合适。
+        LaunchedEffect(inFullscreen) { viewport.reset() }
+        DisposableEffect(fullscreen) {
+            fullscreen.onSessionShown(true)
+            onDispose {
+                fullscreen.exit()
+                fullscreen.onSessionShown(false)
+            }
+        }
+    }
     val controls =
         SessionControls(
             displays = remoteDisplays?.takeIf { it.displays.size > 1 },
@@ -192,6 +223,8 @@ internal fun RemoteScreen(
             onPrivacyChange = { link?.setPrivacyScreen(it) },
             androidInput = current?.input?.takeIf { remotePlatform == DevicePlatform.ANDROID },
             onDisconnect = onDisconnect,
+            fullscreen = inFullscreen,
+            onToggleFullscreen = fullscreen?.let { { toggleFullscreen(it) } },
         )
 
     // 系统的返回：控制 Android 时替对方按“返回”；其余情况连按两次才断开——在触控板上滑动时很容易从屏幕边缘误触返回手势。
@@ -205,6 +238,7 @@ internal fun RemoteScreen(
         val remoteBack = controls.androidInput?.takeIf { connected != null && captureProblem == null }
         when {
             remoteBack != null -> remoteBack.androidBack()
+            inFullscreen -> fullscreen.exit()
             leaving -> onDisconnect()
             else -> leaving = true
         }
@@ -288,7 +322,9 @@ internal fun RemoteScreen(
         }
     } else {
         Column(modifier = Modifier.fillMaxSize().background(GoRcColors.RemoteCanvas)) {
-            SessionBar(status, controls, windowControlsWidth)
+            // 全屏时工具栏悬浮在画面上，出来与收回都不改变画面的大小：鼠标指着的东西不会挪位置。
+            val host = fullscreen?.takeIf { inFullscreen }
+            if (host != null) FullscreenBar(host, status, controls) else SessionBar(status, controls, windowControlsWidth)
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 picture(Modifier.weight(1f).fillMaxHeight())
                 if (showStats) StatsPanel(stats, remoteVideo, safetyNumber)
@@ -322,7 +358,67 @@ internal class SessionControls(
     /** 能操控 Android 时用来发系统导航键，否则为 null。 */
     val androidInput: InputSender?,
     val onDisconnect: () -> Unit,
+    val fullscreen: Boolean,
+    /** 本机不能全屏时为 null，不显示按钮。 */
+    val onToggleFullscreen: (() -> Unit)?,
 )
+
+/** 桌面全屏时悬浮在画面上边正中的工具栏，按 [EdgeReveal] 出现与收回。 */
+@Composable
+private fun FullscreenBar(
+    fullscreen: FullscreenHost,
+    status: SessionStatus,
+    controls: SessionControls,
+) {
+    var visible by remember { mutableStateOf(true) }
+    var width by remember { mutableIntStateOf(0) }
+    LaunchedEffect(fullscreen) {
+        val start = TimeSource.Monotonic.markNow()
+        val reveal = EdgeReveal(FULLSCREEN_BAR_HEIGHT, now = 0)
+        while (true) {
+            delay(EDGE_POLL_MILLIS)
+            visible = reveal.update(fullscreen.pointerFromTopCenter(), width, start.elapsedNow().inWholeMilliseconds)
+        }
+    }
+    fullscreen.TopOverlay(visible) {
+        // 与手机的工具栏、被控浮条一样固定用深底，在什么画面上都看得清。
+        GoRcTheme(darkTheme = true) {
+            val density = LocalDensity.current
+            Row(
+                modifier =
+                    Modifier
+                        .onSizeChanged {
+                            width =
+                                with(density) {
+                                    it.width
+                                        .toDp()
+                                        .value
+                                        .toInt()
+                                }
+                        }.background(GoRcColors.Hud, RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
+                        .height(FULLSCREEN_BAR_HEIGHT.dp)
+                        .padding(start = 18.dp, end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusItems(status, nameWidth = 260.dp)
+                // 屏幕窄时中间的控件可以横向滑动，退出全屏与“断开”始终看得见。
+                Row(
+                    modifier = Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { SessionTools(controls, labelled = false) }
+                FullscreenAction(controls)
+                AppButton(
+                    stringResource(Res.string.remote_disconnect),
+                    controls.onDisconnect,
+                    tone = ButtonTone.DANGER_SOLID,
+                    height = 36.dp,
+                )
+            }
+        }
+    }
+}
 
 /** 桌面与浏览器的会话工具栏。窗口窄时中间的控件可以横向滑动，“断开”始终看得见。 */
 @Composable
@@ -340,64 +436,101 @@ private fun SessionBar(
     ) {
         val roomy = maxWidth >= 900.dp
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = windowControlsWidth + 16.dp, end = 14.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(
+                        min = SESSION_BAR_HEIGHT.dp,
+                    ).padding(start = windowControlsWidth + 16.dp, end = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DeviceTile(status.platform, status.peerName, lit = true, size = 32.dp)
-            Text(
-                status.peerName,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = if (roomy) 260.dp else 140.dp),
-            )
-            if (status.viewOnly) Tag(stringResource(Res.string.remote_view_only_badge))
-            if (status.problem != null) {
-                HintText(status.problem)
-            } else if (status.path != null) {
-                PathLabel(status.path)
-                status.roundTripMillis?.let { NumberText("${formatMillis(it)} ms", size = 13) }
-            }
+            StatusItems(status, nameWidth = if (roomy) 260.dp else 140.dp)
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                controls.androidInput?.let { Row { AndroidNavigationButtons(it) } }
-                controls.displays?.let { list ->
-                    if (roomy) HintText(stringResource(Res.string.remote_displays))
-                    Segmented(
-                        options = list.displays.map { "${it.index + 1}" },
-                        selected = list.displays.indexOfFirst { it.index == list.active },
-                        onSelect = { position ->
-                            val index = list.displays[position].index
-                            if (index != list.active) controls.onSelectDisplay(index)
-                        },
-                    )
-                }
-                Segmented(
-                    options = QualityMode.entries.map { stringResource(it.label) },
-                    selected = controls.qualityMode.ordinal,
-                    onSelect = { controls.onQualityModeChange(QualityMode.entries[it]) },
-                )
-                controls.privacyOn?.let { on ->
-                    IconAction(
-                        Res.drawable.ic_privacy,
-                        stringResource(if (on) Res.string.remote_privacy_off else Res.string.remote_privacy_on),
-                        { controls.onPrivacyChange(!on) },
-                        selected = on,
-                    )
-                }
-                IconAction(
-                    Res.drawable.ic_stats,
-                    stringResource(Res.string.remote_stats),
-                    controls.onToggleStats,
-                    selected = controls.showStats,
-                )
+                SessionTools(controls, labelled = roomy)
             }
+            FullscreenAction(controls)
             AppButton(stringResource(Res.string.remote_disconnect), controls.onDisconnect, tone = ButtonTone.DANGER, height = 36.dp)
         }
+    }
+}
+
+/** 对方名称、是不是只能查看、链路与延迟（或“正在重连”等情况）。 */
+@Composable
+private fun StatusItems(
+    status: SessionStatus,
+    nameWidth: Dp,
+) {
+    Text(
+        status.peerName,
+        style = MaterialTheme.typography.titleSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = nameWidth),
+    )
+    if (status.viewOnly) Tag(stringResource(Res.string.remote_view_only_badge))
+    if (status.problem != null) {
+        HintText(status.problem)
+    } else if (status.path != null) {
+        PathLabel(status.path)
+        status.roundTripMillis?.let { NumberText("${formatMillis(it)} ms", size = 13) }
+    }
+}
+
+/** 工具栏中间的一排：系统导航、显示器、画质、隐私屏、统计。[labelled] 为地方够时多写上“显示器”几个字。 */
+@Composable
+private fun SessionTools(
+    controls: SessionControls,
+    labelled: Boolean,
+) {
+    controls.androidInput?.let { Row { AndroidNavigationButtons(it) } }
+    controls.displays?.let { list ->
+        if (labelled) HintText(stringResource(Res.string.remote_displays))
+        Segmented(
+            options = list.displays.map { "${it.index + 1}" },
+            selected = list.displays.indexOfFirst { it.index == list.active },
+            onSelect = { position ->
+                val index = list.displays[position].index
+                if (index != list.active) controls.onSelectDisplay(index)
+            },
+        )
+    }
+    Segmented(
+        options = QualityMode.entries.map { stringResource(it.label) },
+        selected = controls.qualityMode.ordinal,
+        onSelect = { controls.onQualityModeChange(QualityMode.entries[it]) },
+    )
+    controls.privacyOn?.let { on ->
+        IconAction(
+            Res.drawable.ic_privacy,
+            stringResource(if (on) Res.string.remote_privacy_off else Res.string.remote_privacy_on),
+            { controls.onPrivacyChange(!on) },
+            selected = on,
+        )
+    }
+    IconAction(
+        Res.drawable.ic_stats,
+        stringResource(Res.string.remote_stats),
+        controls.onToggleStats,
+        selected = controls.showStats,
+    )
+}
+
+/** 同一个按钮进出全屏，只换样式。 */
+@Composable
+private fun FullscreenAction(controls: SessionControls) {
+    controls.onToggleFullscreen?.let { toggle ->
+        IconAction(
+            if (controls.fullscreen) Res.drawable.ic_fullscreen_exit else Res.drawable.ic_fullscreen,
+            stringResource(if (controls.fullscreen) Res.string.remote_fullscreen_exit else Res.string.remote_fullscreen),
+            toggle,
+            selected = controls.fullscreen,
+        )
     }
 }
 
@@ -442,6 +575,13 @@ private fun ConnectingView(safetyNumber: String) {
         }
     }
 }
+
+/** 桌面工具栏的高度（dp）；全屏时悬浮着，压得扁一些，少挡一点画面。 */
+private const val SESSION_BAR_HEIGHT = 56
+private const val FULLSCREEN_BAR_HEIGHT = 50
+
+/** 全屏时隔多久看一次鼠标在不在屏幕上边。 */
+private const val EDGE_POLL_MILLIS = 80L
 
 /** 按过一次返回后，这段时间内再按一次才断开。 */
 private const val LEAVE_CONFIRM_MILLIS = 2_500L

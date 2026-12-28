@@ -298,4 +298,6 @@
     <string name="background_open">Open GoRC</string>
     <string name="background_quit">Quit</string>
     <string name="background_explained">GoRC is still running in the background and can be connected to. Click this icon to open it, or right-click to quit.</string>
+    <string name="remote_fullscreen">Full screen</string>
+    <string name="remote_fullscreen_exit">Exit full screen</string>
 </resources>

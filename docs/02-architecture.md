@@ -146,7 +146,7 @@ GoRC/
   - macOS（ADR-023 P2 已实现）：core:engine 的 `DesktopVideoLayer` 经 JAWT 取得窗口根图层（`JAWT_SurfaceLayers.windowLayer`），在其中加一个宿主 `CALayer`，位置按组件在根面板中的位置下发（与 Compose 自己的 Skiko 图层做法相同；不用 `JAWT_SurfaceLayers.layer`，它按含标题栏的窗口坐标定位）。引擎的视频接收器在宿主图层里加一个铺满的 `AVSampleBufferDisplayLayer`。libjawt 在运行时 `dlsym`，不在链接期依赖。
   - Windows（ADR-023 P4 已实现）：`DesktopVideoLayer` 经 JAWT 取重量级 Canvas 自己的子窗口 HWND（`JAWT_Win32DrawingSurfaceInfo.hwnd`），引擎在其上建 flip 模型交换链，位置、大小、显隐都由 AWT 管，不需要另外下发图层位置。桌面入口设置 `sun.awt.noerasebackground=true`，避免 AWT 用 GDI 擦背景与交换链画面互相覆盖。jawt.dll 运行时加载。
   - 开始接收与挂图层分两个入口：会话层连上后调 `RtcPeer.startVideoReceiver()`（只确保在解码，不动渲染目标），画面组件出现、消失时调 `setVideoRenderTarget(handle / 0)`。两者会同时到达，`NativeRtcPeer` 记下最新目标并在调用引擎后复核，引擎的开始、停止整段串行，所以最终生效的总是最后设置的目标。原先两者共用“0 = 只解码 / 摘下”，同时到达时会把刚挂上的窗口摘掉（Windows 白屏）。
-  - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域，采用画面外工具条：上方是会话工具栏，统计停靠在画面右侧（docs/01 §8.2，ADR-028）。
+  - 重量级图层之上无法叠加 Compose 内容（“空域”问题），工具栏不放进画面区域，采用画面外工具条：上方是会话工具栏，统计停靠在画面右侧（docs/01 §8.2，ADR-028）。全屏时工具栏要悬浮在画面上，改用单独的小窗口 `TopOverlayWindow`：属于主窗口、无边框、不抢焦点，跟着主窗口进同一个全屏空间；收起时整个窗口隐藏，那一块才点得到画面。macOS 会把显示着的窗口都挪到菜单栏下面，菜单栏收起了也一样，所以引擎替它重写 `constrainFrameRect:toScreen:`，让它始终贴着主窗口的上边。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。

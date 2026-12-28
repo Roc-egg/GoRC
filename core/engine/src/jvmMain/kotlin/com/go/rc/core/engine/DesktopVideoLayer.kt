@@ -41,6 +41,45 @@ internal object EngineJawt {
     )
 
     @JvmStatic external fun detachLayer(layer: Long)
+
+    /** 只在 macOS 的引擎里注册。 */
+    @JvmStatic external fun hideMenuBarInFullscreen(hidden: Boolean)
+
+    /** 只在 macOS 的引擎里注册。 */
+    @JvmStatic external fun fullscreenSettled(): Boolean
+
+    /** 只在 macOS 的引擎里注册。 */
+    @JvmStatic external fun stickToTopOf(
+        window: Long,
+        owner: Long,
+    )
+}
+
+/**
+ * macOS：应用全屏时，系统的菜单栏与标题栏还要不要在鼠标碰到屏幕上边时滑出来（docs/01 §8.2）。
+ * 窗口不在全屏时先记下，进入全屏后生效；其他系统没有这两条，什么也不做。
+ */
+fun hideMenuBarInFullscreen(hidden: Boolean) {
+    if (!osName.startsWith("mac") || Engines.load() == null) return
+    EngineJawt.hideMenuBarInFullscreen(hidden)
+}
+
+/**
+ * macOS：窗口是不是已经完全进入全屏，切换的动画也结束了；调用过 [hideMenuBarInFullscreen] 之后才知道。
+ * 其他系统没有这段动画，总是 true。
+ */
+fun fullscreenSettled(): Boolean = !osName.startsWith("mac") || Engines.load() == null || EngineJawt.fullscreenSettled()
+
+/**
+ * macOS：让 [window] 的上边始终贴着 [owner] 的上边（都是 NSWindow 指针），不被系统挪到菜单栏下面。
+ * 其他系统不会挪，什么也不做。
+ */
+fun stickToTopOf(
+    window: Long,
+    owner: Long,
+) {
+    if (!osName.startsWith("mac") || Engines.load() == null) return
+    EngineJawt.stickToTopOf(window, owner)
 }
 
 /**

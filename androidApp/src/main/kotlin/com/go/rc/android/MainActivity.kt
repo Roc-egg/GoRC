@@ -3,6 +3,7 @@ package com.go.rc.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -67,16 +68,32 @@ class MainActivity : ComponentActivity() {
                 lanNetwork = AndroidLanNetwork(this, localNetworkAccess::await),
                 controlledHost = controlledHost,
                 updateInstaller = androidUpdateInstaller(this),
+                fullscreen = AndroidFullscreen(this),
                 // 设置里可以不跟随系统的深浅色，状态栏与导航栏的图标要按界面实际的颜色来。
                 onAppearanceChange = { dark, _ ->
-                    val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
-                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                    darkAppearance = dark
+                    applyAppearance()
                 },
             )
         // Android 12 起在首页按返回是退到后台；更早的系统会销毁界面，正在进行的会话也跟着断开，改成一样的行为。
         // 界面里的返回处理后注册，优先于这里。
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) onBackPressedDispatcher.addCallback(this) { moveTaskToBack(true) }
         setContent { App(environment) }
+    }
+
+    /** 界面现在是不是深色；会话页总是深色，与系统设置无关。 */
+    private var darkAppearance: Boolean? = null
+
+    private fun applyAppearance() {
+        val dark = darkAppearance ?: return
+        val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    /** 转屏后系统栏的图标颜色会按系统的深浅色重来，会话页的黑底上就看不见了；等界面处理完再设一次。 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.decorView.postDelayed(::applyAppearance, APPEARANCE_DELAY_MILLIS)
     }
 
     override fun onDestroy() {
@@ -111,5 +128,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         /** Android 17：更早的系统没有这个权限，访问局域网不受限制。 */
         const val LOCAL_NETWORK_PERMISSION_SDK = 37
+
+        const val APPEARANCE_DELAY_MILLIS = 100L
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -21,6 +22,7 @@ import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.AwtClipboard
 import com.go.rc.background.DesktopBackground
+import com.go.rc.background.DesktopFullscreen
 import com.go.rc.background.SingleInstance
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
@@ -62,6 +64,7 @@ fun main(args: Array<String>) {
     val indicator = DesktopControlledIndicator()
     val background = DesktopBackground.create(autostarted, base.directories?.dataDir, iconImage(), quit = ::quit)
     instance?.onRequest { background?.bringToFront() }
+    val fullscreen = DesktopFullscreen()
     // Wayland 不许应用自己截屏和模拟输入，要用户在系统弹窗里允许（ADR-036）。
     val portal = if (base.platform == DevicePlatform.LINUX && isWaylandSession()) PortalScreenShareHost(indicator) else null
     val environment =
@@ -83,6 +86,7 @@ fun main(args: Array<String>) {
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
             autostart = if (base.profile == null) desktopAutostart() else null,
             background = background,
+            fullscreen = fullscreen,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
@@ -92,6 +96,7 @@ fun main(args: Array<String>) {
         val state = rememberWindowState(isMinimized = autostarted && background == null, width = 1120.dp, height = 720.dp)
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
         BackgroundWindowEffects(background, shown, state, mainWindow)
+        LaunchedEffect(state) { snapshotFlow { state.placement }.collect(fullscreen::onPlacementChanged) }
         Window(
             onCloseRequest = { if (background?.closeWindow() != true) exitApplication() },
             visible = shown,
@@ -99,7 +104,10 @@ fun main(args: Array<String>) {
             state = state,
             icon = remember { windowIcon() },
         ) {
-            SideEffect { mainWindow = window }
+            SideEffect {
+                mainWindow = window
+                fullscreen.attach(state, window)
+            }
             val hosted =
                 remember {
                     window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)

@@ -64,6 +64,8 @@ data class AppEnvironment(
     val autostart: Autostart? = null,
     /** 关闭窗口后留在后台（桌面，ADR-038）；其他平台、以及收起后没法再打开的桌面为 null。 */
     val background: BackgroundHost? = null,
+    /** 会话页的全屏（桌面、Android）；其他平台还没有做，为 null，不显示按钮。 */
+    val fullscreen: FullscreenHost? = null,
     /** 能在应用里下载并安装更新的平台（桌面安装版、Android 发布版，ADR-037）；其他情况为 null，只提示去下载。 */
     val updateInstaller: UpdateInstaller? = null,
     /** 网页版怎么更新：取网站上部署的版本与刷新页面；其他平台为 null，从 GitHub 检查。 */

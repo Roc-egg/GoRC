@@ -298,4 +298,6 @@
     <string name="background_open">打开 Go远程</string>
     <string name="background_quit">退出</string>
     <string name="background_explained">Go远程 还在后台运行，可以继续被连接。点这个图标打开窗口，右键可以退出。</string>
+    <string name="remote_fullscreen">全屏</string>
+    <string name="remote_fullscreen_exit">退出全屏</string>
 </resources>

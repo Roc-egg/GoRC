@@ -199,6 +199,12 @@ internal class Viewport {
         clamp()
     }
 
+    /** 回到完整的画面。 */
+    fun reset() {
+        zoom = 1f
+        pan = Offset.Zero
+    }
+
     /** 放大时画面不留出空白边，没放大时居中。 */
     fun clamp() {
         val width = rect.width

@@ -72,6 +72,8 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.ic_check
 import gorc.shared.generated.resources.ic_chevron_right
 import gorc.shared.generated.resources.ic_command
+import gorc.shared.generated.resources.ic_fullscreen
+import gorc.shared.generated.resources.ic_fullscreen_exit
 import gorc.shared.generated.resources.ic_keyboard
 import gorc.shared.generated.resources.ic_monitor
 import gorc.shared.generated.resources.ic_mouse_right
@@ -82,6 +84,8 @@ import gorc.shared.generated.resources.remote_collapse
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_expand
+import gorc.shared.generated.resources.remote_fullscreen
+import gorc.shared.generated.resources.remote_fullscreen_exit
 import gorc.shared.generated.resources.remote_keyboard
 import gorc.shared.generated.resources.remote_mode_direct
 import gorc.shared.generated.resources.remote_mode_trackpad
@@ -91,6 +95,7 @@ import gorc.shared.generated.resources.remote_right_click
 import gorc.shared.generated.resources.remote_special_keys
 import gorc.shared.generated.resources.remote_stats
 import gorc.shared.generated.resources.remote_view_only_badge
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
@@ -143,13 +148,26 @@ internal fun TouchToolbar(
         val dock =
             when {
                 space.below >= DOCK_SIZE -> ToolbarDock.BELOW
+
                 space.right >= DOCK_SIZE -> ToolbarDock.RIGHT
+
+                // 横着拿时摄像头可能正好在右边，占掉了位置。
+                space.left >= DOCK_SIZE -> ToolbarDock.LEFT
+
                 else -> ToolbarDock.OVERLAY
             }
         // 原来停在黑边里，弹出键盘或放大画面后放不下了：直接收成细条，不要突然展开盖在画面上。
+        // 刚进出全屏、屏幕还在转的时候除外：要看得到刚才点的那个按钮，再点一次就换回去。
         var docked by remember { mutableStateOf(false) }
+        var turning by remember { mutableStateOf(false) }
+        LaunchedEffect(controls.fullscreen) {
+            expanded = true
+            turning = true
+            delay(TURNING_MILLIS)
+            turning = false
+        }
         LaunchedEffect(dock) {
-            if (dock == ToolbarDock.OVERLAY && docked) expanded = false
+            if (dock == ToolbarDock.OVERLAY && docked && !turning) expanded = false
             docked = dock != ToolbarDock.OVERLAY
         }
         Box(modifier = safe) {
@@ -181,6 +199,16 @@ internal fun TouchToolbar(
                             modifier = Modifier.align(Alignment.CenterStart).width(space.right),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) { navigation() }
+                    }
+                }
+
+                ToolbarDock.LEFT -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.CenterStart).width(space.left).verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        navigation?.invoke()
+                        buttons()
                     }
                 }
 
@@ -232,12 +260,13 @@ internal fun TouchToolbar(
     }
 }
 
-private enum class ToolbarDock { BELOW, RIGHT, OVERLAY }
+private enum class ToolbarDock { BELOW, RIGHT, LEFT, OVERLAY }
 
 /** 画面四周、去掉系统栏与刘海之后还空着的宽度。 */
 private class FreeSpace(
     val above: Dp = 0.dp,
     val below: Dp = 0.dp,
+    val left: Dp = 0.dp,
     val right: Dp = 0.dp,
 )
 
@@ -273,10 +302,11 @@ private fun Density.freeSpace(
     FreeSpace(
         above = picture.top.toDp() - margins.top,
         below = height - margins.bottom - picture.bottom.toDp(),
+        left = picture.left.toDp() - margins.left,
         right = width - margins.right - picture.right.toDp(),
     )
 
-/** 断开、输入方式、右键、键盘、特殊按键、画质与显示器；放在横排或竖排里都行。 */
+/** 断开、输入方式、右键、键盘、特殊按键、画质与显示器、全屏；放在横排或竖排里都行。 */
 @Composable
 private fun ToolbarButtons(
     controls: SessionControls,
@@ -323,6 +353,14 @@ private fun ToolbarButtons(
         var open by remember { mutableStateOf(false) }
         HudButton(Res.drawable.ic_monitor, stringResource(Res.string.remote_picture_menu), { open = true })
         PictureMenu(controls, open) { open = false }
+    }
+    controls.onToggleFullscreen?.let { toggle ->
+        HudButton(
+            if (controls.fullscreen) Res.drawable.ic_fullscreen_exit else Res.drawable.ic_fullscreen,
+            stringResource(if (controls.fullscreen) Res.string.remote_fullscreen_exit else Res.string.remote_fullscreen),
+            toggle,
+            selected = controls.fullscreen,
+        )
     }
 }
 
@@ -390,6 +428,9 @@ private val BUTTON_SIZE = 48.dp
 /** 黑边至少这么宽才放工具栏：图标加上与画面之间的空隙。 */
 private val DOCK_SIZE = 54.dp
 private val DOCK_GAP = 4.dp
+
+/** 转屏最多要多久。 */
+private const val TURNING_MILLIS = 1_500L
 private val STATUS_HEIGHT = 46.dp
 private val HANDLE_HEIGHT = 56.dp
 private val HANDLE_TOUCH_WIDTH = 22.dp

@@ -542,6 +542,7 @@ fun App(
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
                         onDisconnect = endSession,
                         hasSystemBack = hasSystemBack,
+                        fullscreen = environment.fullscreen,
                         // 被控提示条在上面时已经让开了窗口按钮。
                         windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
                     )
