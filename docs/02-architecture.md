@@ -98,7 +98,7 @@ GoRC/
 | Android | Activity + Compose ✅ | JNI | MediaProjection → VirtualDisplay → 编码器输入 Surface ✅ | AMediaCodec ✅ | AMediaCodec → SurfaceView 的 ANativeWindow ✅ | AccessibilityService `dispatchGesture` ✅ | Android Keystore | NsdManager |
 | iOS | SwiftUI + ComposeUIViewController ✅ | cinterop（静态库） | ScreenCaptureKit（27 起）/ ReplayKit 广播扩展 ✅ | VideoToolbox | AVSampleBufferDisplayLayer | — | Keychain | Network.framework |
 | HarmonyOS | ArkTS + CPF Compose ✅ | cinterop（`libkn.so` 链接引擎） | OH_AVScreenCapture ✅ | OH_VideoEncoder ✅ | OH_VideoDecoder → XComponent 的 OHNativeWindow | V1.0 后：系统输入注入（ADR-013/021） | HUKS / Asset Store Kit | `@ohos.net.mdns` |
-| Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication ✅（WGC 兜底） | Media Foundation：P4 先用系统同步 MFT ✅，硬件 MFT（NVENC/QSV/AMF）待接 | Media Foundation 解码 → D3D11 视频处理器 → DXGI 交换链 ✅（DXVA 待接） | SendInput ✅ | DPAPI | dns_sd / jmDNS |
+| Windows | Compose Desktop（JVM）✅ | JNI | DXGI Desktop Duplication ✅（WGC 兜底） | Media Foundation 硬件 MFT（NVENC/QSV/AMF），没有时用系统的软件编码（代码完成，真机待验证） | Media Foundation 解码（DXVA，没有时用软件）→ D3D11 视频处理器 → DXGI 交换链（DXVA 真机待验证） | SendInput ✅ | DPAPI | dns_sd / jmDNS |
 | macOS | Compose Desktop（JVM）✅ | JNI | ScreenCaptureKit ✅ | VideoToolbox ✅ | VideoToolbox → AVSampleBufferDisplayLayer ✅（后续评估 CAMetalLayer） | CGEvent（辅助功能授权）✅ | Keychain | dns_sd |
 | Web | Kotlin/Wasm ComposeViewport ✅ | 浏览器 API | —（不做被控） | — | RTCPeerConnection → `<video>` | — | 不可导出的 WebCrypto 密钥 + IndexedDB | — |
 
@@ -162,11 +162,19 @@ GoRC/
 - 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
 - ADR-023 P4 的实现（先走通、再优化）：
   - 推流中调整参数（docs/04 §3.6）：采集线程在每轮循环开始时应用新参数——尺寸变化只重建缩放转换与编码器（桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时经 `CODECAPI_AVEncCommonMeanBitRate` 直接修改（编码器不支持时重建）。显卡视频处理器转换失败过一次后，之后改尺寸也直接走 CPU。
-  - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（主控端声明自己绘制光标后不再画，docs/04 §7 光标分离）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 读回系统内存 → Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
-  - 接收：解码线程上 Media Foundation 同步 H.264 解码 MFT（低延迟模式，系统内存 NV12）→ 暂存纹理上传 → D3D11 视频处理器等比缩放并转 BGRA → `Present(0, 0)`；窗口缩放时即使画面静止也在 100 ms 内按新尺寸重画。没有渲染目标时只解码。
+  - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（主控端声明自己绘制光标后不再画，docs/04 §7 光标分离）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 显卡的硬件编码器（见下）；没有可用的硬件编码器时读回系统内存，用 Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。
+  - 接收：解码线程上 Media Foundation 同步 H.264 解码 MFT（低延迟模式）。显卡支持时用显卡解码（DXVA），解码与呈现共用一个 D3D11 设备，解出的纹理直接交给视频处理器；否则软件解码到系统内存，经暂存纹理上传。视频处理器等比缩放并转 BGRA → `Present(0, 0)`；窗口缩放时即使画面静止也在 100 ms 内按新尺寸重画。没有渲染目标时只解码。
   - 视频处理器对纹理的要求因驱动而异（首次真机测试即遇到 `E_INVALIDARG`）：接收端输出视图建不起来就经中间纹理再复制，输入视图建不起来就换纹理绑定标志（DECODER → SHADER_RESOURCE → RENDER_TARGET → 无），仍失败退回 CPU 缩放与颜色转换；采集端失败同样退回 CPU 转换。失败的步骤与 HRESULT 记日志，后续按机型针对性优化。
   - `mfplat.dll` 延迟加载并在运行时探测：Windows Server 默认不装“媒体基础”，N/KN 版也可能缺失，此时视频接口返回 `GORC_ERR_NOT_SUPPORTED`，引擎其余功能照常。
-  - 后续优化（延迟闸门阶段）：硬件编码 MFT（异步、D3D11 纹理直接输入，省去读回）、DXVA 解码直出纹理、可等待交换链。
+  - 硬件编码（`h264_encoder_hw`，2026-12-29）：异步 MFT，由事件驱动。
+    - 只用采集所在的那块显卡上的编码器（`MFTEnum2` 按显卡 LUID 查找，查不到再按厂商号筛选）：双显卡电脑上默认枚举会选到别的显卡，要么失败，要么每帧跨卡复制。那块显卡没有编码器时用软件编码，不跨卡复制。
+    - 输入 4 张轮流用的 NV12 纹理，编码器里最多同时两帧；编码器忙时不提交，等它空出来再取最新的画面，不让旧画面排队。
+    - 驱动好坏差别很大，创建时自检 3 帧：限时内一帧进一帧出，并能按要求出关键帧，做不到就不用。通过的“显卡 + 编码器 + 尺寸”在进程内记住，调整画质时不重复自检。
+    - 运行中 2 秒没有输出或连续报错三次算故障：先重建一次，再坏就在这次采集里改用软件编码，从关键帧继续。所有等待都有上限，驱动卡死时采集线程放手离开。
+    - 输出统一整理：关键帧以 SPS/PPS 开头，去掉 AUD 与填充。收发两端靠首个 RTP 包是 SPS 认关键帧，而硬件编码器常在最前面放 AUD。
+  - 硬件解码的退路：先问显卡支不支持 H.264（不问的话系统解码器会悄悄改用软件，再把画面传进显存，更慢）；10 秒内出错 3 次、连续 10 帧没有画面或纹理画不上去时改用软件；显卡设备作废时换新设备接着用，第 3 次才放弃。
+  - 环境变量 `GORC_SOFTWARE_CODEC=1` 让编码与解码都不用显卡，用来判断画面问题是不是硬件编解码引起的。日志写明用的是硬件还是软件、编码器与显卡的名称，以及硬件不可用的原因。
+  - 后续优化：可等待交换链。
 
 **macOS**
 - 采集：ScreenCaptureKit（`SCStream`，主显示器，NV12 BT.709，按目标帧率设置 `minimumFrameInterval`），输出 `IOSurface` 直接送 VideoToolbox；只有内容变化时才有新帧，静止时用最后一帧每秒重编一次保活，收到 PLI 立即重编为关键帧。起始参数为长边 ≤ 1920、60 fps、12 Mbps，会话中按画质档位调整（docs/04 §3.6）：改码率直接设编码会话属性；改尺寸或帧率用 `updateConfiguration` 更新采集，编码器跟随实际送来的缓冲尺寸重建，配置生效前的旧尺寸帧照常编码；起始 `showsCursor=true`（光标画进画面），主控端声明自己绘制光标后改为 false（docs/04 §7 光标分离）。未授权“屏幕录制”时不调用 ScreenCaptureKit（避免意外弹窗），返回 `GORC_ERR_PERMISSION_DENIED`，由应用在合适时机调用 `gorc_screen_capture_permission(1)` 请求授权。

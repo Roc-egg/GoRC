@@ -1,5 +1,8 @@
 #include "platform/windows/d3d11_video.hpp"
 
+#include <d3d10.h>
+#include <dxgi1_2.h>
+
 #include <iterator>
 #include <string>
 
@@ -41,8 +44,29 @@ HRESULT createVideoDevice(IDXGIAdapter *adapter, ComPtr<ID3D11Device> &device, C
         log::info(kTag, "显卡不支持 D3D11 视频接口（" + hresultText(hr) + "），改用 CPU 处理画面");
         hr = createDevice(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT, device, context);
     }
+    ComPtr<ID3D10Multithread> multithread;
+    if (SUCCEEDED(hr) && SUCCEEDED(device.As(&multithread))) multithread->SetMultithreadProtected(TRUE);
     return hr;
 }
+
+AdapterInfo describeAdapter(ID3D11Device *device) {
+    constexpr UINT kMicrosoftVendor = 0x1414;
+    AdapterInfo info;
+    ComPtr<IDXGIDevice> dxgiDevice;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (device == nullptr || FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) ||
+        FAILED(dxgiDevice->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&desc))) {
+        return info;
+    }
+    info.name = toUtf8(desc.Description);
+    info.vendorId = desc.VendorId;
+    info.luid = desc.AdapterLuid;
+    info.software = desc.VendorId == kMicrosoftVendor;
+    return info;
+}
+
+bool deviceRemoved(ID3D11Device *device) { return device != nullptr && device->GetDeviceRemovedReason() != S_OK; }
 
 VideoBlitter::VideoBlitter(ID3D11Device *device, ID3D11DeviceContext *context) {
     // 设备不带视频支持时查询失败，configure 随之返回 false。

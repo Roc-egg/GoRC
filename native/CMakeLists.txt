@@ -132,6 +132,8 @@ elseif(WIN32)
         engine/src/platform/windows/win_common.cpp
         engine/src/platform/windows/display_windows.cpp
         engine/src/platform/windows/d3d11_video.cpp
+        engine/src/platform/windows/h264_mf_common.cpp
+        engine/src/platform/windows/h264_encoder_hw.cpp
         engine/src/platform/windows/h264_encoder_mf.cpp
         engine/src/platform/windows/h264_decoder_mf.cpp
         engine/src/platform/windows/video_source_windows.cpp

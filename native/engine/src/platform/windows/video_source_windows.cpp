@@ -2,7 +2,9 @@
 //
 // 屏幕采集流程（引擎自己的采集线程上）：
 //   AcquireNextFrame → 复制到“干净”纹理 → 复制到可 GDI 绘制的纹理并画上光标 → D3D11 视频处理器缩放并转 NV12
-//   → 读回系统内存 → H.264 编码。
+//   → 显卡的 H.264 编码器（画面一直在显存里）；没有可用的硬件编码器时读回系统内存，用系统自带的软件编码器。
+// - 硬件编码器（h264_encoder_hw）还在忙时不提交，等它收得下再取当时最新的画面，不让旧画面排队。它出故障时先重建一次，
+//   仍然不行就在这次采集里改用软件编码，换编码器后的第一帧是关键帧，对方只会看到一次很短的停顿。
 // - 变化驱动：桌面复制只在画面或光标变化时给帧；按目标帧率限速，静止时用最后一帧每秒重编一次保活，
 //   收到关键帧请求时立即重编，接收端随时可以起播。
 // - 光标：桌面复制的画面不含光标。主控端声明自己绘制光标（docs/04 §7 光标分离）之前用 GDI 画进画面，
@@ -36,6 +38,7 @@
 #include "gorc/engine.h"
 #include "platform/windows/d3d11_video.hpp"
 #include "platform/windows/display_windows.hpp"
+#include "platform/windows/h264_encoder_hw.hpp"
 #include "platform/windows/h264_encoder_mf.hpp"
 #include "util/log.hpp"
 #include "video/display.hpp"
@@ -46,6 +49,7 @@ namespace gorc::video::windows {
 namespace {
 
 using gorc::win::ComPtr;
+using gorc::win::H264EncoderHw;
 using gorc::win::H264EncoderMf;
 using gorc::win::monotonicSeconds;
 
@@ -59,6 +63,9 @@ constexpr UINT kIdleTimeoutMillis = 50;
 constexpr auto kReopenDelay = std::chrono::milliseconds(200);
 /** 启动采集线程的最长等待（枚举显示器、创建设备与编码器）。 */
 constexpr auto kStartTimeout = std::chrono::seconds(10);
+/** 硬件编码器在这么多次故障（自检不过、运行中不再输出）之后不再尝试；正常工作一段时间后重新计数。 */
+constexpr int kMaxHardwareFailures = 2;
+constexpr double kHardwareHealthySeconds = 30.0;
 
 /**
  * CPU 兜底：BGRA → NV12（BT.709 limited），就近采样缩放，色度取 2×2 块的平均。
@@ -167,8 +174,7 @@ private:
         ready->set_value(code);
         if (code == GORC_OK) loop();
         // 线程里创建的 COM 与 D3D 对象都在线程里释放。
-        if (encoder_) encoder_->stop();
-        encoder_.reset();
+        stopEncoders();
         releaseCapture();
     }
 
@@ -219,6 +225,15 @@ private:
             log::warn(kTag, "创建 D3D11 设备失败（" + gorc::win::hresultText(hr) + "）");
             return GORC_ERR_INTERNAL;
         }
+        DXGI_ADAPTER_DESC1 adapterDesc{};
+        if (SUCCEEDED(chosenAdapter->GetDesc1(&adapterDesc)) &&
+            (adapterDesc.AdapterLuid.LowPart != adapterLuid_.LowPart || adapterDesc.AdapterLuid.HighPart != adapterLuid_.HighPart)) {
+            // 换到另一块显卡上的显示器：那块显卡好不好用与之前的故障无关，正在用的软件编码器也不再留着，重新选一次。
+            adapterLuid_ = adapterDesc.AdapterLuid;
+            hardwareFailures_ = 0;
+            gpuBlitFailed_ = false;
+            stopEncoders();
+        }
         ComPtr<IDXGIOutput1> output1;
         hr = chosenOutput.As(&output1);
         if (SUCCEEDED(hr)) hr = output1->DuplicateOutput(device_.Get(), &duplication_);
@@ -244,13 +259,16 @@ private:
         int width = 0;
         int height = 0;
         fitSize(sourceWidth_, sourceHeight_, options_.maxLongSide, width, height);
-        if (!createSourceTextures() || !createOutputResources(width, height)) return GORC_ERR_INTERNAL;
-        if (!ensureEncoder(width, height)) return GORC_ERR_NOT_SUPPORTED;
+        if (!createSourceTextures()) return GORC_ERR_INTERNAL;
+        const int prepared = prepareOutput(width, height);
+        if (prepared != GORC_OK) return prepared;
         hasImage_ = false;
+        dirty_ = false;
         publishState();
         log::info(kTag, "屏幕采集已开始（主显示器 " + std::to_string(sourceWidth_) + "×" + std::to_string(sourceHeight_) +
                             " @" + std::to_string(refreshRate_) + " Hz → " + std::to_string(width) + "×" +
-                            std::to_string(height) + "，" + (gpuConvert_ ? "GPU 转换" : "CPU 转换") + "）");
+                            std::to_string(height) + "，" + (gpuConvert_ ? "GPU 转换" : "CPU 转换") + "，" +
+                            (hardware_ ? "硬件编码" : "软件编码") + "）");
         return GORC_OK;
     }
 
@@ -277,20 +295,26 @@ private:
     }
 
     /**
-     * 输出尺寸的缩放与颜色转换：显卡视频处理器 + NV12 纹理与读回纹理；不支持（或之前转换失败过）时走 CPU。
-     * 推流中改尺寸时只重建这一部分，源纹理里的画面保留。
+     * 按输出尺寸备好转换与编码：显卡视频处理器转 NV12，优先交给硬件编码器，不行就读回来用软件编码。
+     * 参数都没变时什么也不做；源纹理里的画面不受影响。返回 GORC_ERR_NOT_SUPPORTED 表示编码器建不起来（不会自己好）。
      */
-    bool createOutputResources(int width, int height) {
-        nv12_.Reset();
-        readback_.Reset();
-        cpuFrame_.clear();
-        gpuConvert_ = false;
-        if (!gpuBlitFailed_) {
-            if (!blitter_) blitter_ = std::make_unique<gorc::win::VideoBlitter>(device_.Get(), context_.Get());
-            gpuConvert_ = blitter_->configure(static_cast<UINT>(sourceWidth_), static_cast<UINT>(sourceHeight_),
-                                              DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<UINT>(width),
-                                              static_cast<UINT>(height), DXGI_FORMAT_NV12);
-        }
+    int prepareOutput(int width, int height) {
+        gpuConvert_ = !gpuBlitFailed_ && configureBlitter(width, height);
+        if (!ensureEncoder(width, height)) return GORC_ERR_NOT_SUPPORTED;
+        if (encoder_ && !readback_ && !createReadback(width, height)) return GORC_ERR_INTERNAL;
+        return GORC_OK;
+    }
+
+    bool configureBlitter(int width, int height) {
+        if (!blitter_) blitter_ = std::make_unique<gorc::win::VideoBlitter>(device_.Get(), context_.Get());
+        return blitter_->configure(static_cast<UINT>(sourceWidth_), static_cast<UINT>(sourceHeight_),
+                                   DXGI_FORMAT_B8G8R8A8_UNORM, static_cast<UINT>(width), static_cast<UINT>(height),
+                                   DXGI_FORMAT_NV12);
+    }
+
+    /** 软件编码的输入：显卡转好的 NV12 读回系统内存；显卡做不了转换时改为读回桌面画面、在 CPU 上转。 */
+    bool createReadback(int width, int height) {
+        releaseReadback();
         if (gpuConvert_) {
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width = static_cast<UINT>(width);
@@ -306,21 +330,23 @@ private:
             desc.BindFlags = 0;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&desc, nullptr, &readback_);
-            if (FAILED(hr)) {
-                log::info(kTag, "显卡不支持 NV12 输出纹理（" + gorc::win::hresultText(hr) + "），改用 CPU 转换");
-                gpuConvert_ = false;
-                nv12_.Reset();
-                readback_.Reset();
-            }
+            if (SUCCEEDED(hr)) return true;
+            log::info(kTag, "显卡不支持 NV12 输出纹理（" + gorc::win::hresultText(hr) + "），改用 CPU 转换");
+            gpuBlitFailed_ = true;
         }
-        return gpuConvert_ || enableCpuConversion(width, height);
+        return enableCpuConversion(width, height);
+    }
+
+    void releaseReadback() {
+        nv12_.Reset();
+        readback_.Reset();
+        cpuFrame_.clear();
     }
 
     /** CPU 转换路径：整幅桌面读回系统内存，在 CPU 上缩放并转 NV12。 */
     bool enableCpuConversion(int width, int height) {
         gpuConvert_ = false;
-        nv12_.Reset();
-        readback_.Reset();
+        releaseReadback();
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = static_cast<UINT>(sourceWidth_);
         desc.Height = static_cast<UINT>(sourceHeight_);
@@ -341,24 +367,65 @@ private:
 
     /**
      * 让编码器符合当前参数：尺寸与帧率都没变时只在需要时改码率（编码器不支持动态改码率才重建），
-     * 否则重建并请求关键帧。返回 false 表示编码器建不起来（不会自己好，采集线程随之结束）。
+     * 否则重建并请求关键帧。返回 false 表示软件编码器也建不起来（不会自己好，采集线程随之结束）。
      */
     bool ensureEncoder(int width, int height) {
-        if (encoder_ && width == encodedWidth_ && height == encodedHeight_ && options_.fps == encodedFps_) {
+        // 硬件编码器只收显卡转好的纹理；显卡转不了时只能用软件编码。
+        const bool usable = hardware_ ? gpuConvert_ && !hardware_->failed() : encoder_ != nullptr;
+        if (usable && width == encodedWidth_ && height == encodedHeight_ && options_.fps == encodedFps_) {
             if (options_.bitrateKbps == encodedBitrate_) return true;
-            if (encoder_->setBitrate(options_.bitrateKbps)) {
+            if (hardware_ ? hardware_->setBitrate(options_.bitrateKbps) : encoder_->setBitrate(options_.bitrateKbps)) {
                 encodedBitrate_ = options_.bitrateKbps;
                 return true;
             }
         }
-        if (encoder_) encoder_->stop();
-        encoder_ = H264EncoderMf::create(width, height, options_.fps, options_.bitrateKbps, sink_);
-        if (!encoder_) return false;
+        // 先停掉旧的再建新的：显卡同时能开的编码会话有限，先建会占不到。
+        stopEncoders();
+        releaseReadback();
+        if (gpuConvert_ && hardwareFailures_ < kMaxHardwareFailures && !gorc::win::softwareCodecForced()) {
+            hardware_ = H264EncoderHw::create(device_.Get(), width, height, options_.fps, options_.bitrateKbps, sink_);
+            hardwareSince_ = monotonicSeconds();
+            if (!hardware_) noteHardwareFailure();
+        }
+        if (!hardware_) {
+            encoder_ = H264EncoderMf::create(width, height, options_.fps, options_.bitrateKbps, sink_);
+            if (!encoder_) return false;
+        }
         encodedWidth_ = width;
         encodedHeight_ = height;
         encodedFps_ = options_.fps;
         encodedBitrate_ = options_.bitrateKbps;
         keyframeRequested_.store(true);
+        return true;
+    }
+
+    void stopEncoders() {
+        if (hardware_) hardware_->stop();
+        hardware_.reset();
+        if (encoder_) encoder_->stop();
+        encoder_.reset();
+    }
+
+    void noteHardwareFailure() {
+        if (++hardwareFailures_ == kMaxHardwareFailures) log::warn(kTag, "这次采集不再尝试硬件编码，改用软件编码（CPU 占用较高）");
+    }
+
+    /**
+     * 运行中的硬件编码器出了故障：重建（故障次数多了就是软件编码），当前画面立即重编为关键帧。
+     * 显卡设备整个作废时（驱动更新、超时复位）不算编码器的错，重新打开采集。返回 false 表示软件编码器也建不起来。
+     */
+    bool recoverEncoder() {
+        if (gorc::win::deviceRemoved(device_.Get())) {
+            log::info(kTag, "显卡设备已复位，重新打开采集");
+            duplication_.Reset();
+            return true;
+        }
+        if (monotonicSeconds() - hardwareSince_ > kHardwareHealthySeconds) hardwareFailures_ = 0;
+        noteHardwareFailure();
+        const int prepared = prepareOutput(encodedWidth_, encodedHeight_);
+        if (prepared == GORC_ERR_NOT_SUPPORTED) return false;
+        if (prepared != GORC_OK) duplication_.Reset();  // 转换资源建不起来：走重开流程，整体重建
+        dirty_ = hasImage_;
         return true;
     }
 
@@ -394,11 +461,9 @@ private:
             int width = 0;
             int height = 0;
             fitSize(sourceWidth_, sourceHeight_, options_.maxLongSide, width, height);
-            if ((width != encodedWidth_ || height != encodedHeight_) && !createOutputResources(width, height)) {
-                duplication_.Reset();  // 转换资源建不起来：走重开流程，整体重建
-            } else if (!ensureEncoder(width, height)) {
-                return false;
-            }
+            const int prepared = prepareOutput(width, height);
+            if (prepared == GORC_ERR_NOT_SUPPORTED) return false;
+            if (prepared != GORC_OK) duplication_.Reset();  // 转换资源建不起来：走重开流程，整体重建
         }
         publishState();
         return true;
@@ -416,9 +481,11 @@ private:
     }
 
     void releaseCapture() {
+        // 硬件编码器用的就是这个设备，要在设备之前停掉；软件编码器与设备无关，参数不变时留着接着用。
+        if (hardware_) hardware_->stop();
+        hardware_.reset();
         duplication_.Reset();
-        readback_.Reset();
-        nv12_.Reset();
+        releaseReadback();
         composed_.Reset();
         clean_.Reset();
         blitter_.reset();
@@ -476,38 +543,59 @@ private:
             const double idle = now - lastEncode_;
             if ((dirty_ && idle >= interval - 0.001) || (keyframeRequested_.load() && idle > kKeyframeResponse) ||
                 idle >= kKeepaliveInterval) {
-                encodeCurrent(now);
-                dirty_ = false;
-                lastEncode_ = now;
+                const EncodeResult result = encodeCurrent(now);
+                if (result == EncodeResult::Unavailable) break;
+                if (result == EncodeResult::Done) {
+                    dirty_ = false;
+                    lastEncode_ = now;
+                } else {
+                    dirty_ = true;  // 没有交出去：回去取一次最新画面，马上再试
+                }
             }
         }
     }
 
-    void encodeCurrent(double now) {
+    enum class EncodeResult { Done, Retry, Unavailable };
+
+    EncodeResult encodeCurrent(double now) {
+        if (hardware_ && hardware_->failed()) return recoverEncoder() ? EncodeResult::Retry : EncodeResult::Unavailable;
+        if (hardware_ && !hardware_->ready()) {
+            // 还在编前一帧。等它收得下，但不拿手上这一帧去交：等的时候桌面可能又变了，回到循环里会先取最新的。
+            hardware_->waitReady(1.0 / std::max(1, options_.fps));
+            return EncodeResult::Retry;
+        }
         context_->CopyResource(composed_.Get(), clean_.Get());
         if (options_.showCursor) drawCursor();
-        const bool keyframe = keyframeRequested_.exchange(false);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
         if (gpuConvert_) {
             const RECT source{0, 0, sourceWidth_, sourceHeight_};
             const RECT dest{0, 0, encodedWidth_, encodedHeight_};
-            if (blitter_->blit(composed_.Get(), 0, source, nv12_.Get(), dest) != gorc::win::BlitResult::Ok) {
+            ID3D11Texture2D *target = hardware_ ? hardware_->nextInput() : nv12_.Get();
+            if (blitter_->blit(composed_.Get(), 0, source, target, dest) != gorc::win::BlitResult::Ok) {
                 // 驱动不接受这组纹理（失败的步骤已由 VideoBlitter 记录）：改走 CPU，保证有画面；之后调整尺寸也不再试 GPU。
                 log::warn(kTag, "显卡视频处理器无法转换桌面画面，改用 CPU 转换（CPU 占用较高）");
                 gpuBlitFailed_ = true;
-                if (!enableCpuConversion(encodedWidth_, encodedHeight_)) return;
+                releaseReadback();
+                const int prepared = prepareOutput(encodedWidth_, encodedHeight_);
+                if (prepared == GORC_ERR_NOT_SUPPORTED) return EncodeResult::Unavailable;
+                if (prepared != GORC_OK) duplication_.Reset();
+                return EncodeResult::Retry;
             }
         }
+        const bool keyframe = keyframeRequested_.exchange(false);
+        if (hardware_) {
+            if (hardware_->encode(now, keyframe)) return EncodeResult::Done;
+            if (keyframe) keyframeRequested_.store(true);
+            return EncodeResult::Retry;
+        }
+        context_->CopyResource(readback_.Get(), gpuConvert_ ? nv12_.Get() : composed_.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return EncodeResult::Done;
         if (gpuConvert_) {
-            context_->CopyResource(readback_.Get(), nv12_.Get());
-            if (FAILED(context_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
             const auto *luma = static_cast<const uint8_t *>(mapped.pData);
             // D3D11 的 NV12 映射：UV 平面紧跟在 Y 平面之后（RowPitch × 高度处）。
             const uint8_t *chroma = luma + static_cast<size_t>(mapped.RowPitch) * static_cast<size_t>(encodedHeight_);
             encoder_->encode(luma, mapped.RowPitch, chroma, mapped.RowPitch, now, keyframe);
         } else {
-            context_->CopyResource(readback_.Get(), composed_.Get());
-            if (FAILED(context_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
             const size_t lumaSize = static_cast<size_t>(encodedWidth_) * static_cast<size_t>(encodedHeight_);
             convertBgraToNv12(static_cast<const uint8_t *>(mapped.pData), mapped.RowPitch, sourceWidth_, sourceHeight_,
                               cpuFrame_.data(), cpuFrame_.data() + lumaSize, encodedWidth_, encodedHeight_);
@@ -515,6 +603,7 @@ private:
                              static_cast<size_t>(encodedWidth_), now, keyframe);
         }
         context_->Unmap(readback_.Get(), 0);
+        return EncodeResult::Done;
     }
 
     void drawCursor() {
@@ -563,10 +652,16 @@ private:
     ComPtr<IDXGIOutputDuplication> duplication_;
     ComPtr<ID3D11Texture2D> clean_;     // 桌面复制的最新画面（不含光标）
     ComPtr<ID3D11Texture2D> composed_;  // 画上光标后送转换
+    // 软件编码的输入（硬件编码时为空）。
     ComPtr<ID3D11Texture2D> nv12_;
     ComPtr<ID3D11Texture2D> readback_;
     std::unique_ptr<gorc::win::VideoBlitter> blitter_;
+    // 两个编码器只有一个在用。
+    std::unique_ptr<H264EncoderHw> hardware_;
     std::unique_ptr<H264EncoderMf> encoder_;
+    LUID adapterLuid_{};
+    int hardwareFailures_ = 0;
+    double hardwareSince_ = 0;
     std::vector<uint8_t> cpuFrame_;
     POINT outputOrigin_{};
     POINT hotspot_{};
@@ -579,7 +674,7 @@ private:
     int encodedFps_ = 0;
     int encodedBitrate_ = 0;
     bool gpuConvert_ = false;
-    bool gpuBlitFailed_ = false;
+    bool gpuBlitFailed_ = false;  // 这块显卡转不了 NV12：不再尝试
     bool hasImage_ = false;
     bool dirty_ = false;
     double lastEncode_ = 0;

@@ -1,6 +1,6 @@
 #include "platform/windows/h264_encoder_mf.hpp"
 
-#include "platform/windows/win_common.hpp"
+#include "platform/windows/h264_mf_common.hpp"
 
 #include <codecapi.h>
 #include <mfapi.h>
@@ -10,68 +10,17 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iterator>
 #include <string>
 #include <vector>
 
 #include "util/log.hpp"
-#include "video/annexb.hpp"
 
 namespace gorc::win {
 namespace {
 
 constexpr const char *kTag = "video";
-constexpr LONGLONG kTicksPerSecond = 10'000'000;  // Media Foundation 时间单位为 100 ns
 /** 一次 ProcessOutput 循环的上限：同步编码每帧只出一帧，防止异常的编码器让循环停不下来。 */
 constexpr int kMaxOutputsPerInput = 16;
-const std::byte kStartCode[] = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
-
-// 可选参数设置失败只记调试日志：不同系统版本、编码器支持的参数不同，缺一个不影响出画面。
-void setCodecValue(ICodecAPI *codec, const GUID &key, VARIANT &value, const char *name) {
-    const HRESULT hr = codec->SetValue(&key, &value);
-    if (FAILED(hr) && log::enabled(log::Level::Debug)) {
-        log::debug(kTag, std::string("编码器不支持参数 ") + name + "（" + hresultText(hr) + "）");
-    }
-}
-
-void setCodecUInt(ICodecAPI *codec, const GUID &key, ULONG number, const char *name) {
-    VARIANT value{};
-    value.vt = VT_UI4;
-    value.ulVal = number;
-    setCodecValue(codec, key, value, name);
-}
-
-void setCodecBool(ICodecAPI *codec, const GUID &key, bool flag, const char *name) {
-    VARIANT value{};
-    value.vt = VT_BOOL;
-    value.boolVal = flag ? VARIANT_TRUE : VARIANT_FALSE;
-    setCodecValue(codec, key, value, name);
-}
-
-void appendNal(std::vector<std::byte> &out, const std::vector<uint8_t> &nal) {
-    out.insert(out.end(), std::begin(kStartCode), std::end(kStartCode));
-    const auto *bytes = reinterpret_cast<const std::byte *>(nal.data());
-    out.insert(out.end(), bytes, bytes + nal.size());
-}
-
-/** 颜色信息写进媒体类型，编码器据此填 VUI，接收端（包括 macOS 的 VideoToolbox）按 BT.709 limited 还原。 */
-void setColorAttributes(IMFMediaType *type) {
-    type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-    type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-    type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-    type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
-}
-
-HRESULT setVideoAttributes(IMFMediaType *type, const GUID &subtype, int width, int height, int fps) {
-    HRESULT hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, subtype);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(type, MF_MT_FRAME_SIZE, static_cast<UINT32>(width), static_cast<UINT32>(height));
-    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(type, MF_MT_FRAME_RATE, static_cast<UINT32>(fps), 1);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    if (SUCCEEDED(hr)) setColorAttributes(type);
-    return hr;
-}
 
 }  // namespace
 
@@ -86,8 +35,7 @@ struct H264EncoderMf::Impl {
     int width = 0;
     int height = 0;
     int fps = 60;
-    std::vector<uint8_t> sps;
-    std::vector<uint8_t> pps;
+    EncodedFrameBuilder builder;
     bool stopped = false;
     bool loggedFailure = false;
 
@@ -105,8 +53,7 @@ struct H264EncoderMf::Impl {
         }
         // 编码器要求先设输出类型、再设输入类型。
         ComPtr<IMFMediaType> outputType;
-        HRESULT hr = MFCreateMediaType(&outputType);
-        if (SUCCEEDED(hr)) hr = setVideoAttributes(outputType.Get(), MFVideoFormat_H264, width, height, fps);
+        HRESULT hr = createVideoType(MFVideoFormat_H264, width, height, fps, outputType);
         if (SUCCEEDED(hr)) hr = outputType->SetUINT32(MF_MT_AVG_BITRATE, bitsPerSecond);
         if (SUCCEEDED(hr)) hr = outputType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
         if (SUCCEEDED(hr)) hr = transform->SetOutputType(0, outputType.Get(), 0);
@@ -115,8 +62,7 @@ struct H264EncoderMf::Impl {
             return false;
         }
         ComPtr<IMFMediaType> inputType;
-        hr = MFCreateMediaType(&inputType);
-        if (SUCCEEDED(hr)) hr = setVideoAttributes(inputType.Get(), MFVideoFormat_NV12, width, height, fps);
+        hr = createVideoType(MFVideoFormat_NV12, width, height, fps, inputType);
         if (SUCCEEDED(hr)) hr = transform->SetInputType(0, inputType.Get(), 0);
         if (FAILED(hr)) {
             log::warn(kTag, "设置 NV12 输入格式失败（" + hresultText(hr) + "）");
@@ -190,46 +136,12 @@ struct H264EncoderMf::Impl {
     }
 
     void deliver(IMFSample *sample) {
-        ComPtr<IMFMediaBuffer> buffer;
-        if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return;
-        BYTE *data = nullptr;
-        DWORD length = 0;
-        if (FAILED(buffer->Lock(&data, nullptr, &length))) return;
-        const auto nals = video::splitAnnexB(data, length);
-        bool keyframe = false;
-        bool hasSps = false;
-        bool hasPps = false;
-        for (const video::NalUnit &nal : nals) {
-            switch (nal.type()) {
-                case video::kNalIdr:
-                    keyframe = true;
-                    break;
-                case video::kNalSps:
-                    sps.assign(nal.data, nal.data + nal.size);
-                    hasSps = true;
-                    break;
-                case video::kNalPps:
-                    pps.assign(nal.data, nal.data + nal.size);
-                    hasPps = true;
-                    break;
-                default:
-                    break;
-            }
-        }
         std::vector<std::byte> frame;
-        frame.reserve(length + sps.size() + pps.size() + 8);
-        // 有的编码器只在第一个 IDR 前输出参数集；之后的关键帧补上缓存的 SPS/PPS，接收端中途起播也能解码。
-        if (keyframe && !(hasSps && hasPps) && !sps.empty() && !pps.empty()) {
-            appendNal(frame, sps);
-            appendNal(frame, pps);
-        }
-        const auto *bytes = reinterpret_cast<const std::byte *>(data);
-        frame.insert(frame.end(), bytes, bytes + length);
-        buffer->Unlock();
-        if (nals.empty()) return;
+        bool keyframe = false;
+        if (!builder.build(sample, frame, keyframe)) return;
         LONGLONG time = 0;
         sample->GetSampleTime(&time);
-        sink(std::move(frame), static_cast<double>(time) / static_cast<double>(kTicksPerSecond), keyframe);
+        sink(std::move(frame), static_cast<double>(time) / static_cast<double>(kMfTicksPerSecond), keyframe);
     }
 };
 
@@ -246,11 +158,11 @@ std::unique_ptr<H264EncoderMf> H264EncoderMf::create(int width, int height, int 
     impl->fps = std::max(1, fps);
     impl->transform = activateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264);
     if (!impl->transform) {
-        log::warn(kTag, "找不到可用的 H.264 编码器（Media Foundation）");
+        log::warn(kTag, "找不到可用的 H.264 软件编码器（Media Foundation）");
         return nullptr;
     }
     if (!impl->configure(bitrateKbps)) return nullptr;
-    log::info(kTag, "H.264 编码器已创建（Media Foundation，" + std::to_string(width) + "×" + std::to_string(height) + "，" +
+    log::info(kTag, "H.264 软件编码器已创建（Media Foundation 系统自带，" + std::to_string(width) + "×" + std::to_string(height) + "，" +
                         std::to_string(fps) + " fps，" + std::to_string(bitrateKbps) + " kbps）");
     return std::unique_ptr<H264EncoderMf>(new H264EncoderMf(std::move(impl)));
 }
@@ -277,8 +189,8 @@ void H264EncoderMf::encode(const uint8_t *luma, size_t lumaPitch, const uint8_t 
     ComPtr<IMFSample> sample;
     if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
     if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer.Get());
-    if (SUCCEEDED(hr)) hr = sample->SetSampleTime(static_cast<LONGLONG>(timestampSeconds * static_cast<double>(kTicksPerSecond)));
-    if (SUCCEEDED(hr)) hr = sample->SetSampleDuration(kTicksPerSecond / state.fps);
+    if (SUCCEEDED(hr)) hr = sample->SetSampleTime(static_cast<LONGLONG>(timestampSeconds * static_cast<double>(kMfTicksPerSecond)));
+    if (SUCCEEDED(hr)) hr = sample->SetSampleDuration(kMfTicksPerSecond / state.fps);
     if (FAILED(hr)) {
         state.logFailureOnce("准备编码输入", hr);
         return;
@@ -299,15 +211,11 @@ void H264EncoderMf::encode(const uint8_t *luma, size_t lumaPitch, const uint8_t 
 bool H264EncoderMf::setBitrate(int bitrateKbps) {
     Impl &state = *impl_;
     if (state.stopped || !state.codec) return false;
-    VARIANT value{};
-    value.vt = VT_UI4;
-    value.ulVal = static_cast<ULONG>(bitrateKbps) * 1000;
-    const HRESULT hr = state.codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
-    if (FAILED(hr)) {
-        log::info(kTag, "编码器不支持编码中改码率（" + hresultText(hr) + "），按新码率重建");
-        return false;
+    if (setCodecUInt(state.codec.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<ULONG>(bitrateKbps) * 1000, "MeanBitRate")) {
+        return true;
     }
-    return true;
+    log::info(kTag, "编码器不支持编码中改码率，按新码率重建");
+    return false;
 }
 
 void H264EncoderMf::stop() {

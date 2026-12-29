@@ -1,6 +1,6 @@
 #include "platform/windows/h264_decoder_mf.hpp"
 
-#include "platform/windows/win_common.hpp"
+#include "platform/windows/h264_mf_common.hpp"
 
 #include <codecapi.h>
 #include <mfapi.h>
@@ -15,6 +15,7 @@
 #include <string>
 #include <utility>
 
+#include "platform/windows/d3d11_video.hpp"
 #include "util/log.hpp"
 
 namespace gorc::win {
@@ -29,10 +30,26 @@ constexpr LONGLONG kFrameTicks = 166'667;
 constexpr size_t kMaxPendingTags = 16;
 /** 还不知道画面尺寸时的输出缓冲大小：此时解码器只会回报格式变化，不会真正写入。 */
 constexpr DWORD kProbeBufferSize = 4096;
+/** 硬件解码的输出纹理至少备这么多张（不含参考帧）：渲染器留着一张供重画，正在呈现的又是一张。 */
+constexpr UINT32 kMinOutputSamples = 4;
+/** H.264 VLD（不含胶片颗粒），即 D3D11_DECODER_PROFILE_H264_VLD_NOFGT；写在这里省得为一个常量多链接 dxguid.lib。 */
+constexpr GUID kH264Profile = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+
+/**
+ * 显卡能不能解 H.264。必须先问清楚：给了设备而显卡不支持时，系统的解码器会不声不响地改用软件解码，
+ * 再把画面传进显存，比我们自己的软件路径还慢，日志上却看不出来。
+ */
+bool canDecodeH264(ID3D11Device *device) {
+    ComPtr<ID3D11VideoDevice> video;
+    BOOL supported = FALSE;
+    return SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&video))) &&
+           SUCCEEDED(video->CheckVideoDecoderFormat(&kH264Profile, DXGI_FORMAT_NV12, &supported)) && supported != FALSE;
+}
 
 }  // namespace
 
 struct H264DecoderMf::Impl {
+    ComPtr<IMFDXGIDeviceManager> manager;  // 硬件解码时不为空；解码器借用它，所以声明在前、最后释放
     ComPtr<IMFTransform> transform;
     ComPtr<IMFSample> outputSample;
     ComPtr<IMFMediaBuffer> outputBuffer;
@@ -46,6 +63,7 @@ struct H264DecoderMf::Impl {
     LONGLONG nextTime = 0;
     std::deque<std::pair<LONGLONG, int64_t>> tags;  // 送入的样本时间 → 帧标记，按时间递增
     bool loggedFailure = false;
+    bool loggedMemoryOutput = false;
 
     void logFailureOnce(const char *what, HRESULT hr) {
         if (loggedFailure) return;
@@ -101,7 +119,10 @@ struct H264DecoderMf::Impl {
     void refreshOutputInfo() {
         MFT_OUTPUT_STREAM_INFO info{};
         if (FAILED(transform->GetOutputStreamInfo(0, &info))) return;
-        providesSamples = (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
+        // 硬件解码的输出必须是解码器自己的纹理，“也可以由它提供”的一律让它提供。
+        const DWORD provides =
+            manager ? MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES : MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+        providesSamples = (info.dwFlags & provides) != 0;
         const auto frameBytes = static_cast<DWORD>(bufferWidth * bufferHeight * 3 / 2);
         outputBufferNeeded = std::max(std::max(static_cast<DWORD>(info.cbSize), frameBytes), kProbeBufferSize);
     }
@@ -164,9 +185,44 @@ struct H264DecoderMf::Impl {
         return tag;
     }
 
+    /** 输出在显存里时交出纹理；不是（这一段码流显卡解不了，解码器临时改用软件）则返回 false，按系统内存处理。 */
+    bool deliverTexture(IMFMediaBuffer *buffer, IMFSample *sample, const FrameCallback &onFrame) {
+        ComPtr<IMFDXGIBuffer> dxgiBuffer;
+        ComPtr<ID3D11Texture2D> texture;
+        UINT slice = 0;
+        if (FAILED(buffer->QueryInterface(IID_PPV_ARGS(&dxgiBuffer))) ||
+            FAILED(dxgiBuffer->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgiBuffer->GetSubresourceIndex(&slice))) {
+            if (!loggedMemoryOutput) {
+                loggedMemoryOutput = true;
+                log::warn(kTag, "显卡解码器的输出不在显存里，这段画面实际由 CPU 解码");
+            }
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        Frame frame{};
+        frame.texture = texture.Get();
+        frame.arraySlice = slice;
+        frame.sample = sample;
+        frame.bufferWidth = static_cast<int>(desc.Width);
+        frame.bufferHeight = static_cast<int>(desc.Height);
+        fillVisible(frame);
+        frame.tag = takeTag(sample);
+        if (frame.visibleWidth > 0 && frame.visibleHeight > 0) onFrame(frame);
+        return true;
+    }
+
+    void fillVisible(Frame &frame) const {
+        frame.visibleLeft = visible.left;
+        frame.visibleTop = visible.top;
+        frame.visibleWidth = visible.right - visible.left;
+        frame.visibleHeight = visible.bottom - visible.top;
+    }
+
     void deliver(IMFSample *sample, const FrameCallback &onFrame) {
         ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->GetBufferByIndex(0, &buffer))) return;
+        if (manager && deliverTexture(buffer.Get(), sample, onFrame)) return;
         ComPtr<IMF2DBuffer> buffer2d;
         BYTE *scanline = nullptr;
         LONG pitch = 0;
@@ -187,10 +243,7 @@ struct H264DecoderMf::Impl {
             frame.pitch = static_cast<size_t>(pitch);
             frame.bufferWidth = static_cast<int>(bufferWidth);
             frame.bufferHeight = static_cast<int>(bufferHeight);
-            frame.visibleLeft = visible.left;
-            frame.visibleTop = visible.top;
-            frame.visibleWidth = visible.right - visible.left;
-            frame.visibleHeight = visible.bottom - visible.top;
+            fillVisible(frame);
             frame.tag = takeTag(sample);
             onFrame(frame);
         }
@@ -206,8 +259,15 @@ H264DecoderMf::H264DecoderMf(std::unique_ptr<Impl> impl) : impl_(std::move(impl)
 
 H264DecoderMf::~H264DecoderMf() = default;
 
-std::unique_ptr<H264DecoderMf> H264DecoderMf::create() {
+bool H264DecoderMf::hardware() const { return impl_->manager != nullptr; }
+
+std::unique_ptr<H264DecoderMf> H264DecoderMf::create(ID3D11Device *device) {
     auto impl = std::make_unique<Impl>();
+    const std::string adapter = device != nullptr ? describeAdapter(device).name : std::string();
+    if (device != nullptr && !canDecodeH264(device)) {
+        log::info(kTag, "显卡 " + adapter + " 不支持 H.264 硬件解码");
+        return nullptr;
+    }
     impl->transform = activateSyncTransform(MFT_CATEGORY_VIDEO_DECODER, MFVideoFormat_H264, MFVideoFormat_NV12);
     if (!impl->transform) {
         log::warn(kTag, "找不到可用的 H.264 解码器（Media Foundation）");
@@ -216,6 +276,23 @@ std::unique_ptr<H264DecoderMf> H264DecoderMf::create() {
     // 低延迟模式：解码器不为重排攒帧，每送一帧立即输出（我们的码流没有 B 帧）。
     ComPtr<IMFAttributes> attributes;
     if (SUCCEEDED(impl->transform->GetAttributes(&attributes))) attributes->SetUINT32(CODECAPI_AVLowLatencyMode, TRUE);
+    if (device != nullptr) {
+        UINT32 aware = FALSE;
+        HRESULT hr = attributes ? attributes->GetUINT32(MF_SA_D3D11_AWARE, &aware) : E_NOINTERFACE;
+        if (SUCCEEDED(hr) && aware == FALSE) hr = E_NOTIMPL;
+        if (SUCCEEDED(hr)) hr = createDeviceManager(device, impl->manager);
+        if (SUCCEEDED(hr)) {
+            hr = impl->transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(impl->manager.Get()));
+        }
+        if (FAILED(hr)) {
+            log::warn(kTag, "解码器不接受显卡 " + adapter + "（" + hresultText(hr) + "）");
+            return nullptr;
+        }
+        ComPtr<IMFAttributes> outputAttributes;
+        if (SUCCEEDED(impl->transform->GetOutputStreamAttributes(0, &outputAttributes))) {
+            outputAttributes->SetUINT32(MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, kMinOutputSamples);
+        }
+    }
     ComPtr<ICodecAPI> codec;
     if (SUCCEEDED(impl->transform.As(&codec))) {
         VARIANT value{};
@@ -236,7 +313,8 @@ std::unique_ptr<H264DecoderMf> H264DecoderMf::create() {
     impl->selectOutputType();
     impl->transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     impl->transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-    log::info(kTag, "H.264 解码器已创建（Media Foundation）");
+    log::info(kTag, device != nullptr ? "H.264 硬件解码器已创建（Media Foundation，显卡 " + adapter + "）"
+                                      : std::string("H.264 软件解码器已创建（Media Foundation 系统自带）"));
     return std::unique_ptr<H264DecoderMf>(new H264DecoderMf(std::move(impl)));
 }
 

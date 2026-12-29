@@ -1,8 +1,9 @@
-// Media Foundation H.264 实时编码（docs/04 §5 的 Windows 一栏）：低延迟模式、CBR、无 B 帧、只按需出关键帧，
-// 输出 Annex-B，关键帧前保证带 SPS/PPS，接收端随时可以从关键帧起播。
+// Media Foundation H.264 软件编码（docs/04 §5 的 Windows 一栏）：低延迟模式、CBR、无 B 帧、只按需出关键帧，
+// 输出 Annex-B，关键帧以 SPS/PPS 开头，接收端随时可以从关键帧起播。
 //
-// 第一版用系统自带的同步 H.264 编码 MFT，输入系统内存里的 NV12：任何 Windows 10/11 都有，流程简单可靠。
-// 硬件编码 MFT（异步、D3D11 纹理直接输入）作为后续延迟与 CPU 占用优化（docs/02 §3.5）。
+// 用系统自带的同步 H.264 编码 MFT，输入系统内存里的 NV12：任何 Windows 10/11 都有，流程简单可靠，但占 CPU。
+// 有显卡编码器时用 h264_encoder_hw；没有、或它出了问题时退回这里（虚拟机、没装显卡驱动、同时编码的程序太多），
+// 合成测试画面也用它。
 #pragma once
 
 #include <cstddef>

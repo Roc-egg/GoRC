@@ -1,11 +1,13 @@
 // Windows 视频接收（docs/04 §6、§8）：组好的 Annex-B 帧 → Media Foundation 解码（NV12）→ D3D11 视频处理器
 // → JAWT 取得的 Canvas HWND 上的交换链（flip 模型）。
 //
+// - 优先用显卡解码：解码与呈现共用一个 D3D11 设备，画面从解码到上屏一直在显存里。显卡不支持、解码反复出错、解出的纹理画不上去时
+//   改用软件解码并请求关键帧；显卡设备作废（驱动更新、超时复位）时换新设备接着用显卡，反复作废才放弃。
 // - 解码与呈现在引擎自己的线程上（docs/02 §4.3 的接收/解码线程），网络线程只入队，不被解码耗时拖住。
 // - 不设抖动缓冲：解码完立即呈现，Present 不等垂直同步（窗口模式下由 DWM 合成，不会撕裂）。
 // - 从关键帧起播：等待关键帧期间与解码失败时丢帧并请求关键帧（PLI，间隔 ≥ 300 ms），不显示花屏。
 // - 渲染目标可以随时更换或清空：Canvas removeNotify 之前 Kotlin 会清空，这里在调用线程上同步释放旧交换链，
-//   之后不再碰那个 HWND。没有渲染目标时只解码（诊断与测试），不创建 D3D 设备。
+//   之后不再碰那个 HWND。没有渲染目标时只解码（诊断与测试），不呈现。
 // - 窗口缩放而画面静止时，100 ms 内按新尺寸重画最后一帧。
 // - 显卡视频处理器对纹理的要求因驱动而异：输出视图建不起来就经中间纹理，输入视图建不起来就换纹理绑定方式，
 //   都不行退回 CPU 缩放与颜色转换，保证有画面（失败的步骤记日志，便于后续针对性优化）。
@@ -27,6 +29,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gorc/engine.h"
@@ -55,6 +58,15 @@ constexpr size_t kMaxQueuedFrames = 60;
 constexpr UINT kFrameBindFlags[] = {D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_RENDER_TARGET, 0};
 /** 一帧里 GPU 路径最多尝试几次（换输出方式、换纹理绑定方式）。 */
 constexpr int kMaxGpuAttempts = 6;
+/**
+ * 这段时间里硬件解码出错这么多次就改用软件。偶尔一次多半是码流的问题，等关键帧就好；软件也解不了的码流，改用软件并不吃亏。
+ */
+constexpr int kMaxHardwareErrors = 3;
+constexpr double kHardwareErrorWindow = 10.0;
+/** 送进去这么多帧都没有画面出来：低延迟模式下本该一帧进一帧出，说明硬件解码器卡住了。 */
+constexpr int kMaxSilentInputs = 10;
+/** 显卡设备作废这么多次之后不再用它解码。 */
+constexpr int kMaxDeviceLosses = 3;
 
 uint8_t clampByte(int value) { return static_cast<uint8_t>(std::clamp(value, 0, 255)); }
 
@@ -170,7 +182,7 @@ public:
 private:
     void run(const std::shared_ptr<std::promise<int>> &ready) {
         gorc::win::ComApartment apartment;
-        decoder_ = H264DecoderMf::create();
+        createDecoder();
         ready->set_value(decoder_ ? GORC_OK : GORC_ERR_NOT_SUPPORTED);
         if (!decoder_) return;
         std::deque<QueuedFrame> batch;
@@ -191,7 +203,7 @@ private:
             if (overflowed) {
                 log::warn(kTag, "解码积压过多，清空队列并等待关键帧");
                 waitingForKeyframe_ = true;
-                decoder_->reset();
+                if (decoder_) decoder_->reset();
                 drop();
             }
             // 积压时每帧都要解码（P 帧依赖前一帧），呈现只看最新的。
@@ -200,12 +212,62 @@ private:
                 decodeFrame(queued.data, queued.captureMicros);
             }
             batch.clear();
-            std::lock_guard<std::mutex> lock(presentMutex_);
-            if (presentRequested || windowResized()) present();
+            {
+                std::lock_guard<std::mutex> lock(presentMutex_);
+                if (presentRequested || windowResized()) present();
+            }
+            handlePresentFailure();
         }
         decoder_.reset();
         std::lock_guard<std::mutex> lock(presentMutex_);
         releaseDevice();
+    }
+
+    /** 能用显卡就用显卡，否则软件解码；都不行时 decoder_ 为空。不持有 presentMutex_ 时调用。 */
+    void createDecoder() {
+        decoder_.reset();
+        silentInputs_ = 0;
+        hardwareErrors_ = 0;
+        if (hardwareAllowed_) {
+            ComPtr<ID3D11Device> device;
+            {
+                std::lock_guard<std::mutex> lock(presentMutex_);
+                if (ensureDevice()) device = device_;
+            }
+            if (device) decoder_ = H264DecoderMf::create(device.Get());
+            if (!decoder_) hardwareAllowed_ = false;
+        }
+        if (!decoder_) decoder_ = H264DecoderMf::create(nullptr);
+    }
+
+    /**
+     * 换掉出了问题的硬件解码器，从下一个关键帧重新开始。显卡设备作废时换新设备接着用显卡，否则改用软件。
+     * 不能在解码回调里调用（会销毁正在用的解码器），也不能持有 presentMutex_。
+     */
+    void replaceDecoder(const char *reason) {
+        bool deviceLost = false;
+        {
+            std::lock_guard<std::mutex> lock(presentMutex_);
+            deviceLost = !device_ || gorc::win::deviceRemoved(device_.Get());
+            if (deviceLost) releaseDevice();
+            loggedFirstPresent_ = false;
+            presentFailed_ = false;
+        }
+        if (!deviceLost || ++deviceLosses_ >= kMaxDeviceLosses) hardwareAllowed_ = false;
+        log::warn(kTag, std::string("硬件解码中断（") + reason + "），" + (hardwareAllowed_ ? "换新的显卡设备重新开始" : "改用软件解码"));
+        createDecoder();
+        waitingForKeyframe_ = true;
+        requestKeyframeThrottled();
+    }
+
+    /** present 发现显卡解出的画面画不上去，或设备作废了。它在解码回调里被调用，不能当场换解码器，记下来到这里处理。 */
+    void handlePresentFailure() {
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lock(presentMutex_);
+            std::swap(failed, presentFailed_);
+        }
+        if (failed && decoder_ && decoder_->hardware()) replaceDecoder("画面无法呈现");
     }
 
     void requestKeyframeThrottled() {
@@ -229,27 +291,51 @@ private:
             if (nal.type() == kNalIdr) hasIdr = true;
             if (nal.type() == kNalSlice || nal.type() == kNalIdr) hasSlice = true;
         }
-        if (!hasSlice) return drop();
+        if (!hasSlice || !decoder_) return drop();
         if (waitingForKeyframe_ && !hasIdr) return drop();
+        ++silentInputs_;
         const bool decoded = decoder_->decode(data, frame.size(), captureMicros,
                                               [this](const H264DecoderMf::Frame &output) { onDecoded(output); });
-        if (!decoded) {
+        const bool stuck = decoder_->hardware() && silentInputs_ >= kMaxSilentInputs;
+        if (!decoded || stuck) {
             if (!waitingForKeyframe_) log::warn(kTag, "解码失败，等待关键帧");
             waitingForKeyframe_ = true;
-            decoder_->reset();
+            if (stuck) {
+                replaceDecoder("一直没有画面输出");
+            } else if (decoder_->hardware() && tooManyHardwareErrors()) {
+                replaceDecoder("连续解码失败");
+            } else {
+                decoder_->reset();
+                silentInputs_ = 0;
+            }
             return drop();
         }
         if (hasIdr) waitingForKeyframe_ = false;
+        handlePresentFailure();
+    }
+
+    /** 记一次硬件解码失败；设备作废时不必等到次数用完。 */
+    bool tooManyHardwareErrors() {
+        const double now = gorc::win::monotonicSeconds();
+        if (now - lastHardwareError_ > kHardwareErrorWindow) hardwareErrors_ = 0;
+        lastHardwareError_ = now;
+        if (++hardwareErrors_ >= kMaxHardwareErrors) return true;
+        std::lock_guard<std::mutex> lock(presentMutex_);
+        return !device_ || gorc::win::deviceRemoved(device_.Get());
     }
 
     void onDecoded(const H264DecoderMf::Frame &frame) {
         counters_->framesDecoded.fetch_add(1, std::memory_order_relaxed);
         counters_->width.store(frame.visibleWidth);
         counters_->height.store(frame.visibleHeight);
+        silentInputs_ = 0;
         {
             std::lock_guard<std::mutex> lock(presentMutex_);
-            // 只解码（诊断与测试）时不碰显卡。
-            if (target_ != nullptr) {
+            // 软件解码要把整帧复制一份才留得住，没有渲染目标时省掉；显存里的画面只是多持有一会儿，之后有了目标能立即画出来。
+            if (frame.texture != nullptr) {
+                holdFrame(frame);
+                present();
+            } else if (target_ != nullptr) {
                 storeFrame(frame);
                 present();
             }
@@ -260,8 +346,26 @@ private:
 
     // ---- 以下在 presentMutex_ 下调用 ----
 
+    /** 留住显存里的最近一帧，窗口缩放时重画用。换上新的一帧时旧的随之还给解码器。 */
+    void holdFrame(const H264DecoderMf::Frame &frame) {
+        heldSample_ = frame.sample;
+        heldTexture_ = frame.texture;
+        heldSlice_ = frame.arraySlice;
+        visible_ = RECT{frame.visibleLeft, frame.visibleTop, frame.visibleLeft + frame.visibleWidth,
+                        frame.visibleTop + frame.visibleHeight};
+        hasFrame_ = true;
+    }
+
+    void dropHeldFrame() {
+        if (!heldTexture_) return;
+        heldTexture_.Reset();
+        heldSample_.Reset();
+        hasFrame_ = false;
+    }
+
     /** 留一份紧凑排列的 NV12：GPU 路径换纹理重传、CPU 路径转换、窗口缩放时重画都从这里取。 */
     void storeFrame(const H264DecoderMf::Frame &frame) {
+        dropHeldFrame();
         const auto width = static_cast<size_t>(frame.bufferWidth);
         const auto height = static_cast<size_t>(frame.bufferHeight);
         lastFrame_.resize(width * height * 3 / 2);
@@ -411,6 +515,27 @@ private:
         return false;
     }
 
+    /** 显存里的画面直接由视频处理器画进交换链缓冲；画不了时返回 false，由解码线程改用软件解码，那条路径的兜底更多。 */
+    bool presentHeld(ID3D11Texture2D *backBuffer, UINT width, UINT height, const RECT &dest) {
+        D3D11_TEXTURE2D_DESC desc{};
+        heldTexture_->GetDesc(&desc);
+        if (!blitter_->configure(desc.Width, desc.Height, DXGI_FORMAT_NV12, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+            return false;
+        }
+        for (;;) {
+            ID3D11Texture2D *output = useIntermediate_ ? ensureIntermediate(width, height) : backBuffer;
+            if (output == nullptr) return false;
+            const gorc::win::BlitResult result = blitter_->blit(heldTexture_.Get(), heldSlice_, visible_, output, dest);
+            if (result == gorc::win::BlitResult::Ok) {
+                if (useIntermediate_) context_->CopyResource(backBuffer, output);
+                return true;
+            }
+            if (result != gorc::win::BlitResult::OutputViewFailed || useIntermediate_) return false;
+            useIntermediate_ = true;
+            log::info(kTag, "交换链缓冲不能直接作视频处理器输出，改经中间纹理");
+        }
+    }
+
     /** CPU 兜底：在 CPU 上缩放并转成 BGRA，直接写进交换链缓冲。画质与性能都不如 GPU 路径，但不挑显卡驱动。 */
     void presentCpu(ID3D11Texture2D *backBuffer, UINT width, UINT height, const RECT &dest) {
         canvas_.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 0);
@@ -482,14 +607,17 @@ private:
         swapWidth_ = 0;
         swapHeight_ = 0;
         if (context_) {
+            // 可能在界面线程上（setRenderTarget），同时解码线程正用同一个上下文解码：设备开了多线程保护，两边的调用逐个进行，
+            // ClearState 只清三维管线的绑定，不影响解码。
             context_->ClearState();
             context_->Flush();
         }
     }
 
-    /** 丢掉整套显卡对象（设备丢失、渲染器停止）；最近一帧的 CPU 副本保留，设备重建后可以立即重画。 */
+    /** 丢掉整套显卡对象（设备丢失、渲染器停止）；最近一帧若有 CPU 副本就保留，设备重建后可以立即重画。 */
     void releaseDevice() {
         releaseSwapChain();
+        dropHeldFrame();
         frameTexture_.Reset();
         uploadTexture_.Reset();
         intermediate_.Reset();
@@ -518,26 +646,33 @@ private:
         ComPtr<ID3D11Texture2D> backBuffer;
         if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) return;
         const RECT dest = aspectFit(visible_.right - visible_.left, visible_.bottom - visible_.top, width, height);
-        if (!cpuPath_ && !presentGpu(backBuffer.Get(), width, height, dest)) {
+        if (heldTexture_) {
+            if (!presentHeld(backBuffer.Get(), width, height, dest)) {
+                presentFailed_ = true;
+                return;
+            }
+        } else if (!cpuPath_ && !presentGpu(backBuffer.Get(), width, height, dest)) {
             cpuPath_ = true;
             frameTexture_.Reset();
             uploadTexture_.Reset();
             intermediate_.Reset();
             log::warn(kTag, "显卡视频处理器无法呈现画面，改用 CPU 缩放与颜色转换（CPU 占用较高）");
         }
-        if (cpuPath_) presentCpu(backBuffer.Get(), width, height, dest);
+        if (cpuPath_ && !heldTexture_) presentCpu(backBuffer.Get(), width, height, dest);
         backBuffer.Reset();
         const HRESULT hr = swapChain_->Present(0, 0);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             // 显卡驱动更新、TDR 等：丢掉整套设备，下一帧重建。
+            // 硬件解码器用的也是它，由解码线程一并换掉（handlePresentFailure）。
             log::warn(kTag, "显卡设备丢失（" + gorc::win::hresultText(hr) + "），下一帧重建");
             releaseDevice();
+            presentFailed_ = true;
             return;
         }
         if (!loggedFirstPresent_) {
             loggedFirstPresent_ = true;
-            log::info(kTag, std::string("首帧已呈现到窗口（") + (cpuPath_ ? "CPU" : useIntermediate_ ? "GPU，经中间纹理" : "GPU") +
-                                "）");
+            log::info(kTag, std::string("首帧已呈现到窗口（") + (heldTexture_ ? "硬件解码，" : "软件解码，") +
+                                (cpuPath_ && !heldTexture_ ? "CPU 转换" : useIntermediate_ ? "GPU 转换，经中间纹理" : "GPU 转换") + "）");
         }
     }
 
@@ -571,6 +706,11 @@ private:
     int frameHeight_ = 0;
     RECT visible_{};
     bool hasFrame_ = false;
+    // 硬件解码的最近一帧：解码器纹理数组里的一张。sample 不放，解码器就不会覆盖它。
+    ComPtr<IMFSample> heldSample_;
+    ComPtr<ID3D11Texture2D> heldTexture_;
+    UINT heldSlice_ = 0;
+    bool presentFailed_ = false;
     bool frameUploaded_ = false;
     ComPtr<ID3D11Texture2D> frameTexture_;   // GPU 路径：视频处理器的输入
     ComPtr<ID3D11Texture2D> uploadTexture_;  // GPU 路径：上传用的暂存纹理
@@ -589,6 +729,11 @@ private:
 
     // 只在解码线程上访问。
     std::unique_ptr<H264DecoderMf> decoder_;
+    bool hardwareAllowed_ = !gorc::win::softwareCodecForced();
+    int silentInputs_ = 0;  // 送进解码器后还没有画面出来的帧数
+    int hardwareErrors_ = 0;
+    double lastHardwareError_ = 0;
+    int deviceLosses_ = 0;
     bool waitingForKeyframe_ = true;
     double lastKeyframeRequest_ = 0;
 };

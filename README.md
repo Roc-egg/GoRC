@@ -20,7 +20,7 @@ Windows · macOS · Ubuntu · Android · iOS · 鸿蒙 · Web
 
 - **端到端加密**：画面、键鼠和剪贴板只有两端能解开，服务器和中继都看不到内容。
 - **不用注册**：输入设备码或局域网地址，加上临时密码就能连。信任过的设备点一下直接连接。
-- **延迟低、画面清晰**：硬件编解码，局域网最高 4K 60 帧，画质随网络自动调整；也可以手动选“流畅”或“原画”。
+- **延迟低、画面清晰**：优先用显卡编解码，局域网最高 4K 60 帧，画质随网络自动调整；也可以手动选“流畅”或“原画”。
 - **局域网不需要服务器**：同一网络里的设备会自动出现在列表中，直接互连。
 - **没有服务器也能跨网络**：从列表里选一个第三方公共服务器牵线，画面仍然只在两台设备之间直接传；不选就不会连。
 - **可以完全自建**：跨网络用的信令与中继服务器一条命令装好，没有域名也行。
@@ -165,7 +165,7 @@ tools/native/build.sh host && tools/linux/package-deb.sh
 | 部分 | 技术 |
 |---|---|
 | 界面与业务 | Kotlin Multiplatform + Compose Multiplatform；鸿蒙使用 [CPF-KMP-CMP](https://gitcode.com/CPF-KMP-CMP/docs) 社区版 |
-| 原生引擎 | C++17：屏幕采集、H.264 硬件编解码、丢包恢复与带宽自适应 |
+| 原生引擎 | C++17：屏幕采集、H.264 编解码（优先用显卡，没有时用软件）、丢包恢复与带宽自适应 |
 | 传输 | WebRTC：原生端用 [libdatachannel](https://github.com/paullouisageneau/libdatachannel)，Web 端用浏览器自带的实现 |
 | 加密 | SPAKE2+（RFC 9383）、Ed25519、AES-256-GCM、DTLS-SRTP；原生端用 OpenSSL 3.5，Web 端用 [@noble](https://paulmillr.com/noble/) |
 | 服务端 | Kotlin / Ktor 信令服务 + coturn 中继 |

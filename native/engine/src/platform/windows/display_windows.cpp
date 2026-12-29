@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "platform/windows/win_common.hpp"
 #include "video/display.hpp"
 #include "video/video_pipeline.hpp"
 
@@ -33,15 +34,6 @@ std::vector<Monitor> monitors() {
     std::vector<Monitor> found;
     EnumDisplayMonitors(nullptr, nullptr, collectMonitor, reinterpret_cast<LPARAM>(&found));
     return found;
-}
-
-std::string toUtf8(const wchar_t *text) {
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 1) return {};
-    std::string result(static_cast<size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), size, nullptr, nullptr);
-    result.resize(static_cast<size_t>(size - 1));
-    return result;
 }
 
 /** GDI 设备名（\\.\DISPLAYn）→ 显示器友好名；取不到时为空表，界面改用序号与分辨率。 */

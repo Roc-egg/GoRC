@@ -20,6 +20,15 @@ using ComPtr = Microsoft::WRL::ComPtr<T>;
 /** HRESULT 的十六进制文本（0x8007000E 这样），只用于日志。 */
 std::string hresultText(HRESULT hr);
 
+/** 以 0 结尾的 UTF-16 → UTF-8（显示器、显卡、编码器的名称）；空或转换失败时返回空串。 */
+std::string toUtf8(const wchar_t *text);
+
+/**
+ * 环境变量 GORC_SOFTWARE_CODEC=1：编码与解码都不用显卡。真机上画面异常时，用它一次就能分清是不是硬件编解码的问题。
+ * 进程内只读一次。
+ */
+bool softwareCodecForced();
+
 /**
  * 当前线程进入 COM 多线程套间（MFT 都是 COM 对象），析构时配对退出。
  * 视频采集、编解码都在引擎自己的线程上，进入的总是 MTA；线程已在其他套间时保持原状。
@@ -43,7 +52,7 @@ private:
 bool mediaFoundationReady();
 
 /**
- * 找一个同步（软件）MFT 并激活：category 为 MFT_CATEGORY_VIDEO_ENCODER / DECODER，输入输出为视频子类型。
+ * 找一个同步 MFT（系统自带的编解码器）并激活：category 为 MFT_CATEGORY_VIDEO_ENCODER / DECODER，输入输出为视频子类型。
  * 需要调用线程已进入 COM 套间。找不到返回空。
  */
 ComPtr<IMFTransform> activateSyncTransform(const GUID &category, const GUID &inputSubtype, const GUID &outputSubtype);
