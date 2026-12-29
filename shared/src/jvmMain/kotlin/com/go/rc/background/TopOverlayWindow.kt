@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -25,10 +27,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogModalityType
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.WindowDecoration
-import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberDialogState
 import com.go.rc.core.engine.stickToTopOf
 import kotlinx.coroutines.delay
+import java.awt.Dimension
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import kotlin.math.ceil
@@ -62,11 +65,12 @@ internal fun TopOverlayWindow(
         area = owner.bounds
         onDispose { owner.removeComponentListener(listener) }
     }
-    var size by remember { mutableStateOf(DpSize(1.dp, 1.dp)) }
-    val state = rememberDialogState(size = size)
-    LaunchedEffect(area, size) {
-        state.size = size
-        state.position = WindowPosition((area.x + (area.width - size.width.value) / 2).dp, area.y.dp)
+    var size by remember { mutableStateOf(Dimension(1, 1)) }
+    var overlay by remember { mutableStateOf<ComposeDialog?>(null) }
+    // 直接设窗口的位置与大小，不经 DialogState：系统报来的旧大小晚到时，会把刚写进去、还没生效的盖掉，工具栏就成了一个点。
+    // 放在主窗口的组合里：小窗口隐藏着的时候，它里面的界面不推进。
+    LaunchedEffect(overlay, area, size) {
+        overlay?.bounds = Rectangle(area.x + (area.width - size.width) / 2, area.y, size.width, size.height)
     }
     val open = visible && fullscreenSettled(fullscreen = true)
     // 0 为完全收在上边之外。收起后连窗口一起隐藏，那一块才点得到下面的画面。
@@ -74,7 +78,7 @@ internal fun TopOverlayWindow(
     val sliding by remember { derivedStateOf { shown.value > 0f } }
     DialogWindow(
         onCloseRequest = {},
-        state = state,
+        state = rememberDialogState(size = DpSize(1.dp, 1.dp)),
         visible = open || sliding,
         title = "",
         decoration = WindowDecoration.Undecorated(),
@@ -83,6 +87,7 @@ internal fun TopOverlayWindow(
         focusable = false,
         modalityType = DialogModalityType.Modeless,
     ) {
+        SideEffect { overlay = window }
         LaunchedEffect(window) {
             // 显示出来以后才有系统的窗口；这时工具栏还没滑下来，挪动看不出来。
             while (!window.isShowing) delay(SHOWING_POLL_MILLIS)
@@ -95,8 +100,10 @@ internal fun TopOverlayWindow(
                 Modifier
                     .wrapContentSize(Alignment.TopCenter, unbounded = true)
                     .widthIn(max = area.width.dp)
-                    .onSizeChanged { size = with(density) { DpSize(ceil(it.width / this.density).dp, ceil(it.height / this.density).dp) } }
-                    .graphicsLayer { translationY = (shown.value - 1f) * this.size.height },
+                    .onSizeChanged {
+                        size =
+                            with(density) { Dimension(ceil(it.width / this.density).toInt(), ceil(it.height / this.density).toInt()) }
+                    }.graphicsLayer { translationY = (shown.value - 1f) * this.size.height },
         ) {
             content()
         }

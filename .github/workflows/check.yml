@@ -90,7 +90,7 @@ jobs:
       - name: 编译原生引擎并运行引擎单元测试
         run: tools/native/build.sh host iossim-arm64
       - name: 引擎 JVM 测试（必须运行）与 iOS 模拟器测试
-        run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest iosSimulatorArm64Test
+        run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest :shared:jvmTest --tests '*TopOverlayWindowTest' iosSimulatorArm64Test
       # 用一张当场生成的证书走一遍发布时的打包与签名（ADR-039）：平时就能发现打不出来，不用等到发布。发布证书不在这里用。
       - name: 打包并签名 macOS 安装包
         run: |
@@ -148,7 +148,7 @@ jobs:
       # 真的开窗口进出全屏；runner 有桌面。截图留着，出错时看得到是什么样子。
       - name: 全屏测试（必须运行）
         shell: pwsh
-        run: ./gradlew.bat "-Pgorc.engine.tests=required" :shared:jvmTest --tests "*WindowsFullscreenTest"
+        run: ./gradlew.bat "-Pgorc.engine.tests=required" :shared:jvmTest --tests "*WindowsFullscreenTest" --tests "*TopOverlayWindowTest"
       - name: 上传全屏测试的截图
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
