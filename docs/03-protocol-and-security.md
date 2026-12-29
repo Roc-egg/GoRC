@@ -59,7 +59,7 @@ Web 端不用 WebCrypto：`CryptoProvider` 是同步接口，WebCrypto 只有 Pr
 - 首次启动生成 Ed25519 密钥对（`platformIdentityKeyStore`，B2）。私钥以 32 字节种子（RFC 8032）存在安全存储条目 `identity.ed25519` 中，每次签名时读出、用完清零，不在内存常驻；“重置设备身份”即删除该条目。安全存储（`core:storage` 的 `SecretStore`，B1 实现）：
   - Android：AndroidKeyStore 中不可导出的 AES-256-GCM 包装密钥加密，附加认证数据绑定条目名；
   - iOS：Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）；
-  - macOS：登录钥匙串（经原生引擎）。不用 data protection 钥匙串，因为它要求带钥匙串访问组权限的签名，开发构建与未公证构建都没有；登录钥匙串由用户登录密码保护、不经 iCloud 同步；
+  - macOS：登录钥匙串（经原生引擎）。不用 data protection 钥匙串，因为它要求带钥匙串访问组权限的签名，开发构建与未公证构建都没有；登录钥匙串由用户登录密码保护、不经 iCloud 同步。只有写入条目的那一版应用能直接读，应用内更新时由旧版本经标准输入交给新版本重新写入（ADR-039）；
   - Windows：DPAPI（当前用户，经原生引擎），条目名作为附加熵，密文存应用数据目录；
   - Linux：libsecret（GNOME 钥匙环等，经原生引擎）；没有钥匙环服务或锁着时报告不可用，不退回明文文件。Wayland 共享屏幕的授权凭据不是密钥，另存在应用数据目录、只有本人可读（ADR-036）；
   - HarmonyOS：Asset Store Kit（经原生引擎，设备首次解锁后可访问）；

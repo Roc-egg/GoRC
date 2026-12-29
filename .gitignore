@@ -24,6 +24,7 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+*.password
 *.p7b
 *.cer
 SignInfo/

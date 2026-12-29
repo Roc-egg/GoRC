@@ -102,24 +102,39 @@ tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
 }
 
 /*
- * 本机开发用的稳定签名（docs/05 §9）：Compose 打出的 GoRC.app 是临时签名（ad-hoc），macOS 把屏幕录制、辅助功能授权绑在这一次
- * 构建的签名哈希上，重新打包后设置里的开关看着还开着，实际已不算数。设置 gorc.macos.signIdentity（写在
- * ~/.gradle/gradle.properties，值是证书的 SHA-1 指纹或完整名称，如 Apple Development 证书）后，createDistributable 完成时
- * 用它重签整个应用，授权就跟着证书走、跨构建保留。只是本机调试用：Apple Development 证书的应用拿到别的电脑上同样过不了
- * Gatekeeper，发布包另走 Developer ID 签名与公证。证书信息不进仓库，CI 不设这个属性，产物仍是临时签名。
+ * 给打包出的 GoRC.app 重新签名。Compose 打出来的是临时签名（ad-hoc），macOS 把录屏、辅助功能的授权绑在这一次构建的签名
+ * 哈希上，重新打包后设置里的开关看着还开着，实际已不算数；用同一张证书签名，授权就跟着证书走。
+ *
+ * - gorc.macos.signIdentity：证书的 SHA-1 指纹或完整名称。发布由 tools/macos/package-dmg.sh 传入固定的发布证书（ADR-039）；
+ *   本机调试写在 ~/.gradle/gradle.properties，如 Apple Development 证书。没有设置就保持临时签名。证书信息不进仓库。
+ * - gorc.macos.signKeychain：证书所在的钥匙串文件，不设时在系统的搜索列表里找。
  */
 val macSignIdentity = providers.gradleProperty("gorc.macos.signIdentity")
-val developmentApp = layout.buildDirectory.dir("compose/binaries/main/app/GoRC.app")
-val signMacAppForDevelopment =
-    tasks.register<Exec>("signMacAppForDevelopment") {
-        description = "用 gorc.macos.signIdentity 指定的证书重签本机打包的 GoRC.app（开发用）。"
+val macSignKeychain = providers.gradleProperty("gorc.macos.signKeychain")
+val packagedMacApp = layout.buildDirectory.dir("compose/binaries/main/app/GoRC.app")
+val signMacApp =
+    tasks.register<Exec>("signMacApp") {
+        description = "用 gorc.macos.signIdentity 指定的证书重签打包出的 GoRC.app。"
         // 配置缓存不能序列化脚本对象：闭包里只引用这里的局部值。
         val identity = macSignIdentity.orElse("")
+        val keychain = macSignKeychain.orElse("")
         val onMac = System.getProperty("os.name").orEmpty().startsWith("Mac")
         onlyIf { onMac && identity.get().isNotEmpty() }
-        val app = developmentApp.map { it.asFile.absolutePath }
-        // 不开 hardened runtime：本机调试不需要，开了还要给 JVM 配 JIT 与动态库的豁免。--deep 连同内置 JRE 的动态库一起重签。
-        argumentProviders.add(CommandLineArgumentProvider { listOf("--force", "--deep", "--sign", identity.get(), app.get()) })
+        val app = packagedMacApp.map { it.asFile }
+        doFirst {
+            // jpackage 打 DMG 时，看到应用标着“没有签名”会往里加一个文件、再换回临时签名。
+            val state = app.get().resolve("Contents/app/.jpackage.xml")
+            state.writeText(state.readText().replace("<signed>false</signed>", "<signed>true</signed>"))
+        }
+        // 不开 hardened runtime：没有公证用不上，开了还要给 JVM 配 JIT 与动态库的豁免。--deep 连同内置 JRE 的动态库一起重签。
+        argumentProviders.add(
+            CommandLineArgumentProvider {
+                val from = keychain.get().let { if (it.isEmpty()) emptyList() else listOf("--keychain", it) }
+                listOf("--force", "--deep", "--sign", identity.get()) + from + app.get().absolutePath
+            },
+        )
         executable = "codesign"
     }
-tasks.matching { it.name == "createDistributable" }.configureEach { finalizedBy(signMacAppForDevelopment) }
+tasks.matching { it.name == "createDistributable" }.configureEach { finalizedBy(signMacApp) }
+tasks.matching { it.name == "packageDmg" }.configureEach { dependsOn(signMacApp) }
+signMacApp.configure { mustRunAfter(tasks.matching { it.name == "createDistributable" }) }

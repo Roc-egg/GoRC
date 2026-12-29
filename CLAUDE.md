@@ -47,6 +47,7 @@ tools/ios/package-unsigned-ipa.sh                         # iOS 未签名 IPA（
 SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc   # iOS 模拟器自动连手动联调被控端
 tools/harmony/package-unsigned-hap.sh [debug|release]     # 鸿蒙未签名 HAP
 tools/linux/package-deb.sh                                # Ubuntu 安装包（在 22.04 上、先编译引擎；ADR-036）
+tools/macos/package-dmg.sh                                # macOS 安装包，用 ~/.gorc-release/ 里固定的证书签名（先编译引擎；ADR-039）
 tools/server/package-server.sh                            # 服务端安装包（服务器上用 deploy/gorc-server.sh 安装与更新，见 deploy/README.md）
 ```
 
@@ -70,7 +71,7 @@ iOS 与鸿蒙的 Kotlin 编译需要对应平台的引擎产物（cinterop 嵌�
 - Android 被控（ADR-026）：`shared` 的 `controlled/`（宿主接口 `ControlledHost`、鼠标变手势 `TouchGestures`、按键变文字 `HidText`）；`androidApp` 的 `AndroidControlledHost`（授权与会话的衔接）、`ScreenProjection`（唯一的虚拟显示器）、`ScreenCaptureService`（前台服务与通知）、`ControlAccessibilityService`（不读屏幕内容，显示浮条）、`AccessibilityInjector`
 - 隐私屏（ADR-034）：`shared` 的 `PrivacyGuard`（什么时候盖、谁说了算）、`ui/controlled/PrivacyCover`（画面，设置里的预览同一个）、`jvmMain/ui/controlled/DesktopPrivacyHost`（选图与离屏绘制）；`native/engine/src/privacy` 与 `platform/{apple,windows}/privacy_screen_*`（盖住屏幕、从采集里排除、锁屏）；自动解锁（ADR-035，只有 macOS）：`shared` 的 `AutoUnlock`、`native/engine/src/session`
 - 开机后自动启动：`Autostart` 接口与 `jvmMain/system/DesktopAutostart`（LaunchAgent、Run 注册表项、XDG autostart），只以系统的登记为准
-- 版本更新（ADR-037）：`shared` 的 `update/`（`GitHubReleases` 查最新版本、`HttpPackageDownloader` 断点续传与校验、`UpdateManager` 状态），安装由宿主提供：`jvmMain/update/DesktopUpdateInstaller`（DMG 换应用、msiexec）、`androidMain/update/AndroidUpdateInstaller`；Web 看 `version.json`（webApp 构建生成）；弹窗在 `ui/update`
+- 版本更新（ADR-037）：`shared` 的 `update/`（`GitHubReleases` 查最新版本、`HttpPackageDownloader` 断点续传与校验、`UpdateManager` 状态），安装由宿主提供：`jvmMain/update/DesktopUpdateInstaller`（DMG 换应用、msiexec；macOS 换之前由 `SecretHandover` 把钥匙串里的机密交给新版本，ADR-039）、`androidMain/update/AndroidUpdateInstaller`；Web 看 `version.json`（webApp 构建生成）；弹窗在 `ui/update`
 - `server`：Ktor 模块 `gorcModule()`
 - `native/engine/include/gorc/engine.h`：C API；`src/api`（入口）、`src/transport`（libdatachannel：回环自检、对端连接 peer.cpp）、`src/rtp`（主控端视频包的排序、NACK 补包、组帧 `frame_assembler.hpp` 与传输层反馈 `twcc.hpp`；被控端匀速发送、重传与积压处理 `video_send_handler`）、`src/cc`（带宽估计 `bandwidth_estimator.hpp`，纯逻辑）、`src/video`（视频接口、`annexb.hpp` 码流切分、`frame_size.hpp` 编码尺寸与 H.264 level 上限、`display.hpp` 显示器枚举）、`src/cursor`（光标形状对象与缓存，`gorc_cursor_*`）、`src/input`（输入注入接口）、`src/util`（日志脱敏、SIGPIPE、`clock.hpp` 引擎单调时钟）、`src/platform`（安全存储；android/ 的 AMediaCodec 解码到 Surface、Surface → ANativeWindow 的 JNI、被控端的虚拟显示器采集与编码 `video_source_android`；ohos/ 的 OH_VideoDecoder 解码到 XComponent 的窗口、被控端的 AVScreenCapture 采集与编码 `screen_share_ohos` / `video_source_ohos`；apple/ 的 iOS 画面源 `video_source_ios`、macOS 显示器枚举、采集、编解码、渲染、CGEvent 输入注入与 JAWT 图层；windows/ 的显示器枚举（`display_windows`，\\.\DISPLAYn 的 n 为显示器 id）、DXGI 采集、Media Foundation 编解码、D3D11 呈现、SendInput 与 JAWT HWND；linux/（ADR-036）的 X11 采集 `screen_capture_x11`、系统门户 `portal_session` 与 PipeWire 采集、GStreamer 编解码与呈现、XTest / 门户输入与粘贴文字 `paste_text`、钥匙环、JAWT X11 窗口；`jawt_bridge.hpp` 两端共用）、`src/jni`、`test/`（ctest）
-- `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包；`tools/linux/`：Ubuntu 编译依赖与 `.deb`；`tools/server/`：服务端安装包
+- `tools/native/`：各平台引擎构建；`tools/ios/`、`tools/harmony/`：未签名安装包；`tools/linux/`：Ubuntu 编译依赖与 `.deb`；`tools/macos/`：DMG 与签名证书；`tools/server/`：服务端安装包

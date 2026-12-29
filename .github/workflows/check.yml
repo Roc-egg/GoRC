@@ -91,6 +91,12 @@ jobs:
         run: tools/native/build.sh host iossim-arm64
       - name: 引擎 JVM 测试（必须运行）与 iOS 模拟器测试
         run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest iosSimulatorArm64Test
+      # 用一张当场生成的证书走一遍发布时的打包与签名（ADR-039）：平时就能发现打不出来，不用等到发布。发布证书不在这里用。
+      - name: 打包并签名 macOS 安装包
+        run: |
+          set -euo pipefail
+          certificate="$(tools/macos/create-signing-cert.sh "$RUNNER_TEMP/signing")"
+          GORC_MACOS_SIGNING_DIR="$RUNNER_TEMP/signing" GORC_MACOS_SIGNING_CERT="$certificate" tools/macos/package-dmg.sh
       - name: 打包未签名 IPA（ADR-022）
         run: tools/ios/package-unsigned-ipa.sh
       - name: 上传未签名 IPA

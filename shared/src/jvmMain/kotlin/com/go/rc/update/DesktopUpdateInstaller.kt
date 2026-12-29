@@ -26,12 +26,22 @@ fun desktopUpdateInstaller(
     val os = System.getProperty("os.name").orEmpty().lowercase()
     val arm = System.getProperty("os.arch") == "aarch64"
     return when {
-        os.startsWith("mac") && arm -> macBundle(launcher)?.let { MacUpdateInstaller(it, downloads) }
+        os.startsWith("mac") && arm -> {
+            macBundle(launcher)?.let {
+                MacUpdateInstaller(it, downloads, handOver = { app ->
+                    handOverSecrets(app)
+                })
+            }
+        }
 
         // 免安装版装 MSI 会变成两份。
-        os.startsWith("windows") && !arm && installedByMsi(launcher) -> WindowsUpdateInstaller(launcher, downloads)
+        os.startsWith("windows") && !arm && installedByMsi(launcher) -> {
+            WindowsUpdateInstaller(launcher, downloads)
+        }
 
-        else -> null
+        else -> {
+            null
+        }
     }
 }
 
@@ -50,14 +60,15 @@ internal fun macBundle(launcher: File): File? {
 }
 
 /**
- * macOS：从 DMG 里取出新的 GoRC.app，验过签名完整、标识一致后放到旧应用旁边，应用退出后由一个小脚本换上并重新打开。
- * 换不成时把旧的放回去。
+ * macOS：从 DMG 里取出新的 GoRC.app，验过签名完整、标识一致后放到旧应用旁边，把机密交给它（[handOver]，ADR-039），
+ * 应用退出后由一个小脚本换上并重新打开。换不成时把旧的放回去。
  */
 internal class MacUpdateInstaller(
     private val bundle: File,
     override val downloadDirectory: String,
     /** 换好之后怎么打开；测试里换掉。 */
     private val reopen: String = "/usr/bin/open",
+    private val handOver: suspend (File) -> Unit = {},
     private val quit: suspend () -> Unit = ::quitApp,
 ) : UpdateInstaller {
     override val packageSuffix: String = "-macos-arm64.dmg"
@@ -72,6 +83,8 @@ internal class MacUpdateInstaller(
                 staged.deleteRecursively()
                 return@withContext UpdateFailure.INSTALL
             }
+            // 放在最后：交出去以后，旧版本自己再读就会弹窗。
+            handOver(staged)
             swapAfterExit(ProcessHandle.current().pid(), staged)
             quit()
             UpdateFailure.INSTALL

@@ -143,13 +143,26 @@ jobs:
           key: openssl-apple-${{ steps.openssl.outputs.key }}
       - name: 编译 macOS 原生引擎并运行引擎单元测试
         run: tools/native/build.sh host
-      # 没有 Developer ID 证书：应用是临时签名，未公证（发布说明写明首次打开的方法）。
+      # 固定的自签名证书（ADR-039）只在这个作业里解码到 runner 的临时目录，随 runner 销毁；不上传、不打印。
+      - name: 解码签名证书
+        env:
+          P12_BASE64: ${{ secrets.GORC_MACOS_SIGNING_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.GORC_MACOS_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ -n "$P12_BASE64" && -n "$P12_PASSWORD" ]] || { echo "::error::缺少 Secret GORC_MACOS_SIGNING_P12_BASE64 或 GORC_MACOS_SIGNING_PASSWORD"; exit 1; }
+          umask 077
+          mkdir -p "$RUNNER_TEMP/signing"
+          echo "$P12_BASE64" | base64 -d > "$RUNNER_TEMP/signing/gorc-macos-signing.p12"
+          echo "$P12_PASSWORD" > "$RUNNER_TEMP/signing/gorc-macos-signing.password"
+          echo "GORC_MACOS_SIGNING_DIR=$RUNNER_TEMP/signing" >> "$GITHUB_ENV"
+      # 没有 Developer ID 证书，未公证（发布说明写明首次打开的方法）。
       - name: 打包 macOS 安装包（DMG，Apple 芯片）
         run: |
           set -euo pipefail
-          ./gradlew :desktopApp:packageDmg
+          tools/macos/package-dmg.sh
           mkdir -p dist
-          cp desktopApp/build/compose/binaries/main/dmg/*.dmg "dist/GoRC-${{ needs.prepare.outputs.version }}-macos-arm64.dmg"
+          cp "build/macos/GoRC-${{ needs.prepare.outputs.version }}-macos-arm64.dmg" dist/
       - name: 打包 iOS 未签名 IPA（ADR-022）
         run: |
           set -euo pipefail

@@ -97,6 +97,31 @@ class MacUpdateInstallerTest {
         assertEquals(listOf("GoRC.app"), target.parentFile.list()!!.toList(), "不留下临时文件")
     }
 
+    /** 机密要交给校验过的新应用，而且是在旧应用退出之前（ADR-039）；校验不过的不交。 */
+    @Test
+    fun handsSecretsToTheVerifiedAppBeforeQuitting() {
+        if (!mac) return
+        app(target, "旧")
+        val steps = mutableListOf<String>()
+        val installer =
+            MacUpdateInstaller(
+                target,
+                downloads.path,
+                reopen.path,
+                handOver = { steps += "交给${version(it)}" },
+                quit = { steps += "退出" },
+            )
+        val image = dmg({ app(File(it, "GoRC.app"), "新") })
+        runBlocking { installer.install(image.path, AppVersion(0, 3, 0)) }
+        assertEquals(listOf("交给新", "退出"), steps)
+
+        File(root, "content").deleteRecursively()
+        steps.clear()
+        val foreign = dmg({ app(File(it, "GoRC.app"), "新", identifier = "com.example.other") })
+        runBlocking { installer.install(foreign.path, AppVersion(0, 3, 0)) }
+        assertEquals(emptyList(), steps)
+    }
+
     /** 换不上时把旧的放回去，应用照常能用。 */
     @Test
     fun keepsTheOldAppWhenTheNewOneIsMissing() {

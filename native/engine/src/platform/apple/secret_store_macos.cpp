@@ -44,6 +44,23 @@ CFMutableDictionaryRef newQuery(const std::string &name) {
     return query;
 }
 
+/**
+ * 删除别的版本写的条目：SecItemDelete 只让写它的那一版删（errSecInvalidOwnerEdit），应用更新以后，用户关掉自动解锁，
+ * 保存的登录密码就删不掉。旧接口按引用删除没有这个限制，也不弹窗。
+ */
+OSStatus deleteFromOtherVersion(const std::string &name) {
+    CfOwned<CFMutableDictionaryRef> query(newQuery(name));
+    CFDictionarySetValue(query.get(), kSecReturnRef, kCFBooleanTrue);
+    CFTypeRef found = nullptr;
+    const OSStatus status = SecItemCopyMatching(query.get(), &found);
+    if (status != errSecSuccess) return status;
+    CfOwned<CFTypeRef> item(found);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return SecKeychainItemDelete((SecKeychainItemRef) const_cast<void *>(found));
+#pragma clang diagnostic pop
+}
+
 int mapStatus(OSStatus status, const char *operation) {
     switch (status) {
         case errSecSuccess:
@@ -99,7 +116,8 @@ int get(const std::string &name, std::vector<uint8_t> &out) {
 
 int remove(const std::string &name) {
     CfOwned<CFMutableDictionaryRef> query(newQuery(name));
-    const OSStatus status = SecItemDelete(query.get());
+    OSStatus status = SecItemDelete(query.get());
+    if (status == errSecInvalidOwnerEdit) status = deleteFromOtherVersion(name);
     return status == errSecItemNotFound ? GORC_OK : mapStatus(status, "删除");
 }
 
