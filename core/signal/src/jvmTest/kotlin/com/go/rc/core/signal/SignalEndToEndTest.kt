@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -46,8 +47,10 @@ class SignalEndToEndTest {
     private val databasePath = createTempDirectory("gorc-signal-e2e").resolve("devices.db").toString()
 
     @BeforeTest
-    fun startServer() {
-        server = embeddedServer(Netty, port = 0) { gorcModule(ServerConfig(databasePath = databasePath)) }.start(wait = false)
+    fun startServer() = serve(ServerConfig(databasePath = databasePath))
+
+    private fun serve(config: ServerConfig) {
+        server = embeddedServer(Netty, port = 0) { gorcModule(config) }.start(wait = false)
         port =
             runBlocking {
                 server.engine
@@ -111,6 +114,20 @@ class SignalEndToEndTest {
             second.stop()
         }
 
+    /**
+     * macOS 上换了签名的新版本第一次读设备身份时，系统弹窗等用户允许读钥匙串，服务器等不到认证就先断开了（2026-12-28，
+     * 从 0.3.1 更新到 0.3.2 之后一直停在“正在连接服务器”）。
+     */
+    @Test
+    fun reconnectsWhenTheServerGaveUpWhileTheIdentityWasBeingRead() =
+        runBlocking {
+            stopServer()
+            serve(ServerConfig(databasePath = databasePath, authTimeoutMillis = 1_000))
+            val client = client(JdkIdentity(firstReadMillis = 2_500))
+            online(client)
+            client.stop()
+        }
+
     private fun client(
         identity: IdentityKeyStore,
         store: DeviceIdStore = MemoryDeviceIdStore(),
@@ -135,15 +152,20 @@ class SignalEndToEndTest {
             result
         }
 
-    private class JdkIdentity : IdentityKeyStore {
+    private class JdkIdentity(
+        private var firstReadMillis: Long = 0,
+    ) : IdentityKeyStore {
         private val keyPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         private val privateKey: PrivateKey = keyPair.private
 
         // X.509 SubjectPublicKeyInfo 的最后 32 字节即原始 Ed25519 公钥。
-        override suspend fun publicKey(): ByteArray =
-            keyPair.public.encoded
+        override suspend fun publicKey(): ByteArray {
+            delay(firstReadMillis)
+            firstReadMillis = 0
+            return keyPair.public.encoded
                 .takeLast(32)
                 .toByteArray()
+        }
 
         override suspend fun sign(message: ByteArray): ByteArray =
             Signature.getInstance("Ed25519").run {
