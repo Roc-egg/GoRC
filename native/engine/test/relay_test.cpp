@@ -260,8 +260,9 @@ bool sendsToHost(const Turn &turn, int policy) {
     char *offer = nullptr;
     char *answer = nullptr;
     gorc_peer_create_offer(controller.peer, &offer);
-    gorc_peer_create_answer(controlled.peer, offer, &answer);
-    // 只借它生成 answer。留着的话，候选收集得快时 offer、answer 里都带着真实地址，两端会直接连上，就不会再去试下面这两个。
+    // 只借它生成 answer，不能让两端真的连上，否则就不会再去试下面这两个候选。候选收集得快时 offer、answer 里都带着真实地址，
+    // 两边都要去掉：只去掉 answer 里的，它拿着 offer 里的地址，可能赶在关掉之前就连过来。
+    gorc_peer_create_answer(controlled.peer, withoutCandidates(offer != nullptr ? offer : "").c_str(), &answer);
     gorc_peer_destroy(controlled.peer);
     std::string sdp = withoutCandidates(answer != nullptr ? answer : "");
     // 第一个 m= 段里加一行候选。
