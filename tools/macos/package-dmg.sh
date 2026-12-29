@@ -12,7 +12,7 @@
 #   GORC_MACOS_SIGNING_DIR    证书所在目录（create-signing-cert.sh 的格式），默认 ~/.gorc-release
 #   GORC_MACOS_SIGNING_CERT   证书的 SHA-1 指纹，默认为发布用的那一张；“提交检查”用临时证书时才改
 #
-# 证书只放进一个临时的钥匙串，不碰登录钥匙串，用完删掉。没有证书就失败，不会悄悄打出临时签名的包：那样的包发出去，
+# 证书只放进一个临时的钥匙串，不写登录钥匙串，用完删掉。没有证书就失败，不会悄悄打出临时签名的包：那样的包发出去，
 # 用户更新后要重新允许录屏与辅助功能。
 set -euo pipefail
 
@@ -50,6 +50,10 @@ security set-keychain-settings "$keychain" # 不自动锁上
 security import "$p12" -k "$keychain" -P "$(cat "$password")" -T /usr/bin/codesign > /dev/null
 # 允许 codesign 直接用私钥，否则会弹窗等人点。
 security set-key-partition-list -S apple-tool:,apple: -s -k "$secret" "$keychain" > /dev/null
+# codesign 找证书链时只看搜索列表里的钥匙串（man codesign 的 --keychain），不加进去 macOS 15 上签不了。删掉钥匙串时会一起移出列表。
+searched=()
+while IFS= read -r item; do searched+=("$item"); done < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
+security list-keychains -d user -s ${searched[@]+"${searched[@]}"} "$keychain"
 
 echo "==> 打包"
 ./gradlew :desktopApp:packageDmg "-Pgorc.macos.signIdentity=$certificate" "-Pgorc.macos.signKeychain=$keychain"
