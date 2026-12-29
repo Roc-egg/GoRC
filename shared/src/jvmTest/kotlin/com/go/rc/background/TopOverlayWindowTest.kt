@@ -20,7 +20,7 @@ import java.util.concurrent.FutureTask
 import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 import kotlin.test.Test
-import kotlin.test.assertEquals
+import kotlin.test.fail
 import java.awt.Window as AwtWindow
 
 /**
@@ -51,22 +51,18 @@ class TopOverlayWindowTest {
         if (System.getProperty("gorc.engine.required") != "true") return println("跳过：要打开窗口，只在 CI 上跑")
         val app = thread { main() }
         try {
-            waitUntil { window?.isShowing == true }
+            waitUntil("主窗口出现") { window?.isShowing == true }
             val owner = onUi { window!!.bounds }
             val expected = Rectangle(owner.x + (owner.width - 300) / 2, owner.y, 300, 40)
-            val seen =
-                List(TIMES) {
-                    onUi { shown = true }
-                    waitUntil {
-                        onUi { overlayWindow()?.let(::repeatSystemEvents) }
-                        overlay() == expected
-                    }
-                    overlay().also {
-                        onUi { shown = false }
-                        waitUntil { overlay() == null }
-                    }
+            repeat(TIMES) {
+                onUi { shown = true }
+                waitUntil("第 ${it + 1} 次打开后在 $expected") {
+                    onUi { overlayWindow()?.let(::repeatSystemEvents) }
+                    overlay() == expected
                 }
-            assertEquals(List(TIMES) { expected }, seen)
+                onUi { shown = false }
+                waitUntil("关掉") { overlay() == null }
+            }
         } finally {
             onUi { open = false }
             app.join(10_000)
@@ -82,15 +78,23 @@ class TopOverlayWindowTest {
         overlay.dispatchEvent(ComponentEvent(overlay, ComponentEvent.COMPONENT_MOVED))
     }
 
-    private fun waitUntil(condition: () -> Boolean) {
+    private fun waitUntil(
+        what: String,
+        condition: () -> Boolean,
+    ) {
         val deadline = System.nanoTime() + TIMEOUT_NANOS
-        while (!condition() && System.nanoTime() < deadline) Thread.sleep(1)
+        while (!condition()) {
+            if (System.nanoTime() > deadline) fail("等不到：$what。现在 ${window?.let { overlay() }}")
+            Thread.sleep(1)
+        }
     }
 
     private fun <T> onUi(block: () -> T): T = FutureTask(block).also(SwingUtilities::invokeLater).get()
 
     private companion object {
         const val TIMES = 12
-        const val TIMEOUT_NANOS = 2_000_000_000L
+
+        /** CI 的机器慢，第一个窗口要好几秒才出来。 */
+        const val TIMEOUT_NANOS = 30_000_000_000L
     }
 }
