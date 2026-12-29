@@ -59,17 +59,15 @@
     <string name="settings_quality_title">画质</string>
     <string name="settings_max_fps">帧率上限</string>
     <string name="settings_fps_follow">跟随屏幕</string>
-    <string name="settings_codec">编码格式</string>
-    <string name="settings_codec_auto">自动</string>
     <string name="settings_network_title">网络</string>
     <string name="settings_signal_server">信令服务器</string>
     <string name="settings_signal_server_hint">留空则使用默认服务器。</string>
-    <string name="settings_signal_server_hint_required">此版本未内置服务器，请填写信令服务器地址（如 wss://signal.example.com）；只在局域网内使用可开启“仅局域网”。</string>
+    <string name="settings_signal_server_hint_required">有自己的服务器时填它的地址（如 wss://signal.example.com）；没有就从下面选公共服务器。只在局域网内使用时都不用填。</string>
     <string name="settings_relay_server">中继服务器（TURN）</string>
     <string name="settings_relay_server_hint">例如：turn:relay.example.com:3478</string>
     <string name="settings_relay_username">中继用户名</string>
     <string name="settings_relay_credential">中继密码</string>
-    <string name="settings_relay_server_hint_own">可只自建中继，继续使用官方信令服务器。</string>
+    <string name="settings_relay_server_hint_own">有自己的 TURN 服务器时填写：两边网络不能直连时，画面经它转发。留空则用信令服务器提供的。</string>
     <string name="settings_lan_only">仅局域网</string>
     <string name="settings_lan_only_hint">不连接任何服务器，只与同一局域网内的设备互连；除信任的设备外，连接仍需临时密码。</string>
     <string name="settings_force_relay">强制中继</string>
@@ -198,7 +196,7 @@
     <string name="home_remote_placeholder">设备码或局域网地址</string>
     <!-- 浏览器没有局域网设备列表，不说明的话首页只剩一个空输入框（docs/01 §8.1） -->
     <string name="home_web_hint_lan">浏览器不能自动发现设备，请输入对方首页显示的局域网地址</string>
-    <string name="home_web_hint_server">网页经 HTTPS 打开时不能连接局域网地址，请先在设置中填写信令服务器，再输入对方的设备码</string>
+    <string name="home_web_hint_server">网页经 HTTPS 打开时不能连接局域网地址，请先在设置中选择公共服务器或填写信令服务器，再输入对方的设备码</string>
     <string name="home_paste">粘贴</string>
     <string name="home_paste_empty">剪贴板里没有设备码或局域网地址</string>
     <string name="home_password_filled">已填入临时密码，点击“远程控制”即可连接</string>
@@ -292,7 +290,7 @@
     <string name="settings_autostart">开机后自动启动</string>
     <string name="settings_autostart_hint">登录系统后在后台打开 GoRC，不弹出窗口，随时可以远程连接这台电脑。</string>
     <string name="home_connect_relay_only">已打开“强制中继”，不能直连局域网设备。请输入对方的设备码，或到“设置 → 网络”里关掉它</string>
-    <string name="home_connect_no_relay">服务器没有提供中继，打开“强制中继”时无法连接</string>
+    <string name="home_connect_no_relay">没有可用的中继，打开“强制中继”时无法连接。请在“设置 → 网络”里填写中继服务器，或关掉它</string>
     <string name="settings_keep_running">关闭窗口后继续运行</string>
     <string name="settings_keep_running_hint">关闭窗口只是收起，别人仍可以连接这台电脑。关掉这项后，关闭窗口就会退出。</string>
     <string name="background_open">打开 Go远程</string>
@@ -300,4 +298,29 @@
     <string name="background_explained">Go远程 还在后台运行，可以继续被连接。点这个图标打开窗口，右键可以退出。</string>
     <string name="remote_fullscreen">全屏</string>
     <string name="remote_fullscreen_exit">退出全屏</string>
+    <string name="home_status_online_public">已连接公共服务器</string>
+    <string name="home_connect_peer_not_found">没有找到对方。请确认对方在线、设备码正确，并且两台设备选了同一个公共服务器</string>
+    <string name="home_connect_no_direct_path">找到了对方，但两边的网络不允许直接连接。可以换个网络（如手机热点）再试，或在“设置 → 网络”里填写中继服务器</string>
+    <string name="home_public_mismatch">对方用的是公共服务器 %1$s，本机没有选它，不在同一局域网时会连不上</string>
+    <string name="home_public_mismatch_own">对方用的是公共服务器 %1$s，本机用的是自己的信令服务器，不在同一局域网时会连不上</string>
+    <string name="home_public_use">使用这个服务器</string>
+    <string name="share_public_servers">公共服务器：%1$s</string>
+    <string name="settings_relay_server_malformed">地址格式不对，应为 turn:主机名:端口，例如 turn:relay.example.com:3478</string>
+    <string name="settings_relay_server_unsupported">客户端只支持 UDP 中继，请填 turn: 开头、不带 transport=tcp 的地址；TLS 与 TCP 中继只有网页版能用</string>
+    <string name="settings_public_title">公共服务器</string>
+    <string name="settings_public_hint">没有自己的服务器时，可以借用别人免费开放的公共服务器，让不在同一网络的两台设备找到对方。画面与操作只在两台设备之间直接传，不经过它们；它们看得到两边的 IP 地址，看不到设备码和内容。这些服务器不归 Go远程 管，可能变慢或停用；不选就不会连接。</string>
+    <string name="settings_public_check">检测</string>
+    <string name="settings_public_checking">检测中…</string>
+    <string name="settings_public_connecting">正在连接…</string>
+    <string name="settings_public_latency">%1$d 毫秒</string>
+    <string name="settings_public_unreachable">连不上</string>
+    <string name="settings_public_unused">已经有自己的信令服务器，现在不会连接公共服务器。</string>
+    <string name="settings_public_meeting">牵线服务器</string>
+    <string name="settings_public_meeting_hint">两台设备至少要选同一个，可以多选。</string>
+    <string name="settings_public_stun">公网地址查询（STUN）</string>
+    <string name="settings_public_stun_hint">用来查本机的公网地址，两边不必相同；选了几个时自动用最快的。</string>
+    <string name="settings_public_no_stun">没有选查询服务器，多半只能在局域网内连上。</string>
+    <string name="settings_public_region_china">中国</string>
+    <string name="settings_public_region_europe">欧洲</string>
+    <string name="settings_public_region_global">全球</string>
 </resources>

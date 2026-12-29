@@ -53,6 +53,7 @@ import gorc.shared.generated.resources.home_status_lan_only
 import gorc.shared.generated.resources.home_status_not_configured
 import gorc.shared.generated.resources.home_status_offline
 import gorc.shared.generated.resources.home_status_online
+import gorc.shared.generated.resources.home_status_online_public
 import gorc.shared.generated.resources.ic_chevron_right
 import gorc.shared.generated.resources.ic_link
 import gorc.shared.generated.resources.ic_monitor
@@ -86,6 +87,8 @@ internal fun AppShell(
     destination: Destination,
     onDestinationChange: (Destination) -> Unit,
     connection: ServerConnection,
+    /** 经第三方公共服务器牵线（ADR-040）：状态文字写明，不让人以为连的是自己的服务器。 */
+    publicServers: Boolean,
     windowControlsWidth: Dp,
     content: @Composable (Modifier) -> Unit,
 ) {
@@ -106,7 +109,7 @@ internal fun AppShell(
                     Box(modifier = Modifier.weight(1f)) { Brand() }
                     TopNavigation(destination, onDestinationChange)
                     Box(modifier = Modifier.weight(1f).padding(start = windowControlsWidth), contentAlignment = Alignment.CenterEnd) {
-                        ConnectionLabel(connection, onStatusClick)
+                        ConnectionLabel(connection, publicServers, onStatusClick)
                     }
                 }
                 content(
@@ -134,7 +137,7 @@ internal fun AppShell(
                             )
                         }
                     }
-                    ConnectionLabel(connection, onStatusClick)
+                    ConnectionLabel(connection, publicServers, onStatusClick)
                 }
                 // 软键盘弹出时收起底部导航，把高度留给正在填的输入框，否则导航会浮在键盘上面。
                 val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -163,11 +166,12 @@ private fun Brand() {
 @Composable
 private fun ConnectionLabel(
     connection: ServerConnection,
+    publicServers: Boolean,
     onClick: (() -> Unit)?,
 ) {
     val label =
         when (connection) {
-            ServerConnection.ONLINE -> Res.string.home_status_online
+            ServerConnection.ONLINE -> if (publicServers) Res.string.home_status_online_public else Res.string.home_status_online
             ServerConnection.CONNECTING -> Res.string.home_status_connecting
             ServerConnection.OFFLINE -> Res.string.home_status_offline
             ServerConnection.NOT_CONFIGURED -> Res.string.home_status_not_configured

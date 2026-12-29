@@ -86,7 +86,7 @@ internal class SignalConnectionClosedException(
  * 对方关闭连接后，Ktor 用 CancellationException 报告“已经关了”。原样往外抛，会被当成调用方自己被取消：协程不声不响地结束，
  * 不报错也不重连。真的被取消时照常抛出。
  */
-private suspend fun <T> closedAsFailure(block: suspend () -> T): T =
+internal suspend fun <T> closedAsFailure(block: suspend () -> T): T =
     try {
         block()
     } catch (e: CancellationException) {

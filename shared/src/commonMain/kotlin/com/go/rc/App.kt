@@ -31,6 +31,7 @@ import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.Approval
 import com.go.rc.core.session.handshake.HandshakeOutcome
 import com.go.rc.core.session.handshake.HandshakeStage
+import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
@@ -51,6 +52,7 @@ import com.go.rc.ui.home.HomeActions
 import com.go.rc.ui.home.HomeScreen
 import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.connectHint
+import com.go.rc.ui.home.publicMismatch
 import com.go.rc.ui.remote.RemoteScreen
 import com.go.rc.ui.remote.touchRemote
 import com.go.rc.ui.settings.AutoUnlockControls
@@ -68,6 +70,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
@@ -139,7 +142,7 @@ fun App(
         }
         // 设置读完后立即连接信令服务器；之后的改动停顿一会儿再生效。
         var signalApplied by remember { mutableStateOf(false) }
-        LaunchedEffect(services, settings.signalServer, settings.lanOnly, settingsLoaded) {
+        LaunchedEffect(services, settings.signalServer, settings.lanOnly, settings.publicMeeting, settings.publicStun, settingsLoaded) {
             if (!settingsLoaded) return@LaunchedEffect
             if (signalApplied) delay(SIGNAL_APPLY_DEBOUNCE_MILLIS)
             services.applySignalSettings(settings)
@@ -275,7 +278,7 @@ fun App(
                 }
 
                 LookupResult.Offline, LookupResult.TimedOut -> {
-                    ConnectStatus.PeerOffline
+                    if (localStatus.publicServers.isEmpty()) ConnectStatus.PeerOffline else ConnectStatus.PeerNotFound
                 }
 
                 LookupResult.NotConnected -> {
@@ -482,12 +485,13 @@ fun App(
         // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
         LaunchedEffect(activeSession) {
             val remote = activeSession ?: return@LaunchedEffect
-            val deviceId = remote.knownDeviceId() ?: return@LaunchedEffect
             val path =
                 remote.link
                     ?.state
+                    ?.onEach { if (it is LinkState.Connected) remote.everConnected = true }
                     ?.mapNotNull { (it as? LinkState.Connected)?.path }
                     ?.first() ?: return@LaunchedEffect
+            val deviceId = remote.knownDeviceId() ?: return@LaunchedEffect
             val peer = remote.secure.peer
             val name = peer.name.take(MAX_TRUSTED_NAME_LENGTH)
             recentConnections = services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
@@ -505,7 +509,13 @@ fun App(
             val remote = activeSession ?: return@LaunchedEffect
             val reason = remote.secure.ended.first { it != null }
             session = null
-            if (reason != CloseReason.LOCAL_HANGUP && reason != null) connectStatus = ConnectStatus.Ended(reason)
+            if (reason != CloseReason.LOCAL_HANGUP && reason != null) {
+                // 公共服务器只管牵线：找到了对方却从来没有连上，多半是两边的 NAT 打不通，告诉用户可以怎么办。
+                val blocked =
+                    reason == CloseReason.NETWORK_FAILED && !remote.everConnected && !services.hasRelay &&
+                        localStatus.publicServers.isNotEmpty() && remote.secure.peer.address is PeerAddress.Relay
+                connectStatus = if (blocked) ConnectStatus.NoDirectPath else ConnectStatus.Ended(reason)
+            }
         }
 
         // 本机正在被别人控制的提示。
@@ -558,6 +568,7 @@ fun App(
                         destination = destination,
                         onDestinationChange = { destination = it },
                         connection = localStatus.connection,
+                        publicServers = localStatus.publicServers.isNotEmpty(),
                         windowControlsWidth = if (controlledSession == null) environment.windowControlsWidth.dp else 0.dp,
                     ) { contentModifier ->
                         when (destination) {
@@ -600,6 +611,9 @@ fun App(
                                     onDismissTrust = services::dismissTrustOffer,
                                     onStopSharing =
                                         sharing?.let { { sharingProcess.send(SharingCommand.Stop) } },
+                                    mismatch =
+                                        publicMismatch(remoteDraft, settings) { settings = settings.toggleMeeting(it) }
+                                            .takeIf { services.publicServers != null },
                                 )
                             }
 
@@ -644,6 +658,8 @@ fun App(
                                         },
                                     autostart = environment.autostart,
                                     canKeepRunning = background != null,
+                                    platform = environment.platform,
+                                    publicServers = services.publicServers,
                                     updates =
                                         updates?.let { manager ->
                                             UpdateControls(updateState, onCheck = {
@@ -744,6 +760,9 @@ private class RemoteSession(
     val secure: SecureSession,
     val link: PeerLink?,
 ) {
+    /** 媒体连接建成过：之后再断是网络中断，从没建成过才可能是两边的网络打不通。 */
+    var everConnected = false
+
     /**
      * 对方的设备码：服务器认证过的、用户自己输入的，或信任记录里的。局域网设备自报的设备码未经认证（docs/03 §10），
      * 记下来以后可能连到别的机器，所以不用。

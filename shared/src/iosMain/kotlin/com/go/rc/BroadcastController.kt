@@ -152,5 +152,6 @@ private fun AppServices.sharingStatus(): Flow<SharingStatus> =
             peerName = session?.peer?.name,
             approval = approval?.let(SharingApproval::of),
             expecting = expecting,
+            publicServers = local.publicServers,
         )
     }.distinctUntilChanged()

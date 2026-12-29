@@ -49,13 +49,15 @@ import com.go.rc.AppSettings
 import com.go.rc.Autostart
 import com.go.rc.BuildInfo
 import com.go.rc.EngineStatus
+import com.go.rc.RelayAddress
 import com.go.rc.SelfTestResult
 import com.go.rc.ThemeMode
 import com.go.rc.controlled.PrivacyHost
-import com.go.rc.core.model.CodecPreference
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.data.TrustedController
+import com.go.rc.parseRelayAddress
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.ChoicePill
@@ -77,8 +79,6 @@ import gorc.shared.generated.resources.app_name
 import gorc.shared.generated.resources.settings_about_title
 import gorc.shared.generated.resources.settings_autostart
 import gorc.shared.generated.resources.settings_autostart_hint
-import gorc.shared.generated.resources.settings_codec
-import gorc.shared.generated.resources.settings_codec_auto
 import gorc.shared.generated.resources.settings_engine_unavailable
 import gorc.shared.generated.resources.settings_engine_version
 import gorc.shared.generated.resources.settings_force_relay
@@ -100,6 +100,8 @@ import gorc.shared.generated.resources.settings_relay_credential
 import gorc.shared.generated.resources.settings_relay_server
 import gorc.shared.generated.resources.settings_relay_server_hint
 import gorc.shared.generated.resources.settings_relay_server_hint_own
+import gorc.shared.generated.resources.settings_relay_server_malformed
+import gorc.shared.generated.resources.settings_relay_server_unsupported
 import gorc.shared.generated.resources.settings_relay_username
 import gorc.shared.generated.resources.settings_require_approval
 import gorc.shared.generated.resources.settings_require_approval_hint
@@ -151,6 +153,9 @@ internal fun SettingsScreen(
     /** 登录后自动启动；本机不支持时为 null，不显示。 */
     autostart: Autostart?,
     canKeepRunning: Boolean,
+    platform: DevicePlatform,
+    /** 第三方公共服务器（ADR-040）；本机用不了时为 null，不显示。 */
+    publicServers: PublicServerControls?,
     modifier: Modifier = Modifier,
 ) {
     val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
@@ -189,7 +194,7 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.NETWORK -> {
-                                NetworkSection(settings, onChange, canBeControlled = trustedControllers != null)
+                                NetworkSection(settings, onChange, canBeControlled = trustedControllers != null, platform, publicServers)
                             }
 
                             SettingsGroup.SECURITY -> {
@@ -467,17 +472,6 @@ private fun QualitySection(
                 }
             }
         }
-        OptionRow(stringResource(Res.string.settings_codec)) {
-            val names =
-                CodecPreference.entries.map {
-                    when (it) {
-                        CodecPreference.AUTO -> stringResource(Res.string.settings_codec_auto)
-                        CodecPreference.H265 -> "H.265"
-                        CodecPreference.H264 -> "H.264"
-                    }
-                }
-            Segmented(names, settings.codecPreference.ordinal, { onChange(settings.copy(codecPreference = CodecPreference.entries[it])) })
-        }
     }
 }
 
@@ -512,8 +506,10 @@ private fun NetworkSection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
     canBeControlled: Boolean,
+    platform: DevicePlatform,
+    publicServers: PublicServerControls?,
 ) {
-    // 官方域名未定时 gorc.defaultSignalServer 留空（ADR-020），“留空用默认服务器”的提示就不成立，改为要求填写。
+    // 只有自己打包、内置了地址的版本才有“默认服务器”（ADR-040）。
     val signalServerHint =
         if (BuildInfo.DEFAULT_SIGNAL_SERVER.isEmpty()) {
             Res.string.settings_signal_server_hint_required
@@ -529,12 +525,20 @@ private fun NetworkSection(
             enabled = !settings.lanOnly,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (publicServers != null) PublicServersOptions(settings, onChange, publicServers)
+        // 填错了地址不会报错，只是连接时没有中继可用，所以当场说明。
+        val relayHint =
+            when (parseRelayAddress(settings.relayServer, platform)) {
+                RelayAddress.Malformed -> Res.string.settings_relay_server_malformed
+                RelayAddress.Unsupported -> Res.string.settings_relay_server_unsupported
+                RelayAddress.None, is RelayAddress.Valid -> Res.string.settings_relay_server_hint_own
+            }
         LabeledField(
             value = settings.relayServer,
             onValueChange = { onChange(settings.copy(relayServer = it.trim())) },
             label = stringResource(Res.string.settings_relay_server),
             placeholder = stringResource(Res.string.settings_relay_server_hint),
-            hint = stringResource(Res.string.settings_relay_server_hint_own),
+            hint = stringResource(relayHint),
             enabled = !settings.lanOnly,
             modifier = Modifier.fillMaxWidth(),
         )

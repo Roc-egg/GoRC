@@ -5,6 +5,7 @@ import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.signal.LanAddress
+import com.go.rc.core.signal.PublicServers
 import com.go.rc.data.TrustedHost
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -21,11 +22,15 @@ data class AppSettings(
     val maxFps: Int = FrameRateLimit.DEFAULT,
     val codecPreference: CodecPreference = CodecPreference.AUTO,
     /**
-     * 自定义信令服务器地址；空串表示使用内置的官方公共服务器 [BuildInfo.DEFAULT_SIGNAL_SERVER]（ADR-020）。
-     * 内置地址也为空（官方域名未定）时，客户端没有可用的信令服务器，只能局域网直连。
+     * 自己的信令服务器地址；空串时用打包者内置的 [BuildInfo.DEFAULT_SIGNAL_SERVER]，它也为空就看有没有选公共服务器。
+     * 有自己的服务器时不连公共服务器（ADR-040）。
      */
     val signalServer: String = "",
-    /** 自定义 TURN 中继地址；空串表示使用信令服务器下发的中继。可以只自建中继、继续使用官方信令（ADR-020）。 */
+    /** 勾选的公共牵线服务器的 id（[PublicServers]，ADR-040）；默认一个都不选，不选就不连。 */
+    val publicMeeting: Set<String> = emptySet(),
+    /** 勾选的公共 STUN 服务器的 id。 */
+    val publicStun: Set<String> = emptySet(),
+    /** 自己的 TURN 中继地址（[parseRelayAddress]）；空串表示使用信令服务器下发的中继。可以只自建中继，牵线用公共服务器。 */
     val relayServer: String = "",
     /** 自建中继的长期凭据（coturn `user=` 配置）。 */
     val relayUsername: String = "",
@@ -57,6 +62,21 @@ data class AppSettings(
 ) {
     /** 所有连接都只走中继（docs/02 §5.2）；“仅局域网”不连服务器，也就没有中继。 */
     val relayOnly: Boolean get() = forceRelay && !lanOnly
+
+    /** 用哪些公共服务器；填了自己的信令服务器、或只用局域网时不用。 */
+    val usesPublicServers: Boolean
+        get() =
+            !lanOnly && signalServer.isBlank() && BuildInfo.DEFAULT_SIGNAL_SERVER.isBlank() &&
+                PublicServers.meeting(publicMeeting).isNotEmpty()
+
+    /** 选上或取消一个牵线服务器。选第一个时顺带选上推荐的 STUN：没有它查不到公网地址，用户多半想不到要另外选。 */
+    fun toggleMeeting(id: String): AppSettings {
+        val next = if (id in publicMeeting) publicMeeting - id else publicMeeting + id
+        val stun = if (publicMeeting.isEmpty() && publicStun.isEmpty()) PublicServers.suggestedStun else publicStun
+        return copy(publicMeeting = next, publicStun = stun)
+    }
+
+    fun toggleStun(id: String): AppSettings = copy(publicStun = if (id in publicStun) publicStun - id else publicStun + id)
 
     /** 在局域网里发布本机、接受直连。强制中继时停用：那等于把本机地址告诉局域网里的每个人。 */
     val acceptsLan: Boolean get() = lanDirect && !relayOnly

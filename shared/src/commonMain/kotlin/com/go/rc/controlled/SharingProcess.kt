@@ -54,12 +54,14 @@ data class SharingStatus(
     val approval: SharingApproval? = null,
     /** 扩展已经认下、等着重连过来的主控端的身份公钥。 */
     val expecting: String? = null,
+    val publicServers: Set<String> = emptySet(),
 ) {
     internal fun toLocalStatus(): LocalDeviceStatus =
         LocalDeviceStatus(
             deviceId = deviceId?.let(DeviceId::parse),
             connection = ServerConnection.entries.firstOrNull { it.name == connection } ?: ServerConnection.OFFLINE,
             lanAddress = lanAddress?.let(LanAddress::parse),
+            publicServers = publicServers,
         )
 }
 

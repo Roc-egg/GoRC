@@ -59,17 +59,15 @@
     <string name="settings_quality_title">Picture</string>
     <string name="settings_max_fps">Frame rate limit</string>
     <string name="settings_fps_follow">Match display</string>
-    <string name="settings_codec">Video codec</string>
-    <string name="settings_codec_auto">Auto</string>
     <string name="settings_network_title">Network</string>
     <string name="settings_signal_server">Signaling server</string>
     <string name="settings_signal_server_hint">Leave empty to use the default server.</string>
-    <string name="settings_signal_server_hint_required">This build has no built-in server. Enter a signaling server address (e.g. wss://signal.example.com), or turn on LAN only.</string>
+    <string name="settings_signal_server_hint_required">If you run your own server, enter its address (e.g. wss://signal.example.com). Otherwise pick public servers below. Neither is needed on a LAN.</string>
     <string name="settings_relay_server">Relay (TURN) server</string>
     <string name="settings_relay_server_hint">Example: turn:relay.example.com:3478</string>
     <string name="settings_relay_username">Relay username</string>
     <string name="settings_relay_credential">Relay password</string>
-    <string name="settings_relay_server_hint_own">You can host only your own relay and keep using the official signaling server.</string>
+    <string name="settings_relay_server_hint_own">Fill this in if you run your own TURN server. It forwards the picture when the two networks can’t connect directly. Leave empty to use the one from the signaling server.</string>
     <string name="settings_lan_only">LAN only</string>
     <string name="settings_lan_only_hint">Never contact a server. Only devices on this network can connect. Except for trusted devices, the temporary password is still required.</string>
     <string name="settings_force_relay">Always relay</string>
@@ -198,7 +196,7 @@
     <string name="home_remote_placeholder">Device ID or LAN address</string>
     <!-- 浏览器没有局域网设备列表，不说明的话首页只剩一个空输入框（docs/01 §8.1） -->
     <string name="home_web_hint_lan">Browsers can’t discover devices automatically. Enter the LAN address shown on the other device’s home screen.</string>
-    <string name="home_web_hint_server">Pages opened over HTTPS can’t reach LAN addresses. Add a signaling server in Settings, then enter the other device’s ID.</string>
+    <string name="home_web_hint_server">Pages opened over HTTPS can’t reach LAN addresses. Choose a public server or add a signaling server in Settings, then enter the other device’s ID.</string>
     <string name="home_paste">Paste</string>
     <string name="home_paste_empty">No device ID or LAN address on the clipboard</string>
     <string name="home_password_filled">Temporary password filled in. Click “Remote control” to connect.</string>
@@ -292,7 +290,7 @@
     <string name="settings_autostart">Open at login</string>
     <string name="settings_autostart_hint">Opens GoRC in the background after you log in, so you can connect to this computer at any time.</string>
     <string name="home_connect_relay_only">“Always relay” is on, so LAN devices can’t be reached directly. Enter the other side’s device code, or turn it off in Settings → Network.</string>
-    <string name="home_connect_no_relay">The server doesn’t offer a relay, so you can’t connect while “Always relay” is on.</string>
+    <string name="home_connect_no_relay">No relay is available, so you can’t connect while “Always relay” is on. Add a relay server in Settings → Network, or turn it off.</string>
     <string name="settings_keep_running">Keep running when the window is closed</string>
     <string name="settings_keep_running_hint">Closing the window only hides it; this computer can still be connected to. Turn this off to quit when the window is closed.</string>
     <string name="background_open">Open GoRC</string>
@@ -300,4 +298,29 @@
     <string name="background_explained">GoRC is still running in the background and can be connected to. Click this icon to open it, or right-click to quit.</string>
     <string name="remote_fullscreen">Full screen</string>
     <string name="remote_fullscreen_exit">Exit full screen</string>
+    <string name="home_status_online_public">Connected to public server</string>
+    <string name="home_connect_peer_not_found">Device not found. Check that it is online, that the device ID is right, and that both devices use the same public server.</string>
+    <string name="home_connect_no_direct_path">The device was found, but the two networks don’t allow a direct connection. Try another network (such as a phone hotspot), or add a relay server in Settings → Network.</string>
+    <string name="home_public_mismatch">The other device uses the public server %1$s, which isn’t selected here. You can only connect on the same LAN.</string>
+    <string name="home_public_mismatch_own">The other device uses the public server %1$s, but this device uses its own signaling server. You can only connect on the same LAN.</string>
+    <string name="home_public_use">Use this server</string>
+    <string name="share_public_servers">Public servers: %1$s</string>
+    <string name="settings_relay_server_malformed">Invalid address. Use turn:host:port, e.g. turn:relay.example.com:3478.</string>
+    <string name="settings_relay_server_unsupported">The apps support UDP relays only. Use an address that starts with turn: and has no transport=tcp. TLS and TCP relays work only in the web version.</string>
+    <string name="settings_public_title">Public servers</string>
+    <string name="settings_public_hint">Without a server of your own, you can borrow free public servers so that two devices on different networks can find each other. The picture and your input go directly between the two devices, never through these servers. They can see both IP addresses, but not the device IDs or any content. GoRC doesn’t run them; they may slow down or shut down. Nothing is contacted unless you select it.</string>
+    <string name="settings_public_check">Test</string>
+    <string name="settings_public_checking">Testing…</string>
+    <string name="settings_public_connecting">Connecting…</string>
+    <string name="settings_public_latency">%1$d ms</string>
+    <string name="settings_public_unreachable">Unreachable</string>
+    <string name="settings_public_unused">You have your own signaling server, so public servers aren’t used.</string>
+    <string name="settings_public_meeting">Meeting servers</string>
+    <string name="settings_public_meeting_hint">Both devices need at least one in common. You can select several.</string>
+    <string name="settings_public_stun">Public address lookup (STUN)</string>
+    <string name="settings_public_stun_hint">Finds this device’s public address. The two devices don’t have to match; with several selected, the fastest is used.</string>
+    <string name="settings_public_no_stun">No lookup server is selected, so connections will most likely work only on a LAN.</string>
+    <string name="settings_public_region_china">China</string>
+    <string name="settings_public_region_europe">Europe</string>
+    <string name="settings_public_region_global">Global</string>
 </resources>

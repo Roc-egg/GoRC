@@ -14,7 +14,7 @@ import com.go.rc.core.session.handshake.ApprovalRequest
 import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.core.session.handshake.PeerEnvelope
 import com.go.rc.core.session.handshake.PeerTransport
-import com.go.rc.core.signal.SignalClient
+import com.go.rc.core.signal.Rendezvous
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,9 +27,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** 握手消息经信令服务器 relay 收发（docs/03 §5.2）：服务器按已认证身份填写来源，[PeerEnvelope.from] 不可伪造。 */
+/**
+ * 握手消息经信令服务器 relay 收发（docs/03 §5.2）：服务器按已认证身份填写来源，[PeerEnvelope.from] 不可伪造。
+ * 经公共服务器时来源由消息签名的公钥算出（§5.4）。
+ */
 internal class SignalPeerTransport(
-    private val signal: SignalClient,
+    private val signal: Rendezvous,
 ) : PeerTransport {
     override suspend fun send(
         to: PeerAddress,

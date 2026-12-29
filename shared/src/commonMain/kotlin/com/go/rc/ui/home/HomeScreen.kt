@@ -169,6 +169,7 @@ internal fun HomeScreen(
     acceptsInput: Boolean = true,
     /** 不为 null 表示广播扩展正在共享（iOS 27 以下，ADR-032）：说明情况并提供停止。 */
     onStopSharing: (() -> Unit)? = null,
+    mismatch: PublicMismatch? = null,
 ) {
     BoxWithConstraints(modifier = modifier.verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
         val wide = maxWidth >= SplitWidth
@@ -197,7 +198,7 @@ internal fun HomeScreen(
             }
             val form: @Composable (FormTone) -> Unit = { tone ->
                 // 有本机卡片时进度显示在连线旁边，否则显示在输入框下。
-                RemoteForm(draft, clipboard, connectStatus, hint, tone, actions, large = wide, showProgress = !canBeControlled)
+                RemoteForm(draft, clipboard, connectStatus, hint, tone, actions, large = wide, showProgress = !canBeControlled, mismatch)
             }
             when {
                 canBeControlled && wide -> {

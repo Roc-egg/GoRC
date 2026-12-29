@@ -1,3 +1,4 @@
+import com.go.rc.buildlogic.useNativeEngineInJvmTests
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 
@@ -68,3 +69,6 @@ if (providers.gradleProperty("gorc.ohos").orNull != "true") {
         }
     }
 }
+
+// 公共服务器牵线的测试用真实的密码学原语（没有本机引擎时跳过）。
+useNativeEngineInJvmTests()

@@ -61,23 +61,23 @@ class SignalClient(
     private val config: SignalClientConfig = SignalClientConfig(),
     private val random: Random = Random.Default,
     private val nowMillis: () -> Long = ::currentTimeMillis,
-) {
+) : Rendezvous {
     private val log = Logger("signal")
 
     private val mutableState = MutableStateFlow<SignalState>(SignalState.Idle)
 
     /** 当前连接状态。 */
-    val state: StateFlow<SignalState> = mutableState.asStateFlow()
+    override val state: StateFlow<SignalState> = mutableState.asStateFlow()
 
     private val mutableDeviceId = MutableStateFlow<DeviceId?>(null)
 
     /** 本机在当前服务器上的设备码：在线时为服务器分配的值，离线时为上次记住的值，未知为 null。 */
-    val deviceId: StateFlow<DeviceId?> = mutableDeviceId.asStateFlow()
+    override val deviceId: StateFlow<DeviceId?> = mutableDeviceId.asStateFlow()
 
     private val mutableRelays = MutableSharedFlow<IncomingRelay>(extraBufferCapacity = 64)
 
     /** 收到的对端消息；没有收集者时直接丢弃（对端会按超时重试）。 */
-    val relays: SharedFlow<IncomingRelay> = mutableRelays.asSharedFlow()
+    override val relays: SharedFlow<IncomingRelay> = mutableRelays.asSharedFlow()
 
     private val mutableErrors = MutableSharedFlow<SignalMessage.Failure>(extraBufferCapacity = 16)
 
@@ -116,7 +116,7 @@ class SignalClient(
     }
 
     /** 断开并停止重连。 */
-    fun stop() {
+    override fun stop() {
         job?.cancel()
         job = null
         url = null
@@ -129,7 +129,7 @@ class SignalClient(
      * 查询 [target] 是否在线。没有连上服务器时立即返回 [LookupResult.NotConnected]；
      * 服务器在 [SignalClientConfig.lookupTimeoutMillis] 内没回复时返回 [LookupResult.TimedOut]。
      */
-    suspend fun lookup(target: DeviceId): LookupResult {
+    override suspend fun lookup(target: DeviceId): LookupResult {
         val session = active.load() ?: return LookupResult.NotConnected
         val requestId = newRequestId()
         val reply = session.register(requestId) ?: return LookupResult.NotConnected
@@ -146,7 +146,7 @@ class SignalClient(
      *
      * @throws IllegalArgumentException 消息编码后超过 64 KiB。
      */
-    suspend fun sendRelay(
+    override suspend fun sendRelay(
         to: DeviceId,
         message: PeerMessage,
     ): Boolean {

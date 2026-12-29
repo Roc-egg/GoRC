@@ -28,6 +28,8 @@ internal data class LocalDeviceStatus(
     val deviceId: DeviceId?,
     val connection: ServerConnection,
     val lanAddress: LanAddress? = null,
+    /** 经哪些公共服务器牵线（ADR-040），为它们的 id；用自己的服务器时为空。对方至少要选其中一个才找得到本机。 */
+    val publicServers: Set<String> = emptySet(),
 )
 
 /** 首页发起连接的进度与失败原因（docs/01 §7.2、§7.8）。 */
@@ -74,6 +76,12 @@ internal sealed interface ConnectStatus {
 
     /** 对方不在线，或服务器在 10 秒内没有回复。 */
     data object PeerOffline : ConnectStatus
+
+    /** 经公共服务器没有等到对方应答：对方不在线，或两边没有选同一个服务器，分不清是哪一种。 */
+    data object PeerNotFound : ConnectStatus
+
+    /** 经公共服务器找到了对方，但两边的网络打不通，又没有中继可用。 */
+    data object NoDirectPath : ConnectStatus
 
     /** 本机没有连上信令服务器。 */
     data object NotConnected : ConnectStatus

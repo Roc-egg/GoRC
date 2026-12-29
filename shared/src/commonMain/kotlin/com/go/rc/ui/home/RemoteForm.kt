@@ -77,10 +77,12 @@ import gorc.shared.generated.resources.home_connect_lan_unreachable
 import gorc.shared.generated.resources.home_connect_locked_out
 import gorc.shared.generated.resources.home_connect_negotiating
 import gorc.shared.generated.resources.home_connect_network_failed
+import gorc.shared.generated.resources.home_connect_no_direct_path
 import gorc.shared.generated.resources.home_connect_no_relay
 import gorc.shared.generated.resources.home_connect_no_response
 import gorc.shared.generated.resources.home_connect_not_allowed
 import gorc.shared.generated.resources.home_connect_not_connected
+import gorc.shared.generated.resources.home_connect_peer_not_found
 import gorc.shared.generated.resources.home_connect_peer_offline
 import gorc.shared.generated.resources.home_connect_protocol_unsupported
 import gorc.shared.generated.resources.home_connect_relay_only
@@ -93,6 +95,9 @@ import gorc.shared.generated.resources.home_connect_webrtc_disabled
 import gorc.shared.generated.resources.home_password_filled
 import gorc.shared.generated.resources.home_paste
 import gorc.shared.generated.resources.home_paste_empty
+import gorc.shared.generated.resources.home_public_mismatch
+import gorc.shared.generated.resources.home_public_mismatch_own
+import gorc.shared.generated.resources.home_public_use
 import gorc.shared.generated.resources.home_remote_ask_input
 import gorc.shared.generated.resources.home_remote_id_invalid
 import gorc.shared.generated.resources.home_remote_id_label
@@ -202,6 +207,8 @@ internal fun RemoteForm(
     actions: HomeActions,
     large: Boolean,
     showProgress: Boolean,
+    /** 粘贴的连接信息写明了对方用的公共服务器，而本机碰不上它（ADR-040）。 */
+    mismatch: PublicMismatch? = null,
 ) {
     var pasteEmpty by remember { mutableStateOf(false) }
     var askInput by remember { mutableStateOf(false) }
@@ -282,6 +289,7 @@ internal fun RemoteForm(
         draft.password != null -> FormHint(stringResource(Res.string.home_password_filled), onGradient)
         hint != null -> FormHint(stringResource(hint), onGradient)
     }
+    if (mismatch != null && !busy) MismatchNotice(mismatch, onGradient)
     Row(modifier = Modifier.padding(top = if (large) 16.dp else 11.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val height = if (large) 50.dp else 46.dp
         AppButton(
@@ -311,6 +319,31 @@ private fun FormHint(
         modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
         color = if (onGradient) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/** 对方用的公共服务器（[name]）本机没有选。[onUse] 为一键选上；本机用着自己的服务器时为 null，只说明。 */
+internal class PublicMismatch(
+    val name: String,
+    val onUse: (() -> Unit)?,
+)
+
+/** 不拦着连接：两台设备在同一局域网里时照样连得上。选不选由用户点，不替用户做主。 */
+@Composable
+private fun MismatchNotice(
+    mismatch: PublicMismatch,
+    onGradient: Boolean,
+) {
+    val text = if (mismatch.onUse != null) Res.string.home_public_mismatch else Res.string.home_public_mismatch_own
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = Modifier.weight(1f)) { FormHint(stringResource(text, mismatch.name), onGradient) }
+        if (mismatch.onUse != null) {
+            TextAction(
+                stringResource(Res.string.home_public_use),
+                onClick = mismatch.onUse,
+                color = if (onGradient) Color.White else MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
 }
 
 /** 失败原因。渐变上的红字看不清，改用白字，靠图标区分。读屏软件会主动念出来。 */
@@ -365,6 +398,10 @@ internal fun progressText(status: ConnectStatus): String? =
 internal fun errorText(status: ConnectStatus): String? =
     when (status) {
         ConnectStatus.PeerOffline -> stringResource(Res.string.home_connect_peer_offline)
+
+        ConnectStatus.PeerNotFound -> stringResource(Res.string.home_connect_peer_not_found)
+
+        ConnectStatus.NoDirectPath -> stringResource(Res.string.home_connect_no_direct_path)
 
         ConnectStatus.NotConnected -> stringResource(Res.string.home_connect_not_connected)
 

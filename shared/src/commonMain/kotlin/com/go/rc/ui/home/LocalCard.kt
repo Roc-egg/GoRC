@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.LocalDeviceStatus
 import com.go.rc.ServerConnection
 import com.go.rc.core.session.link.ClipboardAccess
+import com.go.rc.core.signal.PublicServers
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
@@ -54,6 +55,7 @@ import gorc.shared.generated.resources.ic_refresh
 import gorc.shared.generated.resources.share_device_id
 import gorc.shared.generated.resources.share_lan_address
 import gorc.shared.generated.resources.share_password
+import gorc.shared.generated.resources.share_public_servers
 import gorc.shared.generated.resources.share_title
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
@@ -214,10 +216,12 @@ private fun CopyConnectionButton(
             ?.let { stringResource(Res.string.share_device_id, it.formatted()) }
     val addressLine = status.lanAddress?.let { stringResource(Res.string.share_lan_address, it.toString()) }
     val passwordLine = stringResource(Res.string.share_password, temporaryPassword)
+    val publicNames = PublicServers.meeting(status.publicServers).joinToString(" / ") { it.name }
+    val publicLine = if (publicNames.isEmpty()) null else stringResource(Res.string.share_public_servers, publicNames)
     AppButton(
         text = stringResource(if (copied) Res.string.home_copied else Res.string.home_copy_connection),
         onClick = {
-            clipboard.writeText(ConnectionShareText.format(title, deviceIdLine, addressLine, passwordLine))
+            clipboard.writeText(ConnectionShareText.format(title, deviceIdLine, addressLine, passwordLine, publicLine))
             copied = true
         },
         tone = ButtonTone.ON_GRADIENT,

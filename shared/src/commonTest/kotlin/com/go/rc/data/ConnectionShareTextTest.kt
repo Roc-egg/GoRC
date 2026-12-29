@@ -45,6 +45,25 @@ class ConnectionShareTextTest {
         assertEquals(ConnectionShare(deviceId, LanAddress("192.168.1.10", 30000), "k7m2p9qx"), ConnectionShareText.parse(en))
     }
 
+    /** 公共服务器（ADR-040）：带不带换行都认得出，也不能让密码把后面的字吃进去。 */
+    @Test
+    fun readsWhichPublicServersTheOtherSideUses() {
+        val lines =
+            listOf(
+                "【Go远程】远程协助连接信息",
+                "设备码：${deviceId.formatted()}",
+                "局域网地址：192.168.1.10",
+                "临时密码：k7m2p9qx",
+                "公共服务器：EMQX / Eclipse Mosquitto",
+            )
+        val text = ConnectionShareText.format(lines[0], lines[1], lines[2], lines[3], lines[4])
+        val expected = ConnectionShare(deviceId, LanAddress("192.168.1.10"), "k7m2p9qx", setOf("emqx", "mosquitto"))
+        assertEquals(expected, ConnectionShareText.parse(text))
+        assertEquals(expected, ConnectionShareText.parse(text.replace("\n", "")))
+        val en = "Device ID: ${deviceId.formatted()}\nPublic servers: hivemq, 没听说过的\nTemporary password: k7m2p9qx"
+        assertEquals(ConnectionShare(deviceId, null, "k7m2p9qx", setOf("hivemq")), ConnectionShareText.parse(en))
+    }
+
     @Test
     fun ignoresTextWithoutTarget() {
         assertNull(ConnectionShareText.parse("临时密码：k7m2p9qx"))

@@ -43,9 +43,15 @@ import com.go.rc.core.signal.LanAdvertisement
 import com.go.rc.core.signal.LanDevice
 import com.go.rc.core.signal.LanNetwork
 import com.go.rc.core.signal.LookupResult
+import com.go.rc.core.signal.PublicMeetingServer
+import com.go.rc.core.signal.PublicServers
+import com.go.rc.core.signal.PublicSignalClient
+import com.go.rc.core.signal.PublicSignalConfig
+import com.go.rc.core.signal.PublicStunServer
 import com.go.rc.core.signal.SignalClient
 import com.go.rc.core.signal.SignalFailure
 import com.go.rc.core.signal.SignalState
+import com.go.rc.core.signal.SwitchingRendezvous
 import com.go.rc.core.signal.ktorSignalTransport
 import com.go.rc.core.signal.lanFingerprint
 import com.go.rc.core.signal.platformHttpClient
@@ -62,6 +68,7 @@ import com.go.rc.data.TrustedDevices
 import com.go.rc.data.TrustedDevicesRepository
 import com.go.rc.data.TrustedHost
 import com.go.rc.ui.remote.remoteCursorDrawing
+import com.go.rc.ui.settings.PublicServerControls
 import com.go.rc.update.AppVersion
 import com.go.rc.update.DeployedVersion
 import com.go.rc.update.GitHubReleases
@@ -80,9 +87,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -139,6 +149,12 @@ private sealed interface SignalMode {
 
     data class Enabled(
         val address: String,
+    ) : SignalMode
+
+    /** 用户勾选的公共服务器（ADR-040）。 */
+    data class Public(
+        val meeting: List<PublicMeetingServer>,
+        val stun: List<PublicStunServer>,
     ) : SignalMode
 }
 
@@ -200,7 +216,22 @@ internal class AppServices(
             }
         }
 
-    private val signal: SignalClient? =
+    private val signalMode = MutableStateFlow<SignalMode>(SignalMode.Pending)
+
+    /** 端到端加密握手的原语（docs/03 §3）；Web 端尚未实现、或原生引擎不可用时为 null，此时不能发起或接受连接。 */
+    private val crypto: CryptoProvider? =
+        try {
+            platformCryptoProvider()
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, e) { "握手原语不可用，远程连接功能关闭" }
+            null
+        }
+
+    /** 第三方公共服务器牵线（ADR-040）；要用握手原语加密消息，没有它时只能用自己的服务器。 */
+    private val publicSignal: PublicSignalClient? =
+        if (identity != null && transport != null && crypto != null) PublicSignalClient(crypto, identity, scope) else null
+
+    private val serverSignal: SignalClient? =
         if (identity != null && transport != null) {
             SignalClient(
                 transport = transport,
@@ -214,16 +245,8 @@ internal class AppServices(
             null
         }
 
-    private val signalMode = MutableStateFlow<SignalMode>(SignalMode.Pending)
-
-    /** 端到端加密握手的原语（docs/03 §3）；Web 端尚未实现、或原生引擎不可用时为 null，此时不能发起或接受连接。 */
-    private val crypto: CryptoProvider? =
-        try {
-            platformCryptoProvider()
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, e) { "握手原语不可用，远程连接功能关闭" }
-            null
-        }
+    /** 跨网络找到对方的途径：自己的服务器或公共服务器，同一时间只用一种。 */
+    private val signal: SwitchingRendezvous? = serverSignal?.let { SwitchingRendezvous(it, publicSignal, scope) }
 
     /** WebRTC 传输；原生引擎不可用、或浏览器的 WebRTC 被禁用时为 null，此时不能发起或接受连接。 */
     private val rtc: RtcEngine? =
@@ -290,6 +313,11 @@ internal class AppServices(
 
     /** 之后建立的连接只走中继；已经在进行的会话不变。 */
     private val relayOnly = MutableStateFlow(false)
+
+    /** 用户自己的中继（设置里的“中继服务器”），从下一次连接起生效。 */
+    private val ownRelay = MutableStateFlow<IceServerConfig?>(null)
+
+    private val stunSelector = StunSelector { url -> rtc?.let { measureStun(it, url) } }
 
     private val endpoint: ControlledEndpoint? =
         if (hub != null && crypto != null && localDevice != null && password != null && rtc != null) {
@@ -432,6 +460,22 @@ internal class AppServices(
                 }
             }
         }
+        signal?.let { client ->
+            // 选了几个 STUN 时先量好哪个最快：连接时才量会白等几秒。换了网络会重新连上服务器，跟着再量一遍。
+            if (environment.platform != DevicePlatform.WEB) {
+                scope.launch {
+                    client.state
+                        .map { (it as? SignalState.Online)?.iceServers?.stunUrls().orEmpty() }
+                        .distinctUntilChanged()
+                        .collectLatest { urls ->
+                            while (urls.size > 1) {
+                                stunSelector.refresh(urls)
+                                delay(STUN_REFRESH_MILLIS)
+                            }
+                        }
+                }
+            }
+        }
         endpoint?.let { controlled ->
             scope.launch {
                 controlled.start()
@@ -496,10 +540,27 @@ internal class AppServices(
         }
     }
 
-    private fun iceServers(): List<IceServerConfig> = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
+    private fun iceServers(): List<IceServerConfig> {
+        val given = (signal?.state?.value as? SignalState.Online)?.iceServers.orEmpty()
+        // 浏览器会同时问每一个 STUN，不用替它挑。
+        val servers = if (environment.platform == DevicePlatform.WEB) given else stunSelector.prefer(given)
+        return servers.withOwnRelay(ownRelay.value)
+    }
 
-    /** 服务器给了中继；“强制中继”没有它就连不上。 */
-    val hasRelay: Boolean get() = iceServers().any { server -> server.urls.any { it.startsWith("turn", ignoreCase = true) } }
+    /** 有中继可用：服务器给的，或用户自己填的；“强制中继”没有它就连不上。 */
+    val hasRelay: Boolean get() = iceServers().any { server -> server.urls.any { it.isRelayUrl } }
+
+    /** 设置页里公共服务器的状态与检测（ADR-040）；本机用不了时为 null，不显示。 */
+    val publicServers: PublicServerControls? =
+        if (signal != null && publicSignal != null) {
+            PublicServerControls(
+                links = signal.publicLinks,
+                probeMeeting = { withContext(Dispatchers.Default) { publicSignal.probe(it) } },
+                probeStun = { server -> withContext(Dispatchers.Default) { rtc?.let { measureStun(it, server.url) } } },
+            )
+        } else {
+            null
+        }
 
     /** “刷新”临时密码：旧密码立即作废。 */
     fun refreshTemporaryPassword() {
@@ -629,6 +690,7 @@ internal class AppServices(
     fun applySecuritySettings(settings: AppSettings) {
         requireApproval.value = settings.requireApproval
         relayOnly.value = settings.relayOnly
+        ownRelay.value = settings.ownRelay(environment.platform)
         privacy?.applySettings(settings)
     }
 
@@ -644,17 +706,19 @@ internal class AppServices(
         }.stateIn(scope, SharingStarted.Eagerly, LocalDeviceStatus(deviceId = null, connection = ServerConnection.OFFLINE))
 
     /**
-     * 按设置连接信令服务器：地址取设置里的 signalServer，空则用内置的 [BuildInfo.DEFAULT_SIGNAL_SERVER]（ADR-020）；
-     * 两者都空或开启“仅局域网”时断开。设置没变时什么也不做。
+     * 按设置决定跨网络时怎么找到对方：自己的信令服务器优先（设置里的 signalServer，空则用打包者内置的
+     * [BuildInfo.DEFAULT_SIGNAL_SERVER]），没有就用勾选的公共服务器（ADR-040）；都没有或开启“仅局域网”时断开。
+     * 设置没变时什么也不做。
      */
     fun applySignalSettings(settings: AppSettings) {
         val address = settings.signalServer.trim().ifEmpty { BuildInfo.DEFAULT_SIGNAL_SERVER.trim() }
         val mode =
             when {
                 settings.lanOnly -> SignalMode.LanOnly
-                address.isEmpty() -> SignalMode.NotConfigured
-                signal == null -> SignalMode.NoIdentity
-                else -> SignalMode.Enabled(address)
+                address.isEmpty() && !settings.usesPublicServers -> SignalMode.NotConfigured
+                signal == null || (address.isEmpty() && publicSignal == null) -> SignalMode.NoIdentity
+                address.isNotEmpty() -> SignalMode.Enabled(address)
+                else -> SignalMode.Public(PublicServers.meeting(settings.publicMeeting), PublicServers.stun(settings.publicStun))
             }
         if (mode == signalMode.value) return
         signalMode.value = mode
@@ -664,7 +728,25 @@ internal class AppServices(
 
     private fun connectSignal() {
         val mode = signalMode.value
-        if (mode is SignalMode.Enabled && !sharingElsewhere) signal?.start(mode.address) else signal?.stop()
+        when {
+            sharingElsewhere -> {
+                signal?.stop()
+            }
+
+            mode is SignalMode.Enabled -> {
+                signal?.useServer(mode.address)
+            }
+
+            mode is SignalMode.Public -> {
+                signal?.usePublic(
+                    PublicSignalConfig(mode.meeting, mode.stun, acceptsConnections = endpoint != null),
+                )
+            }
+
+            else -> {
+                signal?.stop()
+            }
+        }
     }
 
     /**
@@ -916,6 +998,7 @@ internal class AppServices(
         lanNetwork?.close()
         password?.close()
         signal?.stop()
+        publicSignal?.close()
         scope.cancel()
         transport?.close()
         fileLog?.let(Log::removeSink)
@@ -971,7 +1054,7 @@ internal class AppServices(
                 LocalDeviceStatus(deviceId = null, connection = ServerConnection.LAN_ONLY)
             }
 
-            is SignalMode.Enabled -> {
+            is SignalMode.Enabled, is SignalMode.Public -> {
                 val connection =
                     when (state) {
                         SignalState.Idle, is SignalState.Connecting, SignalState.Authenticating -> {
@@ -990,12 +1073,14 @@ internal class AppServices(
                             if (state.cause is SignalFailure.InvalidUrl) ServerConnection.INVALID_ADDRESS else ServerConnection.OFFLINE
                         }
                     }
-                LocalDeviceStatus(deviceId, connection)
+                val public = (mode as? SignalMode.Public)?.meeting.orEmpty()
+                LocalDeviceStatus(deviceId, connection, publicServers = public.map { it.id }.toSet())
             }
         }
 
     private companion object {
         const val LOG_TAG = "app"
         const val LAN_ADDRESS_REFRESH_MILLIS = 15_000L
+        const val STUN_REFRESH_MILLIS = 600_000L
     }
 }
