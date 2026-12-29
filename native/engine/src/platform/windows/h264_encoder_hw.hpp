@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "platform/windows/win_common.hpp"
 #include "video/video_pipeline.hpp"
@@ -53,6 +54,9 @@ public:
 
     /** 编码中更改目标码率，下一帧生效；不支持时返回 false，调用方按新码率重建。 */
     bool setBitrate(int bitrateKbps);
+
+    /** 驱动给编码器起的名称，如“NVIDIA H.264 Encoder MFT”。 */
+    std::string name() const;
 
     /** 停止：返回后不再调用 sink。最多等几秒，正常情况下几十毫秒。 */
     void stop();

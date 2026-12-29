@@ -971,6 +971,7 @@ void Peer::requestSourceKeyframe() {
 }
 
 void Peer::sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe) {
+    encodeLatency_.record(clock::secondsToMicros(timestampSeconds));
     std::shared_ptr<rtc::Track> track;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1061,6 +1062,7 @@ int Peer::stopVideoReceiver() {
 
 void Peer::onVideoFrame(rtc::binary &&frame, int64_t captureMicros) {
     receiverCounters_->framesReceived.fetch_add(1, std::memory_order_relaxed);
+    receiverCounters_->bytesReceived.fetch_add(frame.size(), std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(mutex_);
     if (renderer_) renderer_->submit(std::move(frame), captureMicros);
 }
@@ -1073,6 +1075,22 @@ void Peer::videoLatency(gorc_video_latency &out) {
     out.samples = count;
     out.p50_us = p50;
     out.p95_us = p95;
+}
+
+Peer::VideoDetails Peer::videoDetails() {
+    VideoDetails details;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (source_) details.encoder = source_->state().encoder;
+    }
+    int count = 0;
+    int64_t p50 = 0;
+    int64_t p95 = 0;
+    encodeLatency_.percentiles(count, p50, p95);
+    if (count > 0) details.encoderMicros = static_cast<int>(std::clamp<int64_t>(p50, 0, 10'000'000));
+    details.decoder = receiverCounters_->decoder();
+    details.bytesReceived = receiverCounters_->bytesReceived.load();
+    return details;
 }
 
 void Peer::videoStats(gorc_video_stats &out) {

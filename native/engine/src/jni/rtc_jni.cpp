@@ -312,6 +312,30 @@ jint videoLatency(JNIEnv *env, jclass, jlong handle, jlongArray out) {
     return GORC_OK;
 }
 
+// 编解码细节：out = encoder_kind, encoder_us, decoder_kind, bytes_received；names = 编码器、解码器名称的 UTF-8 字节
+// （理由同 displayList：NewStringUTF 要的是“修改版 UTF-8”）。
+jint videoDetails(JNIEnv *env, jclass, jlong handle, jlongArray out, jobjectArray names) {
+    if (out == nullptr || env->GetArrayLength(out) < 4 || names == nullptr || env->GetArrayLength(names) < 2) {
+        return GORC_ERR_INVALID_ARGUMENT;
+    }
+    gorc_video_details details{};
+    const int result = gorc_video_get_details(fromHandle(handle)->peer, &details);
+    if (result != GORC_OK) return result;
+    const jlong values[] = {details.encoder_kind, details.encoder_us, details.decoder_kind,
+                            static_cast<jlong>(details.bytes_received)};
+    env->SetLongArrayRegion(out, 0, 4, values);
+    const char *texts[] = {details.encoder_name, details.decoder_name};
+    for (jsize i = 0; i < 2; ++i) {
+        const auto length = static_cast<jsize>(std::strlen(texts[i]));
+        jbyteArray bytes = env->NewByteArray(length);
+        if (bytes == nullptr) return GORC_ERR_INTERNAL;
+        env->SetByteArrayRegion(bytes, 0, length, reinterpret_cast<const jbyte *>(texts[i]));
+        env->SetObjectArrayElement(names, i, bytes);
+        env->DeleteLocalRef(bytes);
+    }
+    return GORC_OK;
+}
+
 // 网络状况（docs/04 §4）：out = available_kbps, rtt_ms, loss_permille。
 jint networkState(JNIEnv *env, jclass, jlong handle, jintArray out) {
     if (out == nullptr || env->GetArrayLength(out) < 3) return GORC_ERR_INVALID_ARGUMENT;
@@ -499,6 +523,8 @@ jint inputText(JNIEnv *env, jclass, jbyteArray utf8) {
 
 jint inputReset(JNIEnv *, jclass) { return gorc_input_reset(); }
 
+jint inputObstacle(JNIEnv *, jclass) { return gorc_input_obstacle(); }
+
 #define GORC_NATIVE(name, signature) \
     { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
 
@@ -521,6 +547,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(videoReceiverStop, "(J)I"),
     GORC_NATIVE(videoStats, "(J[J)I"),
     GORC_NATIVE(videoLatency, "(J[J)I"),
+    GORC_NATIVE(videoDetails, "(J[J[[B)I"),
     GORC_NATIVE(networkState, "(J[I)I"),
     GORC_NATIVE(clockNowMicros, "()J"),
     GORC_NATIVE(videoSenderSetTarget, "(JIII)I"),
@@ -549,6 +576,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(inputKey, "(IZI)I"),
     GORC_NATIVE(inputText, "([B)I"),
     GORC_NATIVE(inputReset, "()I"),
+    GORC_NATIVE(inputObstacle, "()I"),
 };
 
 #undef GORC_NATIVE

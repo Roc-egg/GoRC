@@ -151,4 +151,33 @@ class MessageJsonTest {
         val ids = DataChannelSpec.entries.map { it.streamId }
         assertEquals(ids.size, ids.toSet().size)
     }
+
+    /** 只有帧率是必有的：旧系统说不出编码器、主控端不回反馈时没有带宽。 */
+    @Test
+    fun streamStatsKeepsOptionalFieldsOptional() {
+        val full =
+            ControlMessage.StreamStats(
+                5,
+                encodeMicros = 4100,
+                hardware = true,
+                encoder = "NVENC",
+                availableKbps = 80_000,
+                lossPermille = 2,
+            )
+        assertEquals(
+            """{"type":"stream-stats","encodedFps":5,"encodeMicros":4100,"hardware":true,"encoder":"NVENC","availableKbps":80000,"lossPermille":2}""",
+            ProtocolJson.encodeToString(ControlMessage.serializer(), full),
+        )
+        val bare = ProtocolJson.decodeFromString(ControlMessage.serializer(), """{"type":"stream-stats","encodedFps":0,"later":1}""")
+        assertEquals(ControlMessage.StreamStats(0), bare)
+    }
+
+    @Test
+    fun inputStateNames() {
+        val names = listOf("none", "elevated-window", "secure-desktop", "unresponsive")
+        assertEquals(
+            names.map { """{"type":"input-state","obstacle":"$it"}""" },
+            InputObstacle.entries.map { ProtocolJson.encodeToString(ControlMessage.serializer(), ControlMessage.InputState(it)) },
+        )
+    }
 }

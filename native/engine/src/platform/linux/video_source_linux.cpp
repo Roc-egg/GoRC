@@ -143,6 +143,7 @@ protected:
         }
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = encoder_ ? gst::describeCodec(encoder_->name()) : CodecInfo{};
     }
 
     SenderOptions options_;

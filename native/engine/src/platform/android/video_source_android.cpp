@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "platform/android/codec_info_android.hpp"
 #include "platform/android/screen_capture_jni.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
@@ -286,8 +287,9 @@ private:
             return false;
         }
         attached_ = true;
+        encoderInfo_ = platform::describeCodec(codec_);
         publishState();
-        log::info(kTag, "H.264 编码器已创建（" + std::to_string(width_) + "×" + std::to_string(height_) + "，" +
+        log::info(kTag, "H.264 编码器已创建（" + encoderInfo_.name + "，" + std::to_string(width_) + "×" + std::to_string(height_) + "，" +
                             std::to_string(options_.fps) + " fps，" + std::to_string(options_.bitrateKbps) + " kbps）");
         return true;
     }
@@ -335,12 +337,14 @@ private:
         state_.height = height_;
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = encoderInfo_;
     }
 
     // start 之后只在采集线程上访问；stop 在线程结束后访问。
     SenderOptions options_;
     platform::ScreenGeometry geometry_;
     AMediaCodec *codec_ = nullptr;
+    CodecInfo encoderInfo_;
     ANativeWindow *window_ = nullptr;
     bool attached_ = false;
     int width_ = 0;

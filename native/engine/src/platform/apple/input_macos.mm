@@ -389,6 +389,9 @@ int pointer(int x, int y, int buttons) { return injector().pointer(x, y, buttons
 
 int setDisplay(int64_t displayId) { return injector().setDisplay(displayId); }
 
+// 缺授权由 permission 报告；授权之后没有 Windows 那样悄悄丢弃的情况。
+int obstacle() { return GORC_INPUT_OBSTACLE_NONE; }
+
 int wheel(int deltaX, int deltaY) { return injector().wheel(deltaX, deltaY); }
 
 int key(int usage, bool pressed, int modifiers) { return injector().key(usage, pressed, modifiers); }

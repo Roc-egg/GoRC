@@ -66,6 +66,7 @@ class BrowserRtcPeer internal constructor(
     private var stream: JsAny? = null
     private var videoElement: JsAny? = null
     private var stats = VideoStats()
+    private var details = VideoDetails()
     private var path: ConnectionPath? = null
 
     init {
@@ -156,6 +157,8 @@ class BrowserRtcPeer internal constructor(
 
     override fun videoStats(): VideoStats = stats
 
+    override fun videoDetails(): VideoDetails = details
+
     /** 浏览器的采集时刻换算（requestVideoFrameCallback 的 captureTime）还没有接入，统计里不显示延迟。 */
     override fun videoLatency(): VideoLatency? = null
 
@@ -195,6 +198,14 @@ class BrowserRtcPeer internal constructor(
                 framesDropped = jsNumber(report, "framesDropped").toLong(),
                 width = jsNumber(report, "width").toInt(),
                 height = jsNumber(report, "height").toInt(),
+            )
+        // 浏览器出于隐私考虑多半不给解码器的情况，没有就不显示。
+        val hardware = jsString(report, "hardware").toBooleanStrictOrNull()
+        val name = jsString(report, "decoder")
+        details =
+            VideoDetails(
+                decoder = if (hardware == null && name.isEmpty()) null else CodecDetails(hardware, name),
+                bytesReceived = jsNumber(report, "bytesReceived").toLong(),
             )
         val newPath =
             when (jsString(report, "candidateType")) {
@@ -397,7 +408,7 @@ private fun jsSetSource(
 private fun jsVideoStats(pc: JsAny): Promise<JsAny> =
     js(
         """pc.getStats().then((report) => {
-        const out = { framesReceived: 0, framesDecoded: 0, framesDropped: 0, width: 0, height: 0, candidateType: '' };
+        const out = { framesReceived: 0, framesDecoded: 0, framesDropped: 0, width: 0, height: 0, candidateType: '', bytesReceived: 0, decoder: '', hardware: '' };
         let pairId = null;
         report.forEach((s) => {
             if (s.type === 'inbound-rtp' && s.kind === 'video') {
@@ -406,6 +417,9 @@ private fun jsVideoStats(pc: JsAny): Promise<JsAny> =
                 out.framesDropped = s.framesDropped || 0;
                 out.width = s.frameWidth || 0;
                 out.height = s.frameHeight || 0;
+                out.bytesReceived = s.bytesReceived || 0;
+                out.decoder = s.decoderImplementation || '';
+                if (typeof s.powerEfficientDecoder === 'boolean') out.hardware = String(s.powerEfficientDecoder);
             }
             if (s.type === 'transport' && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId;
         });

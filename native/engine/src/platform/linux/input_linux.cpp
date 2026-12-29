@@ -437,5 +437,6 @@ int key(int usage, bool pressed, int) { return injector().key(usage, pressed); }
 int text(const char *utf8) { return injector().text(utf8); }
 int reset() { return injector().reset(); }
 int setDisplay(int64_t displayId) { return injector().setDisplay(displayId); }
+int obstacle() { return GORC_INPUT_OBSTACLE_NONE; }
 
 }  // namespace gorc::input

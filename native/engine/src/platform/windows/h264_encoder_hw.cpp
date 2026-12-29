@@ -245,6 +245,8 @@ public:
         return true;
     }
 
+    const std::string &name() const { return name_; }
+
     std::string failureText() {
         std::lock_guard<std::mutex> lock(mutex_);
         return failure_;
@@ -757,6 +759,8 @@ bool H264EncoderHw::encode(double timestampSeconds, bool forceKeyframe) {
 }
 
 bool H264EncoderHw::setBitrate(int bitrateKbps) { return session_ && session_->setBitrate(bitrateKbps); }
+
+std::string H264EncoderHw::name() const { return session_ ? session_->name() : std::string(); }
 
 void H264EncoderHw::stop() {
     if (!session_) return;

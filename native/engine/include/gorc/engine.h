@@ -559,6 +559,18 @@ GORC_API int gorc_video_sender_select_display(gorc_peer *peer, int64_t display_i
  */
 GORC_API int gorc_input_set_display(int64_t display_id);
 
+/* 注入的键鼠眼下为什么不起作用（gorc_input_obstacle）。 */
+#define GORC_INPUT_OBSTACLE_NONE 0
+#define GORC_INPUT_OBSTACLE_ELEVATED_WINDOW 1 /* 前台窗口的权限比本进程高（以管理员身份运行） */
+#define GORC_INPUT_OBSTACLE_SECURE_DESKTOP 2  /* 锁屏、UAC 确认等系统的安全桌面 */
+#define GORC_INPUT_OBSTACLE_UNRESPONSIVE 3    /* 注入了移动，光标却没有动，原因不明（例如被安全软件拦下） */
+
+/**
+ * 注入的键鼠眼下起不起作用，返回 GORC_INPUT_OBSTACLE_*。Windows 拦下注入时不报错，gorc_input_pointer 等照样返回成功，
+ * 所以要单独查；会话期间约每秒查一次。只有 Windows 会返回 NONE 以外的值；不能注入的平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_input_obstacle(void);
+
 /* ==================================================================================================
  * 光标分离（被控端，docs/04 §7；gorc-cursor 与 gorc-aux 光标形状，docs/03 §9.3、§9.4）
  *
@@ -618,6 +630,26 @@ typedef struct gorc_video_latency {
 
 /** 主控端：最近 2 秒的“呈现 − 采集”分位数。 */
 GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out);
+
+/** 编码或解码由谁完成。 */
+#define GORC_CODEC_UNKNOWN 0 /* 还没有建好，或系统不说明 */
+#define GORC_CODEC_HARDWARE 1
+#define GORC_CODEC_SOFTWARE 2
+
+/** 编解码器名称的缓冲大小（含结尾 0）；过长时截断到完整的 UTF-8 字符。 */
+#define GORC_CODEC_NAME_LENGTH 96
+
+/** 统计面板用的编解码细节：encoder_ 开头的只有被控端推流时有，其余只有主控端接收时有。 */
+typedef struct gorc_video_details {
+    int encoder_kind; /* GORC_CODEC_* */
+    char encoder_name[GORC_CODEC_NAME_LENGTH];
+    int encoder_us; /* 最近 2 秒每帧“采集 → 编码完成”的中位数（微秒）；没有样本为 0 */
+    int decoder_kind;
+    char decoder_name[GORC_CODEC_NAME_LENGTH];
+    uint64_t bytes_received; /* 收到的视频码流，不含包头与重传；与 frames_received 同时开始累计 */
+} gorc_video_details;
+
+GORC_API int gorc_video_get_details(gorc_peer *peer, gorc_video_details *out);
 
 /* ==================================================================================================
  * 网络状况（被控端，docs/04 §4）

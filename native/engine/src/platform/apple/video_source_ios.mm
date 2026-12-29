@@ -384,6 +384,7 @@ private:
         next.height = encoder_ != nullptr ? encoder_->height() : 0;
         next.fps = options_.fps;
         next.bitrateKbps = options_.bitrateKbps;
+        if (encoder_ != nullptr) next.encoder = encoder_->info();
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_ = next;
     }

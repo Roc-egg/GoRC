@@ -6,6 +6,8 @@
 #include <memory>
 #include <string>
 
+#include "video/video_pipeline.hpp"
+
 namespace gorc::gst {
 
 /** 第一次调用时初始化 GStreamer；失败（缺少库、插件注册表坏了）返回 false，视频接口按“不支持”处理。 */
@@ -42,5 +44,11 @@ bool mutableWhilePlaying(GstElement *element, const char *property);
 
 /** 总线上有没有错误；有则返回说明（元件名与信息，不含画面内容）。 */
 std::string takeError(GstBus *bus);
+
+/** 元素名对应的编解码方式：va、nv 开头的插件用显卡，其余（x264、openh264、libav）是软件。 */
+inline video::CodecInfo describeCodec(const std::string &element) {
+    const bool hardware = element.rfind("va", 0) == 0 || element.rfind("nv", 0) == 0;
+    return {hardware ? video::CodecKind::Hardware : video::CodecKind::Software, element};
+}
 
 }  // namespace gorc::gst

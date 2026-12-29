@@ -425,6 +425,7 @@ private:
         const int prepared = prepareOutput(encodedWidth_, encodedHeight_);
         if (prepared == GORC_ERR_NOT_SUPPORTED) return false;
         if (prepared != GORC_OK) duplication_.Reset();  // 转换资源建不起来：走重开流程，整体重建
+        publishState();  // 可能换成了软件编码
         dirty_ = hasImage_;
         return true;
     }
@@ -478,6 +479,7 @@ private:
         state_.height = encodedHeight_;
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = hardware_ ? CodecInfo{CodecKind::Hardware, hardware_->name()} : CodecInfo{CodecKind::Software, "Media Foundation"};
     }
 
     void releaseCapture() {
@@ -578,6 +580,7 @@ private:
                 const int prepared = prepareOutput(encodedWidth_, encodedHeight_);
                 if (prepared == GORC_ERR_NOT_SUPPORTED) return EncodeResult::Unavailable;
                 if (prepared != GORC_OK) duplication_.Reset();
+                publishState();
                 return EncodeResult::Retry;
             }
         }
@@ -795,6 +798,7 @@ private:
         state_.height = height_;
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = CodecInfo{CodecKind::Software, "Media Foundation"};
     }
 
     SenderOptions options_;  // 只在采集线程上访问

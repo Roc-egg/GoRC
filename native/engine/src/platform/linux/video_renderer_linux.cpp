@@ -300,6 +300,7 @@ private:
             if (i != decoderIndex_ || !announced_) log::info(kTag, std::string("H.264 解码器：") + kDecoders[i].element);
             decoderIndex_ = i;
             announced_ = true;
+            counters_->setDecoder(gst::describeCodec(kDecoders[i].element));
             return true;
         }
         log::warn(kTag, "没有能用的 H.264 解码器：请安装 gstreamer1.0-libav");

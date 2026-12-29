@@ -1,5 +1,7 @@
 package com.go.rc.core.rtc
 
+import com.go.rc.core.engine.CODEC_HARDWARE
+import com.go.rc.core.engine.CODEC_SOFTWARE
 import com.go.rc.core.engine.EngineChannelSpec
 import com.go.rc.core.engine.EngineCursor
 import com.go.rc.core.engine.EngineException
@@ -18,6 +20,9 @@ import com.go.rc.core.engine.GORC_ERR_NOT_SUPPORTED
 import com.go.rc.core.engine.GORC_ERR_PERMISSION_DENIED
 import com.go.rc.core.engine.ICE_POLICY_ALL
 import com.go.rc.core.engine.ICE_POLICY_RELAY
+import com.go.rc.core.engine.INPUT_OBSTACLE_ELEVATED_WINDOW
+import com.go.rc.core.engine.INPUT_OBSTACLE_SECURE_DESKTOP
+import com.go.rc.core.engine.INPUT_OBSTACLE_UNRESPONSIVE
 import com.go.rc.core.engine.PATH_LAN_DIRECT
 import com.go.rc.core.engine.PATH_P2P
 import com.go.rc.core.engine.PATH_RELAY
@@ -30,6 +35,7 @@ import com.go.rc.core.log.Logger
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.protocol.ChannelFormat
 import com.go.rc.core.protocol.DataChannelSpec
+import com.go.rc.core.protocol.InputObstacle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -191,6 +197,14 @@ private class NativeInputInjector(
     }
 
     override fun setDisplay(displayId: Long): Boolean = input.setDisplay(displayId) == 0
+
+    override fun obstacle(): InputObstacle =
+        when (input.obstacle()) {
+            INPUT_OBSTACLE_ELEVATED_WINDOW -> InputObstacle.ELEVATED_WINDOW
+            INPUT_OBSTACLE_SECURE_DESKTOP -> InputObstacle.SECURE_DESKTOP
+            INPUT_OBSTACLE_UNRESPONSIVE -> InputObstacle.UNRESPONSIVE
+            else -> InputObstacle.NONE
+        }
 }
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -369,6 +383,35 @@ private class NativeRtcPeer(
             height = stats.height,
         )
     }
+
+    override fun videoDetails(): VideoDetails {
+        if (closed.load()) return VideoDetails()
+        val details =
+            try {
+                peer.videoDetails()
+            } catch (_: IllegalStateException) {
+                return VideoDetails()
+            } catch (error: EngineException) {
+                log.w(error) { "读取编解码细节失败" }
+                return VideoDetails()
+            }
+        return VideoDetails(
+            encoder = codecDetails(details.encoderKind, details.encoderName),
+            encodeMicros = details.encoderMicros.takeIf { it > 0 },
+            decoder = codecDetails(details.decoderKind, details.decoderName),
+            bytesReceived = details.bytesReceived,
+        )
+    }
+
+    private fun codecDetails(
+        kind: Int,
+        name: String,
+    ): CodecDetails? =
+        when (kind) {
+            CODEC_HARDWARE -> CodecDetails(hardware = true, name)
+            CODEC_SOFTWARE -> CodecDetails(hardware = false, name)
+            else -> if (name.isEmpty()) null else CodecDetails(hardware = null, name)
+        }
 
     override fun videoLatency(): VideoLatency? {
         if (closed.load()) return null

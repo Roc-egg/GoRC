@@ -542,6 +542,7 @@ void ScreenSource::publishState() {
     state_.height = encoder_ ? encoder_->height() : captureHeight_;
     state_.fps = options_.fps;
     state_.bitrateKbps = options_.bitrateKbps;
+    state_.encoder = encoder_ ? encoder_->info() : CodecInfo{};
 }
 
 void ScreenSource::stop() {
@@ -687,6 +688,7 @@ private:
         state_.height = height_;
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = encoder_ ? encoder_->info() : CodecInfo{};
     }
 
     /** xorshift64：每帧都不同的噪点，帧间预测无从下手，编码器只能用满码率。 */

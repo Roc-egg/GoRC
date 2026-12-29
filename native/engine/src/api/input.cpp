@@ -70,4 +70,8 @@ GORC_API int gorc_input_set_display(int64_t display_id) {
     return guarded("设置输入显示器", [&] { return gorc::input::setDisplay(display_id); });
 }
 
+GORC_API int gorc_input_obstacle(void) {
+    return guarded("检查输入是否受阻", [&] { return gorc::input::obstacle(); });
+}
+
 }  // extern "C"

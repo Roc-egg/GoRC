@@ -238,6 +238,9 @@ private:
             if (!decoder_) hardwareAllowed_ = false;
         }
         if (!decoder_) decoder_ = H264DecoderMf::create(nullptr);
+        counters_->setDecoder(!decoder_                ? CodecInfo{}
+                              : decoder_->hardware() ? CodecInfo{CodecKind::Hardware, decoder_->adapter()}
+                                                     : CodecInfo{CodecKind::Software, "Media Foundation"});
     }
 
     /**

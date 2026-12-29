@@ -13,6 +13,7 @@ import com.go.rc.core.engine.cinterop.gorc_display_list
 import com.go.rc.core.engine.cinterop.gorc_free
 import com.go.rc.core.engine.cinterop.gorc_ice_server
 import com.go.rc.core.engine.cinterop.gorc_input_key
+import com.go.rc.core.engine.cinterop.gorc_input_obstacle
 import com.go.rc.core.engine.cinterop.gorc_input_permission
 import com.go.rc.core.engine.cinterop.gorc_input_pointer
 import com.go.rc.core.engine.cinterop.gorc_input_reset
@@ -32,6 +33,8 @@ import com.go.rc.core.engine.cinterop.gorc_peer_remote_fingerprint
 import com.go.rc.core.engine.cinterop.gorc_peer_set_remote_answer
 import com.go.rc.core.engine.cinterop.gorc_screen_capture_permission
 import com.go.rc.core.engine.cinterop.gorc_screen_capture_stop
+import com.go.rc.core.engine.cinterop.gorc_video_details
+import com.go.rc.core.engine.cinterop.gorc_video_get_details
 import com.go.rc.core.engine.cinterop.gorc_video_get_latency
 import com.go.rc.core.engine.cinterop.gorc_video_get_stats
 import com.go.rc.core.engine.cinterop.gorc_video_latency
@@ -338,6 +341,22 @@ private class CinteropEnginePeer(
             }
         }
 
+    override fun videoDetails(): EngineVideoDetails =
+        guard.use {
+            memScoped {
+                val details = alloc<gorc_video_details>()
+                checkRtcResult(gorc_video_get_details(peer, details.ptr), "读取编解码细节")
+                EngineVideoDetails(
+                    encoderKind = details.encoder_kind,
+                    encoderName = details.encoder_name.toKString(),
+                    encoderMicros = details.encoder_us,
+                    decoderKind = details.decoder_kind,
+                    decoderName = details.decoder_name.toKString(),
+                    bytesReceived = details.bytes_received.toLong(),
+                )
+            }
+        }
+
     override fun networkState(): EngineNetworkState? =
         guard.use {
             memScoped {
@@ -443,6 +462,8 @@ private object CinteropEngineInput : EngineInput {
     override fun reset(): Int = gorc_input_reset()
 
     override fun setDisplay(displayId: Long): Int = gorc_input_set_display(displayId)
+
+    override fun obstacle(): Int = gorc_input_obstacle()
 }
 
 @OptIn(ExperimentalForeignApi::class)

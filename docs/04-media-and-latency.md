@@ -183,17 +183,18 @@ Opus 48 kHz 立体声，10 ms 帧，带内 FEC，目标 96 kbps。采集：Windo
 
 ## 11. 统计与诊断
 
-引擎每秒汇总一次（`gorc_peer_get_stats`），主控端统计浮层与诊断日志使用：
+主控端统计浮层的数据来源（`SessionStats`，每秒采样一次）：
 
-| 字段 | 说明 |
+| 项目 | 来源 |
 |---|---|
-| path、localCandidateType、remoteCandidateType | 链路类型与候选类型 |
-| rttMs、lossRate、availableKbps | 网络状况与带宽估计 |
-| codec、hardware、width、height | 当前编码与是否硬件 |
-| captureFps、encodeFps、receiveFps、decodeFps、renderFps | 各环节帧率，定位瓶颈 |
-| encodeMs、decodeMs（P50/P95） | 编解码耗时 |
-| e2eLatencyMs（P50/P95） | 由 `abs-capture-time` 与时钟对齐（docs/03 §9.2）估算：已实现，见下 |
-| bitrateKbps、framesDropped、nackCount、pliCount、keyframes | 码率与恢复事件 |
+| 端到端延迟 P50 / P95 | 主控端引擎 `gorc_video_get_latency`，由 `abs-capture-time` 与时钟对齐（docs/03 §9.2）换算，见 §12.1 |
+| 往返 | 控制通道的 `clock-ping` |
+| 实际帧率、实际码率、画面尺寸 | 主控端引擎 `gorc_video_get_stats`、`gorc_video_get_details` 的累计值相减；码率不含包头与重传 |
+| 目标帧率、目标码率、编码格式 | 被控端的 `video-state` |
+| 编码器（硬件 / 软件、名称）、编码耗时、可用带宽、丢包 | 被控端每秒一次的 `stream-stats`；编码耗时为“采集 → 编码完成”，两个时刻都是被控端的时钟 |
+| 解码器（硬件 / 软件、名称） | 主控端引擎 `gorc_video_get_details`；浏览器多半不提供 |
+
+硬件还是软件的判断：Windows 看用的是哪条路径；macOS 问 VideoToolbox；鸿蒙问系统的能力查询；Android 没有查询接口，按系统约定的名称前缀（`c2.android.`、`OMX.google.` 为软件）；Linux 按 GStreamer 插件（`va*`、`nv*` 为硬件）。
 
 ## 12. 测试方法
 

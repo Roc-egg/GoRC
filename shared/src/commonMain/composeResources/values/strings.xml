@@ -129,6 +129,10 @@
     <string name="remote_waiting_video">等待画面…</string>
     <string name="remote_capture_unavailable">对方没有共享画面</string>
     <string name="remote_capture_permission">对方还没有允许 GoRC 录制屏幕，所以看不到画面。请对方在“系统设置 → 隐私与安全性 → 录屏与系统录音”（旧版 macOS 为“屏幕录制”）中允许 GoRC，重新打开 GoRC 后再连接。</string>
+    <string name="remote_input_blocked">键鼠暂时不起作用</string>
+    <string name="remote_input_elevated">对方最前面的窗口是以管理员身份运行的（例如任务管理器），Windows 不让 GoRC 操作，鼠标和键盘都没有反应。请对方点一下别的窗口；想一直能操作，请对方退出 GoRC，再右键选“以管理员身份运行”。</string>
+    <string name="remote_input_secure">对方正在锁屏，或在等人确认系统弹窗，这时鼠标和键盘不起作用。请对方在电脑上处理一下。</string>
+    <string name="remote_input_unresponsive">对方的系统没有接受鼠标和键盘操作，原因不明，可能是被安全软件拦下了。请对方在安全软件里允许 GoRC 后再试。</string>
     <string name="remote_capture_unsupported">对方的设备还不能共享屏幕。</string>
     <string name="remote_capture_failed">对方的屏幕采集没能启动，正在重试。请确认对方的显示器开着；一直没有画面时，请对方重新打开 GoRC 再连接。</string>
     <string name="remote_reconnecting">网络中断，正在重连（第 %1$s 次）</string>
@@ -142,9 +146,15 @@
     <string name="remote_stat_range">最近 1 分钟</string>
     <string name="remote_stat_picture">画面</string>
     <string name="remote_stat_decoded">解码</string>
-    <string name="remote_stat_target">目标</string>
     <string name="remote_stat_bitrate">码率</string>
     <string name="remote_stat_codec">编码</string>
+    <string name="remote_stat_fps">帧率</string>
+    <string name="remote_stat_still">画面变化少，不需要更多帧</string>
+    <string name="remote_stat_hardware">硬件</string>
+    <string name="remote_stat_software">软件</string>
+    <string name="remote_stat_encode_time">编码耗时</string>
+    <string name="remote_stat_available">可用带宽</string>
+    <string name="remote_stat_loss">丢包</string>
     <string name="remote_keyboard">键盘</string>
     <string name="remote_mode_trackpad">触控板</string>
     <string name="remote_mode_direct">直接触控</string>

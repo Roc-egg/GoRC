@@ -35,10 +35,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.go.rc.PictureOverlay
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.ControlMessage
+import com.go.rc.core.rtc.CodecDetails
 import com.go.rc.core.session.link.LinkConnection
 import com.go.rc.core.session.link.LinkLatency
 import com.go.rc.core.session.link.PeerLink
@@ -47,15 +49,21 @@ import com.go.rc.ui.components.NumberText
 import com.go.rc.ui.components.SafetyDigits
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.remote_stat_available
 import gorc.shared.generated.resources.remote_stat_bitrate
 import gorc.shared.generated.resources.remote_stat_codec
 import gorc.shared.generated.resources.remote_stat_decoded
+import gorc.shared.generated.resources.remote_stat_encode_time
+import gorc.shared.generated.resources.remote_stat_fps
+import gorc.shared.generated.resources.remote_stat_hardware
 import gorc.shared.generated.resources.remote_stat_latency
+import gorc.shared.generated.resources.remote_stat_loss
 import gorc.shared.generated.resources.remote_stat_picture
 import gorc.shared.generated.resources.remote_stat_range
 import gorc.shared.generated.resources.remote_stat_round_trip
 import gorc.shared.generated.resources.remote_stat_seconds_ago
-import gorc.shared.generated.resources.remote_stat_target
+import gorc.shared.generated.resources.remote_stat_software
+import gorc.shared.generated.resources.remote_stat_still
 import gorc.shared.generated.resources.safety_number_label
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
@@ -74,6 +82,14 @@ internal class SessionStats {
     var latency by mutableStateOf<LinkLatency?>(null)
         private set
 
+    /** 这一秒实际收到的视频码率；目标码率是上限，画面变化少时实际会低得多。 */
+    var receivedKbps by mutableIntStateOf(0)
+        private set
+
+    /** 本机正在用的解码器；系统不说明时为 null。 */
+    var decoder by mutableStateOf<CodecDetails?>(null)
+        private set
+
     /** 最近一分钟每秒的延迟（毫秒），从旧到新；端到端延迟没有时是往返。 */
     val history = mutableStateListOf<Double>()
 
@@ -85,6 +101,7 @@ internal class SessionStats {
         generation: LinkConnection,
     ) {
         var last = generation.peer.videoStats().framesDecoded
+        var lastBytes = generation.peer.videoDetails().bytesReceived
         var samples = 0
         while (true) {
             delay(SAMPLE_INTERVAL_MILLIS)
@@ -93,6 +110,10 @@ internal class SessionStats {
             width = stats.width
             height = stats.height
             last = stats.framesDecoded
+            val details = generation.peer.videoDetails()
+            receivedKbps = ((details.bytesReceived - lastBytes) * 8 / SAMPLE_INTERVAL_MILLIS).toInt().coerceAtLeast(0)
+            lastBytes = details.bytesReceived
+            decoder = details.decoder
             val next = link.latency()
             // 从只有往返变成有端到端延迟（时钟刚对齐）时换了一种量，旧的点不能接着画。
             if ((next?.endToEndP50Millis != null) != endToEnd) history.clear()
@@ -128,15 +149,31 @@ internal fun formatMillis(value: Double): String {
     return "${tenths / 10}.${tenths % 10}"
 }
 
-/** 触屏操作时的一行统计：延迟 · 解码帧率 · 码率。 */
-internal fun statsLine(
-    stats: SessionStats,
-    video: ControlMessage.VideoState?,
-): String =
+/** 一位小数的 Mbps。 */
+internal fun formatMbps(kbps: Int): String = "${kbps / 1000}.${kbps % 1000 / 100}"
+
+/**
+ * 帧率远低于目标，是不是因为画面本来就没怎么变：被控端只在画面变化时编新帧。编码一帧用不完一帧的时间，说明不是编码跟不上；
+ * 本机解出的又与对方发出的差不多，说明也不是丢在路上。这时说明一句，免得把正常的低帧率当成卡顿。
+ */
+internal fun isMostlyStill(
+    remote: ControlMessage.StreamStats?,
+    decodedFps: Int,
+    targetFps: Int?,
+): Boolean {
+    val encodeMicros = remote?.encodeMicros ?: return false
+    if (targetFps == null || targetFps <= 0) return false
+    return remote.encodedFps < targetFps * STILL_FPS_RATIO &&
+        encodeMicros < 1_000_000 / targetFps * STILL_ENCODE_RATIO &&
+        decodedFps >= remote.encodedFps - STILL_FPS_TOLERANCE
+}
+
+/** 触屏操作时的一行统计：延迟 · 解码帧率 · 实际码率。 */
+internal fun statsLine(stats: SessionStats): String =
     listOfNotNull(
         stats.latency?.let { "${formatMillis(it.endToEndP50Millis ?: it.roundTripMillis)} ms" },
         "${stats.decodedFps} fps",
-        video?.let { "${it.bitrateKbps / 1000}.${it.bitrateKbps % 1000 / 100} Mbps" },
+        "${formatMbps(stats.receivedKbps)} Mbps",
     ).joinToString(" · ")
 
 /** 浮在画面上的统计，半透明深底，在什么画面上都看得清；触屏在左上角，桌面与浏览器在右上角。 */
@@ -144,6 +181,7 @@ internal fun statsLine(
 internal fun StatsOverlay(
     stats: SessionStats,
     video: ControlMessage.VideoState?,
+    remote: ControlMessage.StreamStats?,
     safetyNumber: String,
     modifier: Modifier = Modifier,
 ) {
@@ -154,13 +192,14 @@ internal fun StatsOverlay(
                 .background(GoRcColors.Hud, RoundedCornerShape(PictureOverlay.CORNER_RADIUS.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) { StatsContent(stats, video, safetyNumber) }
+    ) { StatsContent(stats, video, remote, safetyNumber) }
 }
 
 @Composable
 private fun StatsContent(
     stats: SessionStats,
     video: ControlMessage.VideoState?,
+    remote: ControlMessage.StreamStats?,
     safetyNumber: String,
 ) {
     val label = GoRcColors.OnHudMuted
@@ -196,28 +235,64 @@ private fun StatsContent(
             NumberText(text, size = 13, color = value)
         }
     }
+
+    /** 编码或解码一栏：格式与硬件 / 软件，下面一行小字是编解码器的名称。软件的用醒目的颜色：多半就是卡顿、发热的原因。 */
+    @Composable
+    fun codecLine(
+        name: String,
+        hardware: Boolean?,
+        device: String?,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = label)
+                NumberText(codecName(video?.codec), size = 13, color = value)
+                if (hardware != null) {
+                    Text(
+                        stringResource(if (hardware) Res.string.remote_stat_hardware else Res.string.remote_stat_software),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hardware) GoRcColors.HudGood else GoRcColors.HudWarning,
+                    )
+                }
+            }
+            if (!device.isNullOrBlank()) {
+                // 名称是驱动给的，可能很长，也可能有数字字体里没有的字符。
+                Text(
+                    device,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
     if (stats.endToEnd) {
         line(stringResource(Res.string.remote_stat_round_trip), stats.latency?.let { "${formatMillis(it.roundTripMillis)} ms" } ?: "—")
     }
     line(stringResource(Res.string.remote_stat_picture), if (stats.width > 0) "${stats.width}×${stats.height}" else "—")
-    line(stringResource(Res.string.remote_stat_decoded), "${stats.decodedFps} fps")
-    // 被控端还没报告编码参数（或版本较旧）时只有本机这一侧的数。
-    line(stringResource(Res.string.remote_stat_target), video?.let { "${it.fps} fps" } ?: "—")
+    // 斜线后面是目标值；被控端还没报告编码参数（或版本较旧）时只有本机这一侧的数。
+    line(stringResource(Res.string.remote_stat_fps), listOfNotNull(stats.decodedFps, video?.fps).joinToString(" / ") + " fps")
+    if (isMostlyStill(remote, stats.decodedFps, video?.fps)) HintText(stringResource(Res.string.remote_stat_still), color = label)
     line(
         stringResource(Res.string.remote_stat_bitrate),
-        video?.let { "${it.bitrateKbps / 1000}.${it.bitrateKbps % 1000 / 100} Mbps" } ?: "—",
+        listOfNotNull(stats.receivedKbps, video?.bitrateKbps).joinToString(" / ") { formatMbps(it) } + " Mbps",
     )
-    line(
-        stringResource(Res.string.remote_stat_codec),
-        when (video?.codec) {
-            VideoCodec.H264 -> "H.264"
-            VideoCodec.H265 -> "H.265"
-            null -> "—"
-        },
-    )
+    codecLine(stringResource(Res.string.remote_stat_codec), remote?.hardware, remote?.encoder)
+    remote?.encodeMicros?.let { line(stringResource(Res.string.remote_stat_encode_time), "${formatMillis(it / 1000.0)} ms") }
+    codecLine(stringResource(Res.string.remote_stat_decoded), stats.decoder?.hardware, stats.decoder?.name)
+    remote?.availableKbps?.let { line(stringResource(Res.string.remote_stat_available), "${formatMbps(it)} Mbps") }
+    remote?.lossPermille?.let { line(stringResource(Res.string.remote_stat_loss), "${it / 10}.${it % 10}%") }
     HintText(stringResource(Res.string.safety_number_label), Modifier.padding(top = 10.dp, bottom = 3.dp), color = label)
     SafetyDigits(safetyNumber, groupsPerRow = 3, size = 13, color = value)
 }
+
+private fun codecName(codec: VideoCodec?): String =
+    when (codec) {
+        VideoCodec.H264 -> "H.264"
+        VideoCodec.H265 -> "H.265"
+        null -> "—"
+    }
 
 /** 延迟曲线，纵轴从 0 开始。鼠标移上去（或按住拖动）看那一秒的值，[picked] 为选中的点。 */
 @Composable
@@ -273,6 +348,11 @@ private fun LatencyChart(
 }
 
 private const val SAMPLE_INTERVAL_MILLIS = 1_000L
+
+/** 判断“画面变化少”的界限（[isMostlyStill]）。 */
+private const val STILL_FPS_RATIO = 0.7
+private const val STILL_ENCODE_RATIO = 0.8
+private const val STILL_FPS_TOLERANCE = 3
 
 /** 每次建好连接后，前几次采样不进曲线（引擎按最近 2 秒的帧统计）。 */
 private const val WARM_UP_SAMPLES = 3

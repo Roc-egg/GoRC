@@ -35,6 +35,9 @@ public:
     /** 等已提交的帧全部编完输出：画面静止后没有后续帧推着走，编码器可能攒着最后几帧不给。 */
     void flush();
 
+    /** 这个会话用的是硬件还是软件编码器。 */
+    CodecInfo info() const { return info_; }
+
     int width() const { return width_; }
     int height() const { return height_; }
 
@@ -48,6 +51,7 @@ private:
 
     EncodedFrameSink sink_;
     VTCompressionSessionRef session_ = nullptr;
+    CodecInfo info_;
     int width_ = 0;
     int height_ = 0;
     std::atomic<bool> stopped_{false};

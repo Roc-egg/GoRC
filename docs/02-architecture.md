@@ -159,7 +159,7 @@ GoRC/
 - 采集：DXGI Desktop Duplication（低延迟、可配合 SYSTEM 服务采集安全桌面），按脏矩形判断是否有变化；Windows.Graphics.Capture 作为兼容兜底。光标单独获取形状与位置，不画进画面。
 - 编码：Media Foundation 硬件编码 MFT，D3D11 纹理直接输入；低延迟模式、无 B 帧、帧内刷新（参数见 docs/04 §5）。厂商 SDK（NVENC/AMF/QSV）直连作为后续优化项。
 - 解码与渲染：D3D11 视频解码（DXVA）到纹理，flip-model 交换链 + 可等待对象呈现；HEVC 不依赖需另装的系统扩展（Spike S5）。
-- 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。
+- 输入：`SendInput`（扫描码 + Unicode 文本）；Ctrl+Alt+Del 需 V1.x 的 SYSTEM 服务调用 `SendSAS`。普通权限的进程操作不了以管理员身份运行的窗口（UIPI），而且 `SendInput` 不报错；`gorc_input_obstacle` 比较前台窗口与本进程的完整性级别，查出来告诉主控端（docs/01 §8.4）。
 - ADR-023 P4 的实现（先走通、再优化）：
   - 推流中调整参数（docs/04 §3.6）：采集线程在每轮循环开始时应用新参数——尺寸变化只重建缩放转换与编码器（桌面画面的副本保留，静止画面也能立即按新尺寸重编），帧率变化重建编码器，只改码率时经 `CODECAPI_AVEncCommonMeanBitRate` 直接修改（编码器不支持时重建）。显卡视频处理器转换失败过一次后，之后改尺寸也直接走 CPU。
   - 采集线程：DXGI 桌面复制主显示器（`MOUSEEVENTF_ABSOLUTE` 的坐标也对应主显示器）→ 复制到自己的纹理并用 GDI（`IDXGISurface1::GetDC` + `DrawIconEx`）画上光标（主控端声明自己绘制光标后不再画，docs/04 §7 光标分离）→ D3D11 视频处理器缩放并转 NV12（BT.709 limited）→ 显卡的硬件编码器（见下）；没有可用的硬件编码器时读回系统内存，用 Media Foundation 系统自带的同步 H.264 编码 MFT（`AVLowLatencyMode`、CBR、无 B 帧、GOP 极长、按需 `AVEncVideoForceKeyFrame`），关键帧缺 SPS/PPS 时补上缓存的参数集。只在画面或光标变化时编码，按目标帧率限速；静止时每秒保活、收到 PLI 立即重编。复制失效（UAC 安全桌面、锁屏、分辨率变化）时重开，尺寸变化则重建编码器。显卡不支持视频处理器时退回 CPU 缩放与颜色转换。

@@ -1,5 +1,6 @@
 package com.go.rc.core.session.link
 
+import com.go.rc.core.log.Logger
 import com.go.rc.core.protocol.DataChannelSpec
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.protocol.realtime.RealtimeCodec
@@ -159,9 +160,14 @@ internal class InputReceiver(
     private val injector: InputInjector,
     peer: RtcPeer,
 ) {
+    private val log = Logger("link")
     private val input: RtcDataChannel = peer.openChannel(DataChannelSpec.INPUT)
     private val pointer: RtcDataChannel = peer.openChannel(DataChannelSpec.POINTER)
     private val buttons = AtomicInt(0)
+
+    /** 收到的事件数与系统明确拒绝的次数，结束时记进日志：事后分得清是没收到还是没生效。不记内容（docs/05 §6）。 */
+    private val received = AtomicLong(0)
+    private val rejected = AtomicLong(0)
 
     /** 不可靠通道上已处理的最大 sequence；-1 表示还没有收到。 */
     private val lastPointerSequence = AtomicInt(-1)
@@ -177,6 +183,12 @@ internal class InputReceiver(
         pointer.setListener(null)
         buttons.store(0)
         if (releaseKeys) injector.releaseAll()
+        log.i { "输入接收结束：收到 ${received.load()} 个事件，系统拒绝 ${rejected.load()} 个" }
+    }
+
+    private fun count(accepted: Boolean) {
+        received.addAndFetch(1)
+        if (!accepted) rejected.addAndFetch(1)
     }
 
     private fun onPointer(frame: RealtimeFrame) {
@@ -187,7 +199,7 @@ internal class InputReceiver(
             if (lastPointerSequence.compareAndSet(last, frame.sequence)) break
         }
         val event = frame.event as? RealtimeEvent.PointerMove ?: return
-        injector.pointer(event.x, event.y, buttons.load())
+        count(injector.pointer(event.x, event.y, buttons.load()))
     }
 
     private fun onInput(event: RealtimeEvent) {
@@ -196,19 +208,19 @@ internal class InputReceiver(
                 val mask = event.button.mask
                 val updated = if (event.pressed) buttons.load() or mask else buttons.load() and mask.inv()
                 buttons.store(updated)
-                injector.pointer(event.x, event.y, updated)
+                count(injector.pointer(event.x, event.y, updated))
             }
 
             is RealtimeEvent.Wheel -> {
-                injector.wheel(event.deltaX, event.deltaY)
+                count(injector.wheel(event.deltaX, event.deltaY))
             }
 
             is RealtimeEvent.Key -> {
-                injector.key(event.usage, event.pressed, event.modifiers)
+                count(injector.key(event.usage, event.pressed, event.modifiers))
             }
 
             is RealtimeEvent.Text -> {
-                injector.text(event.text)
+                count(injector.text(event.text))
             }
 
             // 移动帧只走不可靠通道；相对移动与触控在移动端主控实现时再接入；光标位置是被控端发出的。

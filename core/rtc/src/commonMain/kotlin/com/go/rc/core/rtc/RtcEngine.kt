@@ -3,6 +3,7 @@ package com.go.rc.core.rtc
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.protocol.DataChannelSpec
 import com.go.rc.core.protocol.IceServerConfig
+import com.go.rc.core.protocol.InputObstacle
 
 /**
  * WebRTC 传输的 Kotlin 侧抽象（ADR-004，docs/02-architecture.md §4）。
@@ -177,6 +178,9 @@ interface InputInjector {
 
     /** 之后的指针坐标映射到 [displayId]（0 为主显示器），与正在采集的显示器一致；显示器不存在返回 false。 */
     fun setDisplay(displayId: Long): Boolean
+
+    /** 注入眼下为什么不起作用。系统可能悄悄丢弃注入的事件（Windows），上面的调用照样返回 true。 */
+    fun obstacle(): InputObstacle = InputObstacle.NONE
 }
 
 /**
@@ -312,6 +316,9 @@ interface RtcPeer {
     /** 视频统计（自会话开始累计），用于“等待首帧”提示与诊断。 */
     fun videoStats(): VideoStats
 
+    /** 编解码细节：谁在编、谁在解、收到多少数据，只供统计显示；连接已关闭时各项为空。 */
+    fun videoDetails(): VideoDetails
+
     /**
      * 主控端：最近 2 秒“呈现时刻（本机时钟）− 采集时刻（被控端时钟）”的分位数（docs/04 §11）；加上时钟偏差才是端到端延迟。
      * 没有样本（对端是旧版本、还没有画面）或连接已关闭时为 null。
@@ -444,6 +451,22 @@ data class VideoLatency(
     val samples: Int,
     val p50Micros: Long,
     val p95Micros: Long,
+)
+
+/** 正在用的编码器或解码器。[hardware] 为 null 表示系统不说明；[name] 为系统或驱动报告的名称，可能为空。 */
+data class CodecDetails(
+    val hardware: Boolean?,
+    val name: String,
+)
+
+/** [encoder]、[encodeMicros] 只有被控端推流时有，其余只有主控端接收时有。 */
+data class VideoDetails(
+    val encoder: CodecDetails? = null,
+    /** 最近 2 秒每帧“采集 → 编码完成”的中位数；没有样本为 null。 */
+    val encodeMicros: Int? = null,
+    val decoder: CodecDetails? = null,
+    /** 收到的视频码流累计字节数，不含包头与重传。 */
+    val bytesReceived: Long = 0,
 )
 
 /** 视频统计；发送端只有 [framesSent]、[keyframesSent]，接收端只有其余字段。 */

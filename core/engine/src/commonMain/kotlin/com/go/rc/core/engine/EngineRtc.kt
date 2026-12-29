@@ -152,7 +152,15 @@ interface EngineInput {
 
     /** 之后的指针坐标映射到 [displayId]（0 为主显示器）；显示器不存在返回 [GORC_ERR_NOT_FOUND]。 */
     fun setDisplay(displayId: Long): Int
+
+    /** 注入的键鼠眼下为什么不起作用，`INPUT_OBSTACLE_*`；系统拦下注入时其他调用照样返回成功。 */
+    fun obstacle(): Int
 }
+
+/** engine.h 的 `GORC_INPUT_OBSTACLE_*`。 */
+const val INPUT_OBSTACLE_ELEVATED_WINDOW = 1
+const val INPUT_OBSTACLE_SECURE_DESKTOP = 2
+const val INPUT_OBSTACLE_UNRESPONSIVE = 3
 
 /** engine.h 的 `gorc_peer_config`。 */
 class EnginePeerConfig(
@@ -274,6 +282,9 @@ interface EnginePeer {
     /** 主控端：最近 2 秒的“呈现 − 采集”分位数（engine.h 的 `gorc_video_get_latency`，未加时钟偏差）。 */
     fun videoLatency(): EngineVideoLatency
 
+    /** 统计面板用的编解码细节（engine.h 的 `gorc_video_get_details`）。 */
+    fun videoDetails(): EngineVideoDetails
+
     /** 被控端：引擎估计的网络状况（engine.h 的 `gorc_peer_get_network`）；对端还没有回反馈时为 null。 */
     fun networkState(): EngineNetworkState?
 
@@ -316,6 +327,16 @@ data class EngineVideoLatency(
     val p95Micros: Long,
 )
 
+/** engine.h 的 `gorc_video_details`；kind 为 [CODEC_UNKNOWN]、[CODEC_HARDWARE] 或 [CODEC_SOFTWARE]。 */
+data class EngineVideoDetails(
+    val encoderKind: Int,
+    val encoderName: String,
+    val encoderMicros: Int,
+    val decoderKind: Int,
+    val decoderName: String,
+    val bytesReceived: Long,
+)
+
 /** engine.h 的 `gorc_video_stats`。 */
 data class EngineVideoStats(
     val framesSent: Long,
@@ -327,6 +348,9 @@ data class EngineVideoStats(
     val height: Int,
 )
 
+const val CODEC_UNKNOWN: Int = 0
+const val CODEC_HARDWARE: Int = 1
+const val CODEC_SOFTWARE: Int = 2
 const val PEER_ROLE_CONTROLLER: Int = 0
 const val PEER_ROLE_CONTROLLED: Int = 1
 const val ICE_POLICY_ALL: Int = 0

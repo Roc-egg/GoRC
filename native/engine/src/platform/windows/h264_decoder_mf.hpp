@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace gorc::win {
 
@@ -43,6 +44,9 @@ public:
 
     /** 创建时给了显卡设备。 */
     bool hardware() const;
+
+    /** 硬件解码所在的显卡名称；软件解码为空。 */
+    const std::string &adapter() const;
 
     ~H264DecoderMf();
     H264DecoderMf(const H264DecoderMf &) = delete;

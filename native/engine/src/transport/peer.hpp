@@ -63,6 +63,14 @@ public:
     int stopVideoReceiver();
     void videoStats(gorc_video_stats &out);
     void videoLatency(gorc_video_latency &out);
+
+    struct VideoDetails {
+        video::CodecInfo encoder;
+        int encoderMicros = 0;
+        video::CodecInfo decoder;
+        uint64_t bytesReceived = 0;
+    };
+    VideoDetails videoDetails();
     /** 被控端：带宽估计；对端还没回反馈（或不支持）返回 GORC_ERR_NOT_FOUND。 */
     int networkState(gorc_network_state &out);
 
@@ -132,6 +140,8 @@ private:
     std::atomic<uint64_t> framesSent_{0};
     std::atomic<uint64_t> keyframesSent_{0};
     std::shared_ptr<video::ReceiverCounters> receiverCounters_;
+    /** 每帧“采集 → 编码完成”：两个时刻都是本机时钟，不需要对齐。 */
+    video::LatencyWindow encodeLatency_;
 
     std::mutex gateMutex_;
     std::condition_variable gateCondition_;

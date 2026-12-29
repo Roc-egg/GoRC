@@ -12,5 +12,6 @@ int key(int, bool, int) { return GORC_ERR_NOT_SUPPORTED; }
 int text(const char *) { return GORC_ERR_NOT_SUPPORTED; }
 int reset() { return GORC_ERR_NOT_SUPPORTED; }
 int setDisplay(int64_t) { return GORC_ERR_NOT_SUPPORTED; }
+int obstacle() { return GORC_ERR_NOT_SUPPORTED; }
 
 }  // namespace gorc::input

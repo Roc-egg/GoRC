@@ -366,7 +366,9 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 | `select-display` | C→S | index |
 | `clock-ping` / `clock-pong` | C→S / S→C | t0 / t0, t1, t2（各自引擎单调时钟的微秒数） |
 | `video-state` | S→C | codec, width, height, fps, bitrateKbps |
+| `stream-stats` | S→C，推流时每秒一次 | encodedFps, encodeMicros?（采集到编码完成的中位数）, hardware?, encoder?（编码器名称）, availableKbps?, lossPermille?；只供统计显示，旧版本忽略 |
 | `capture-state` | S→C，通道打开时一次、变化时再发 | state（streaming / permission-required / unsupported / failed） |
+| `input-state` | S→C，授予 control 时，通道打开后一次、变化时再发 | obstacle（none / elevated-window / secure-desktop / unresponsive）：注入的键鼠眼下为什么不起作用；旧版本忽略 |
 | `switch-link` | C→S，在并行建好的直连上发 | 无；之后画面与输入走这条连接（§6.8） |
 | `privacy-state` | S→C，通道打开时一次、变化时再发 | available（本机主人在设置里打开了隐私屏）, active（现在盖着） |
 | `privacy-screen` | C→S | on；主控端临时撤掉、再盖上。没有授予 control，或 available 为 false 时忽略 |

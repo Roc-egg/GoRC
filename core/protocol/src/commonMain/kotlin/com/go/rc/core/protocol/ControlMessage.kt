@@ -82,6 +82,27 @@ sealed interface ControlMessage {
     ) : ControlMessage
 
     /**
+     * 被控端推流时每秒发一次，主控端统计浮层显示：画面卡顿时能看出是画面本来就没动、编码跟不上，还是网络的问题。
+     * 旧版本不认识，直接忽略。
+     */
+    @Serializable
+    @SerialName("stream-stats")
+    data class StreamStats(
+        /** 这一秒编出并发送的帧数；画面没有变化时不编新帧，所以可以远低于目标帧率。 */
+        val encodedFps: Int,
+        /** 每帧“采集 → 编码完成”的中位数。 */
+        val encodeMicros: Int? = null,
+        /** 编码由显卡（或专用电路）完成为 true，CPU 完成为 false，系统不说明为 null。 */
+        val hardware: Boolean? = null,
+        /** 编码器名称，由系统或驱动报告。 */
+        val encoder: String? = null,
+        /** 估计的可用带宽；主控端不回传输层反馈时没有。 */
+        val availableKbps: Int? = null,
+        /** 丢包率（千分比，重传之前）。 */
+        val lossPermille: Int? = null,
+    ) : ControlMessage
+
+    /**
      * 被控端屏幕采集的状态：控制通道打开时发一次，之后变化时再发。不是 streaming 时主控端在画面区说明原因，
      * 而不是只给一块黑屏（最常见的是被控端没有“屏幕录制”权限）。旧版本不发，主控端照旧等画面。
      */
@@ -89,6 +110,16 @@ sealed interface ControlMessage {
     @SerialName("capture-state")
     data class CaptureState(
         val state: CaptureStateKind,
+    ) : ControlMessage
+
+    /**
+     * 被控端收到的键鼠眼下起不起作用：控制通道打开后发一次，之后变化时再发。Windows 拦下注入时不报错，
+     * 主控端只会觉得“没反应”，要把原因说出来。旧版本不认识，直接忽略。
+     */
+    @Serializable
+    @SerialName("input-state")
+    data class InputState(
+        val obstacle: InputObstacle,
     ) : ControlMessage
 
     /**
@@ -138,6 +169,25 @@ enum class CaptureStateKind {
 
     @SerialName("failed")
     FAILED,
+}
+
+/** [ControlMessage.InputState] 的取值：注入的键鼠为什么不起作用。 */
+@Serializable
+enum class InputObstacle {
+    @SerialName("none")
+    NONE,
+
+    /** 前台窗口以管理员身份运行，系统不让权限较低的 GoRC 操作（Windows 的 UIPI），连光标也移不动。 */
+    @SerialName("elevated-window")
+    ELEVATED_WINDOW,
+
+    /** 被控端正在锁屏或显示系统确认（Windows 的 UAC）。 */
+    @SerialName("secure-desktop")
+    SECURE_DESKTOP,
+
+    /** 注入了移动，光标却没有动，原因不明。 */
+    @SerialName("unresponsive")
+    UNRESPONSIVE,
 }
 
 /** 被控端的一块显示器。 */

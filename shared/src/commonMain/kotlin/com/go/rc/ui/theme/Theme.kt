@@ -42,6 +42,8 @@ object GoRcColors {
     val OnHud = Color(0xFFF1F4FB)
     val OnHudMuted = Color(0xFFAEB8D0)
     val HudDanger = Color(0xFFFF9A90)
+    val HudGood = Color(0xFF6FDCA8)
+    val HudWarning = Color(0xFFF5C26B)
 
     /** 浮层上“断开”按钮的底色。 */
     val Danger = Color(0xFFD43A31)

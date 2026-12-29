@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "platform/ohos/codec_info_ohos.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
 #include "video/annexb.hpp"
@@ -369,7 +370,9 @@ private:
         pps_ = std::move(newPps);
         counters_->width.store(width);
         counters_->height.store(height);
-        log::info(kTag, "H.264 解码器已创建（" + std::to_string(width) + "×" + std::to_string(height) +
+        const CodecInfo info = platform::describeCodec(false);
+        counters_->setDecoder(info);
+        log::info(kTag, "H.264 解码器已创建（" + info.name + "，" + std::to_string(width) + "×" + std::to_string(height) +
                             (window_.get() != nullptr ? "，输出到窗口）" : "，只解码）"));
         return true;
     }

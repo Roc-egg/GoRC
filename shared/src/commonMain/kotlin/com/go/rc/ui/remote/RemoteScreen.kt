@@ -54,6 +54,7 @@ import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
+import com.go.rc.core.protocol.InputObstacle
 import com.go.rc.core.session.link.InputSender
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
@@ -89,6 +90,10 @@ import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.remote_displays
 import gorc.shared.generated.resources.remote_fullscreen
 import gorc.shared.generated.resources.remote_fullscreen_exit
+import gorc.shared.generated.resources.remote_input_blocked
+import gorc.shared.generated.resources.remote_input_elevated
+import gorc.shared.generated.resources.remote_input_secure
+import gorc.shared.generated.resources.remote_input_unresponsive
 import gorc.shared.generated.resources.remote_link_connecting
 import gorc.shared.generated.resources.remote_privacy_off
 import gorc.shared.generated.resources.remote_privacy_on
@@ -141,6 +146,7 @@ internal fun RemoteScreen(
     // 重连（ADR-025）后换成新的连接：画面组件与统计都跟着当前这一代。
     val current = link?.current?.collectAsState()?.value
     val remoteVideo by (link?.remoteVideo ?: NoVideo).collectAsState()
+    val remoteStats by (link?.remoteStats ?: NoStreamStats).collectAsState()
     val remoteDisplays by (link?.remoteDisplays ?: NoDisplays).collectAsState()
     // 从中继换到直连（ADR-033）时新连接已经有画面，不能先闪一下“等待画面”。
     var firstFrame by remember(current) { mutableStateOf((current?.peer?.videoStats()?.framesDecoded ?: 0L) > 0) }
@@ -168,6 +174,21 @@ internal fun RemoteScreen(
                 null
             }
         }?.takeIf { !firstFrame }
+    // 对方的系统不接受键鼠（多半是 Windows 上管理员权限的窗口在最前面）：说明原因与对方该怎么做，免得以为是连接坏了。
+    // 说明只显示一会儿，不一直挡着画面；工具栏上的短提示留到恢复为止。
+    val obstacle by (link?.remoteObstacle ?: NoObstacle).collectAsState()
+    var explainObstacle by remember(obstacle) { mutableStateOf(true) }
+    LaunchedEffect(obstacle) {
+        delay(OBSTACLE_NOTICE_MILLIS)
+        explainObstacle = false
+    }
+    val obstacleNotice =
+        when (obstacle) {
+            InputObstacle.NONE -> null
+            InputObstacle.ELEVATED_WINDOW -> Res.string.remote_input_elevated
+            InputObstacle.SECURE_DESKTOP -> Res.string.remote_input_secure
+            InputObstacle.UNRESPONSIVE -> Res.string.remote_input_unresponsive
+        }?.takeIf { explainObstacle && connected != null }
     val privacy by (link?.remotePrivacy ?: NoPrivacy).collectAsState()
     var showStats by remember { mutableStateOf(false) }
     // 触屏主控（B8）：输入方式与软键盘。
@@ -192,6 +213,7 @@ internal fun RemoteScreen(
             connected == null -> stringResource(Res.string.remote_link_connecting)
             captureProblem != null -> stringResource(Res.string.remote_capture_unavailable)
             !firstFrame -> stringResource(Res.string.remote_waiting_video)
+            obstacle != InputObstacle.NONE -> stringResource(Res.string.remote_input_blocked)
             else -> null
         }
     val status = SessionStatus(peerName, remotePlatform, viewOnly, problem, connected?.path, stats.latency?.roundTripMillis)
@@ -305,21 +327,18 @@ internal fun RemoteScreen(
                 // 画面还没出来时没有黑边可放，也没有画面怕挡。
                 picture = viewport.rect.takeIf { connected != null && captureProblem == null && viewport.video != IntSize.Zero },
                 pictureTouches = pictureTouches,
-                statsLine = statsLine(stats, remoteVideo).takeIf { showStats },
-            ) { modifier -> StatsOverlay(stats, remoteVideo, safetyNumber, modifier) }
+                statsLine = statsLine(stats).takeIf { showStats },
+            ) { modifier -> StatsOverlay(stats, remoteVideo, remoteStats, safetyNumber, modifier) }
+            val toast = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 24.dp)
             if (leaving) {
                 Text(
                     stringResource(Res.string.remote_back_again),
                     color = GoRcColors.OnHud,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(bottom = 24.dp)
-                            .background(GoRcColors.Hud, CircleShape)
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = toast.background(GoRcColors.Hud, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp),
                 )
+            } else if (obstacleNotice != null) {
+                PictureNotice(stringResource(obstacleNotice), toast.padding(horizontal = 16.dp))
             }
         }
     } else {
@@ -330,16 +349,40 @@ internal fun RemoteScreen(
             // 统计同样悬浮：打开、关掉都不能让画面忽大忽小。
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 picture(Modifier.fillMaxSize())
-                if (showStats) {
+                if (showStats || obstacleNotice != null) {
                     overlay?.Show(
                         // 往下让开一点：对方窗口的关闭按钮常常就在画面的右上角。
                         modifier = Modifier.align(Alignment.TopEnd).padding(top = STATS_TOP.dp, end = 14.dp, bottom = 14.dp),
                         fullscreen = inFullscreen,
-                    ) { StatsOverlay(stats, remoteVideo, safetyNumber) }
+                    ) {
+                        // 浏览器一次只能在画面上留出一处，所以说明与统计放在一起。
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
+                            obstacleNotice?.let { PictureNotice(stringResource(it)) }
+                            if (showStats) StatsOverlay(stats, remoteVideo, remoteStats, safetyNumber)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** 悬浮在画面上的一段说明。 */
+@Composable
+private fun PictureNotice(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text,
+        color = GoRcColors.OnHud,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier =
+            modifier
+                .widthIn(max = 380.dp)
+                .background(GoRcColors.Hud, RoundedCornerShape(PictureOverlay.CORNER_RADIUS.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
 }
 
 /** 工具栏上显示的会话情况；[problem] 不为 null 时代替链路显示。 */
@@ -596,10 +639,15 @@ private const val EDGE_POLL_MILLIS = 80L
 /** 按过一次返回后，这段时间内再按一次才断开。 */
 private const val LEAVE_CONFIRM_MILLIS = 2_500L
 
+/** 说明键鼠为什么不起作用的文字显示这么久，够看完两遍。 */
+private const val OBSTACLE_NOTICE_MILLIS = 15_000L
+
 /** 没有传输实现时的固定状态。 */
 private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)
 
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
+private val NoStreamStats: StateFlow<ControlMessage.StreamStats?> = MutableStateFlow(null)
+private val NoObstacle: StateFlow<InputObstacle> = MutableStateFlow(InputObstacle.NONE)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)
 

@@ -95,6 +95,13 @@ internal object EngineRtcJni {
         out: LongArray,
     ): Int
 
+    /** out：encoderKind、encoderMicros、decoderKind、bytesReceived；names：编码器、解码器名称的 UTF-8 字节。 */
+    @JvmStatic external fun videoDetails(
+        handle: Long,
+        out: LongArray,
+        names: Array<ByteArray?>,
+    ): Int
+
     /** out：availableKbps、rttMs、lossPermille。 */
     @JvmStatic external fun networkState(
         handle: Long,
@@ -204,6 +211,8 @@ internal object EngineRtcJni {
     @JvmStatic external fun inputText(utf8: ByteArray): Int
 
     @JvmStatic external fun inputReset(): Int
+
+    @JvmStatic external fun inputObstacle(): Int
 }
 
 /**
@@ -408,6 +417,8 @@ private object JniEngineInput : EngineInput {
     override fun reset(): Int = EngineRtcJni.inputReset()
 
     override fun setDisplay(displayId: Long): Int = EngineRtcJni.inputSetDisplay(displayId)
+
+    override fun obstacle(): Int = EngineRtcJni.inputObstacle()
 }
 
 private class JniEnginePeer(
@@ -531,6 +542,21 @@ private class JniEnginePeer(
             val out = LongArray(3)
             checkRtcResult(EngineRtcJni.videoLatency(handle, out), "读取延迟统计")
             EngineVideoLatency(out[0].toInt(), out[1], out[2])
+        }
+
+    override fun videoDetails(): EngineVideoDetails =
+        guard.use {
+            val out = LongArray(4)
+            val names = arrayOfNulls<ByteArray>(2)
+            checkRtcResult(EngineRtcJni.videoDetails(handle, out, names), "读取编解码细节")
+            EngineVideoDetails(
+                encoderKind = out[0].toInt(),
+                encoderName = names[0]?.decodeToString().orEmpty(),
+                encoderMicros = out[1].toInt(),
+                decoderKind = out[2].toInt(),
+                decoderName = names[1]?.decodeToString().orEmpty(),
+                bytesReceived = out[3],
+            )
         }
 
     override fun networkState(): EngineNetworkState? =

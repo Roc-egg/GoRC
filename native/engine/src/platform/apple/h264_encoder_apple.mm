@@ -55,6 +55,26 @@ VTCompressionSessionRef createSession(int width, int height, bool lowLatency, VT
     return session;
 }
 
+CodecInfo describeEncoder([[maybe_unused]] VTCompressionSessionRef session, [[maybe_unused]] bool lowLatency) {
+#if TARGET_OS_OSX
+    // 低延迟码控只有硬件编码器提供（WWDC21），这种会话也不回答下面这个属性。
+    if (lowLatency) return {CodecKind::Hardware, "VideoToolbox"};
+    CFTypeRef hardware = nullptr;
+    const OSStatus status = VTSessionCopyProperty(session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                                  kCFAllocatorDefault, &hardware);
+    CodecInfo info{CodecKind::Unknown, "VideoToolbox"};
+    if (status == noErr && hardware != nullptr) {
+        info.kind = CFEqual(hardware, kCFBooleanTrue) ? CodecKind::Hardware : CodecKind::Software;
+    }
+    if (hardware != nullptr) CFRelease(hardware);
+    return info;
+#elif TARGET_OS_SIMULATOR
+    return {CodecKind::Software, "VideoToolbox"};
+#else
+    return {CodecKind::Hardware, "VideoToolbox"};  // iOS 真机只有硬件编码器
+#endif
+}
+
 }  // namespace
 
 H264Encoder::H264Encoder(EncodedFrameSink sink) : sink_(std::move(sink)) {}
@@ -66,6 +86,7 @@ std::unique_ptr<H264Encoder> H264Encoder::create(int width, int height, int fps,
     auto encoder = std::make_unique<H264Encoder>(std::move(sink));
     VTCompressionSessionRef session = createSession(width, height, true, &H264Encoder::outputCallback, encoder.get());
     // 没有硬件编码器的环境（虚拟机、部分 CI）退回普通模式，保证至少能出画面。
+    const bool lowLatency = session != nullptr;
     if (session == nullptr) session = createSession(width, height, false, &H264Encoder::outputCallback, encoder.get());
     if (session == nullptr) return nullptr;
     encoder->session_ = session;
@@ -82,6 +103,7 @@ std::unique_ptr<H264Encoder> H264Encoder::create(int width, int height, int fps,
     setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef) @(fps * 3600));
     setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef) @3600);
     VTCompressionSessionPrepareToEncodeFrames(session);
+    encoder->info_ = describeEncoder(session, lowLatency);
     log::info(kTag, "H.264 编码器已创建（" + std::to_string(width) + "×" + std::to_string(height) + "，" +
                         std::to_string(fps) + " fps，" + std::to_string(bitrateKbps) + " kbps）");
     return encoder;

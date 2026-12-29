@@ -21,5 +21,7 @@ int text(const char *utf8);
 int reset();
 /** 之后的指针坐标映射到 displayId（0 为主显示器）；显示器不存在返回 GORC_ERR_NOT_FOUND。 */
 int setDisplay(int64_t displayId);
+/** 注入眼下为什么不起作用，GORC_INPUT_OBSTACLE_*。 */
+int obstacle();
 
 }  // namespace gorc::input

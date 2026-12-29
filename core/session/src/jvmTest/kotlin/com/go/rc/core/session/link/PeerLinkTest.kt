@@ -12,6 +12,7 @@ import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
+import com.go.rc.core.protocol.InputObstacle
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.protocol.realtime.RealtimeEvent
 import com.go.rc.core.protocol.realtime.RealtimeFrame
@@ -113,6 +114,13 @@ class PeerLinkTest {
                     // 被控端在控制通道打开时报告采集状态（capture-state），主控端据此决定画面区显示画面还是原因。
                     assertEquals(CaptureStateKind.STREAMING, withTimeout(5_000) { controllerLink.remoteCapture.first { it != null } })
                     assertNull(controlledLink.remoteCapture.value, "被控端不接收 capture-state")
+                    // 被控端每秒报告推流情况（stream-stats），本机解码器的情况直接问引擎。
+                    val stream = withTimeout(5_000) { controllerLink.remoteStats.first { it != null && it.encodedFps > 0 } }!!
+                    assertTrue(stream.encodedFps in 1..60 && stream.encodeMicros!! in 1..1_000_000, "推流情况 $stream")
+                    assertTrue(!stream.encoder.isNullOrEmpty(), "说得出编码器的名称")
+                    assertNull(controlledLink.remoteStats.value, "被控端不接收 stream-stats")
+                    val details = controllerLink.peer.videoDetails()
+                    assertTrue(details.decoder != null && details.bytesReceived > 0 && details.encoder == null, "解码情况 $details")
                     // 延迟统计（docs/04 §11）：时钟对齐完成后有往返与端到端延迟；同一进程里两端时钟相同，偏差约为 0。
                     val latency =
                         withTimeout(10_000) {
@@ -157,6 +165,13 @@ class PeerLinkTest {
             )
             // 会话开始时输入映射回到主显示器。
             assertEquals("display 0", injector.events.first())
+
+            // 系统悄悄丢弃注入的键鼠时（Windows 上管理员权限的窗口在最前面），主控端知道原因，恢复后也知道。
+            assertEquals(InputObstacle.NONE, controllerLink.remoteObstacle.value)
+            injector.obstacle = InputObstacle.ELEVATED_WINDOW
+            withTimeout(5_000) { controllerLink.remoteObstacle.first { it == InputObstacle.ELEVATED_WINDOW } }
+            injector.obstacle = InputObstacle.NONE
+            withTimeout(5_000) { controllerLink.remoteObstacle.first { it == InputObstacle.NONE } }
 
             // 多显示器（docs/04 §7）：主控端收到被控端的显示器列表；选中后被控端把输入映射到同一块并回报。
             // 合成画面不随显示器变化，这里验证的是列表、选择与回报的流程。
@@ -561,4 +576,9 @@ internal class RecordingInjector : InputInjector {
     }
 
     override fun setDisplay(displayId: Long) = events.add("display $displayId")
+
+    @Volatile
+    var obstacle = InputObstacle.NONE
+
+    override fun obstacle() = obstacle
 }

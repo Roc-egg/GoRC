@@ -6,7 +6,8 @@
 // - 按键用扫描码（KEYEVENTF_SCANCODE）：协议里的 HID 用法码表示物理键位，扫描码同样是物理键位，由被控端当前的
 //   键盘布局解释；少数没有稳定扫描码的键（Pause、PrintScreen、NumLock、音量）改用虚拟键码。
 // - 不需要系统授权。但按 UIPI，普通权限的进程向管理员权限的窗口注入会被系统静默丢弃，UAC 安全桌面也收不到；
-//   这些场景要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。
+//   这些场景要靠 V1.x 的 SYSTEM 服务（docs/02 §3.5）。提权的窗口在前台时，连移动光标也不行，重连也没用；obstacle()
+//   把它查出来，主控端才说得清为什么没反应。
 // - 引擎记录按下的按钮与按键，会话结束（gorc_input_reset）时全部抬起，被控端不会留下“粘住”的键。
 #include "input/input_injector.hpp"
 #include "platform/windows/display_windows.hpp"
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -155,11 +157,61 @@ INPUT buttonInput(int index, bool pressed) {
     return input;
 }
 
+/** 进程的完整性级别（SECURITY_MANDATORY_*_RID）；查不到时为空，原因在 GetLastError。 */
+std::optional<DWORD> integrityLevel(HANDLE process) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return std::nullopt;
+    alignas(TOKEN_MANDATORY_LABEL) BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    DWORD length = 0;
+    std::optional<DWORD> level;
+    if (GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof(buffer), &length)) {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buffer)->Label.Sid;
+        level = *GetSidSubAuthority(sid, static_cast<DWORD>(*GetSidSubAuthorityCount(sid) - 1));
+    }
+    CloseHandle(token);
+    return level;
+}
+
+/** 前台窗口属于权限更高的进程：系统不让本进程的注入生效，光标也移不动。 */
+bool foregroundIsElevated() {
+    static const std::optional<DWORD> own = integrityLevel(GetCurrentProcess());
+    HWND window = GetForegroundWindow();
+    DWORD processId = 0;
+    if (!own.has_value() || window == nullptr) return false;
+    GetWindowThreadProcessId(window, &processId);
+    if (processId == 0 || processId == GetCurrentProcessId()) return false;
+    // 普通权限查不到提权进程的令牌，“拒绝访问”本身就说明对方权限更高；本进程已经提权时不这样推断。
+    const bool deniedMeansElevated = *own < SECURITY_MANDATORY_HIGH_RID;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+    if (process == nullptr) return deniedMeansElevated && GetLastError() == ERROR_ACCESS_DENIED;
+    const std::optional<DWORD> level = integrityLevel(process);
+    const DWORD error = level.has_value() ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(process);
+    return level.has_value() ? *level > *own : deniedMeansElevated && error == ERROR_ACCESS_DENIED;
+}
+
+/** 正显示着锁屏或 UAC 确认：普通权限的进程打不开那个桌面。 */
+bool onSecureDesktop() {
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (desktop == nullptr) return true;
+    CloseDesktop(desktop);
+    return false;
+}
+
+/** 有程序（多为游戏）把光标限制在一小块里，这时光标不动是正常的。 */
+bool cursorIsClipped() {
+    RECT clip{};
+    if (!GetClipCursor(&clip)) return false;
+    return clip.right - clip.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
+           clip.bottom - clip.top < GetSystemMetrics(SM_CYVIRTUALSCREEN);
+}
+
 class Injector {
 public:
     int pointer(int x, int y, int buttons) {
         std::lock_guard<std::mutex> lock(mutex_);
         std::vector<INPUT> inputs;
+        if (!hasPosition_ || x != x_ || y != y_) watchCursor();
         // 先移动（按住按钮时系统自然视为拖动），再在新位置上逐个处理按下、抬起。
         if (!hasPosition_ || x != x_ || y != y_) {
             INPUT move{};
@@ -248,10 +300,52 @@ public:
             if (code != kNoKey) inputs.push_back(keyInput(code, false));
         }
         keysDown_.reset();
+        stillMoves_ = 0;
         return send(inputs);
     }
 
+    int obstacle() {
+        const int reason = findObstacle();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reason == obstacle_) return reason;
+        obstacle_ = reason;
+        switch (reason) {
+            case GORC_INPUT_OBSTACLE_ELEVATED_WINDOW:
+                log::warn(kTag, "前台窗口的权限比 GoRC 高（以管理员身份运行），系统会丢弃注入的键鼠");
+                break;
+            case GORC_INPUT_OBSTACLE_SECURE_DESKTOP:
+                log::warn(kTag, "正在锁屏或显示系统确认，注入的键鼠不起作用");
+                break;
+            case GORC_INPUT_OBSTACLE_UNRESPONSIVE:
+                log::warn(kTag, "注入了移动，光标却没有动，原因不明（可能被安全软件拦下）");
+                break;
+            default:
+                log::info(kTag, "注入的键鼠恢复正常");
+                break;
+        }
+        return reason;
+    }
+
 private:
+    int findObstacle() {
+        if (onSecureDesktop()) return GORC_INPUT_OBSTACLE_SECURE_DESKTOP;
+        if (foregroundIsElevated()) return GORC_INPUT_OBSTACLE_ELEVATED_WINDOW;
+        bool still = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            still = stillMoves_ >= kStillMovesLimit;
+        }
+        return still && !cursorIsClipped() ? GORC_INPUT_OBSTACLE_UNRESPONSIVE : GORC_INPUT_OBSTACLE_NONE;
+    }
+
+    /** 调用方持有 [mutex_]。每次注入移动之前看一眼光标：之前的移动都没有让它挪动，就是没起作用。 */
+    void watchCursor() {
+        POINT at{};
+        if (!GetCursorPos(&at)) return;
+        stillMoves_ = at.x == cursor_.x && at.y == cursor_.y ? stillMoves_ + 1 : 0;
+        cursor_ = at;
+    }
+
     int send(const std::vector<INPUT> &inputs) {
         if (inputs.empty()) return GORC_OK;
         const UINT count = static_cast<UINT>(inputs.size());
@@ -307,6 +401,8 @@ private:
     }
 
     static constexpr ULONGLONG kDisplayRecheckMillis = 1000;
+    /** 画面放大时几次移动可能还不到一个像素，要连续这么多次不动才算。 */
+    static constexpr int kStillMovesLimit = 40;
 
     std::mutex mutex_;
     int64_t display_ = 0;  // 坐标映射的显示器（\\.\DISPLAYn 的 n），0 为主显示器
@@ -319,6 +415,9 @@ private:
     int buttons_ = 0;
     std::bitset<256> keysDown_;
     bool loggedFailure_ = false;
+    POINT cursor_{-1, -1};
+    int stillMoves_ = 0;
+    int obstacle_ = GORC_INPUT_OBSTACLE_NONE;
 };
 
 Injector &injector() {
@@ -343,5 +442,7 @@ int text(const char *utf8) { return injector().text(utf8); }
 int reset() { return injector().reset(); }
 
 int setDisplay(int64_t displayId) { return injector().setDisplay(displayId); }
+
+int obstacle() { return injector().obstacle(); }
 
 }  // namespace gorc::input

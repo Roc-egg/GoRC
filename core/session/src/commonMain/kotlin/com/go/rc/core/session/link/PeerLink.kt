@@ -14,6 +14,7 @@ import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.IceServerConfig
+import com.go.rc.core.protocol.InputObstacle
 import com.go.rc.core.protocol.SealedBody
 import com.go.rc.core.protocol.chunked.AuxKind
 import com.go.rc.core.protocol.chunked.AuxObject
@@ -52,6 +53,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /** 媒体连接的状态，界面据此显示“正在连接”、链路类型、重连或结束。 */
@@ -177,6 +180,16 @@ class PeerLink(
 
     /** 主控端：被控端最近一次报告的编码参数（统计浮层）；被控端始终为 null。 */
     val remoteVideo: StateFlow<ControlMessage.VideoState?> = mutableRemoteVideo.asStateFlow()
+
+    private val mutableRemoteStats = MutableStateFlow<ControlMessage.StreamStats?>(null)
+
+    /** 主控端：被控端每秒报告的推流情况（统计浮层）；对方是旧版本、本机是被控端时为 null。 */
+    val remoteStats: StateFlow<ControlMessage.StreamStats?> = mutableRemoteStats.asStateFlow()
+
+    private val mutableRemoteObstacle = MutableStateFlow(InputObstacle.NONE)
+
+    /** 主控端：被控端的系统眼下为什么不接受键鼠；对方是旧版本、本机是被控端时一直是 NONE。 */
+    val remoteObstacle: StateFlow<InputObstacle> = mutableRemoteObstacle.asStateFlow()
 
     private val mutableRemoteCapture = MutableStateFlow<CaptureStateKind?>(null)
 
@@ -368,6 +381,13 @@ class PeerLink(
         var controlOpen = false
         var appliedTarget: EncoderTarget? = null
 
+        /** 上一次报告推流情况的时刻与当时已发的帧数，用来算这一秒的帧率。 */
+        var reportedAt: TimeMark? = null
+        var reportedFrames = 0L
+
+        /** 最近一次经 `input-state` 告诉主控端的情况；每代连接都从头报一次，主控端不会留着旧的。 */
+        var reportedObstacle: InputObstacle? = null
+
         /** 最近一次经 `video-state` 告诉主控端的码率。 */
         var reportedKbps = 0
         val quality = QualityController()
@@ -447,6 +467,12 @@ class PeerLink(
                             while (true) {
                                 delay(NETWORK_TICK_MILLIS)
                                 events.send(Event.NetworkTick)
+                            }
+                        }
+                        launch {
+                            while (true) {
+                                delay(STREAM_STATS_MILLIS)
+                                events.send(Event.StreamStatsTick)
                             }
                         }
                     }
@@ -550,6 +576,11 @@ class PeerLink(
 
             is Event.CursorFrame -> {
                 if (connection.cursorTracker.onFrame(event.frame)) publishCursor()
+            }
+
+            Event.StreamStatsTick -> {
+                reportStreamStats()
+                reportInputObstacle()
             }
 
             Event.CursorTick -> {
@@ -1115,6 +1146,16 @@ class PeerLink(
                 mutableRemoteVideo.value = message
             }
 
+            role == SessionRole.CONTROLLER && message is ControlMessage.StreamStats -> {
+                val name = message.encoder?.filterNot { it.isISOControl() }?.take(MAX_ENCODER_NAME)
+                mutableRemoteStats.value = message.copy(encoder = name)
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.InputState -> {
+                if (mutableRemoteObstacle.value != message.obstacle) log.i { "对方的系统是否接受键鼠：${message.obstacle}" }
+                mutableRemoteObstacle.value = message.obstacle
+            }
+
             role == SessionRole.CONTROLLER && message is ControlMessage.CaptureState -> {
                 if (mutableRemoteCapture.value != message.state) log.i { "对方的屏幕采集：${message.state}" }
                 mutableRemoteCapture.value = message.state
@@ -1208,6 +1249,41 @@ class PeerLink(
             }
         }
         current.control.send(ControlMessage.VideoState(VideoCodec.H264, target.width, target.height, target.fps, target.bitrateKbps))
+    }
+
+    /** 被控端：把这一秒的推流情况告诉主控端。每一代连接的第一次只记下起点。 */
+    private fun reportStreamStats() {
+        val current = connection
+        if (!current.controlOpen || mutableCapture.value != CaptureStatus.STREAMING) return
+        val sent = current.peer.videoStats().framesSent
+        val elapsed = current.reportedAt?.elapsedNow()?.inWholeMilliseconds
+        val frames = sent - current.reportedFrames
+        current.reportedAt = TimeSource.Monotonic.markNow()
+        current.reportedFrames = sent
+        if (elapsed == null || elapsed <= 0) return
+        val details = current.peer.videoDetails()
+        val network = current.peer.networkState()
+        current.control.send(
+            ControlMessage.StreamStats(
+                encodedFps = ((frames * 1000 + elapsed / 2) / elapsed).toInt().coerceAtLeast(0),
+                encodeMicros = details.encodeMicros,
+                hardware = details.encoder?.hardware,
+                encoder = details.encoder?.name?.ifEmpty { null },
+                availableKbps = network?.availableKbps,
+                lossPermille = network?.let { (it.lossRate * 1000).roundToInt() },
+            ),
+        )
+    }
+
+    /** 被控端：系统悄悄丢弃注入的键鼠时告诉主控端原因，否则对方只觉得“没反应”，以为是连接的问题。 */
+    private fun reportInputObstacle() {
+        val current = connection
+        val injector = inputInjector?.takeIf { controlGranted } ?: return
+        if (!current.controlOpen) return
+        val obstacle = injector.obstacle()
+        if (obstacle == current.reportedObstacle) return
+        current.reportedObstacle = obstacle
+        current.control.send(ControlMessage.InputState(obstacle))
     }
 
     private fun differs(
@@ -1443,6 +1519,8 @@ class PeerLink(
 
         data object CursorTick : Event
 
+        data object StreamStatsTick : Event
+
         data object ClockPingTick : Event
 
         data object SessionEnded : Event
@@ -1481,6 +1559,10 @@ private const val PERMISSION_POLL_MILLIS = 2_000L
 
 /** 画质控制器的更新间隔（docs/04 §3.5）。 */
 private const val NETWORK_TICK_MILLIS = 200L
+private const val STREAM_STATS_MILLIS = 1_000L
+
+/** 对方报告的编码器名称只显示这么长。 */
+private const val MAX_ENCODER_NAME = 64
 
 /** 码率变化不到这个比例就不下发给编码器；不到 [REPORT_TOLERANCE] 就不告诉主控端（统计里只是参考）。 */
 private const val BITRATE_TOLERANCE = 0.05

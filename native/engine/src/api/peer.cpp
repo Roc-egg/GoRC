@@ -239,6 +239,21 @@ GORC_API int gorc_video_get_latency(gorc_peer *peer, gorc_video_latency *out) {
     });
 }
 
+GORC_API int gorc_video_get_details(gorc_peer *peer, gorc_video_details *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取编解码细节", [&] {
+        const gorc::transport::Peer::VideoDetails details = peer->peer->videoDetails();
+        *out = gorc_video_details{};
+        out->encoder_kind = static_cast<int>(details.encoder.kind);
+        copyName(details.encoder.name, out->encoder_name, sizeof(out->encoder_name));
+        out->encoder_us = details.encoderMicros;
+        out->decoder_kind = static_cast<int>(details.decoder.kind);
+        copyName(details.decoder.name, out->decoder_name, sizeof(out->decoder_name));
+        out->bytes_received = details.bytesReceived;
+        return GORC_OK;
+    });
+}
+
 GORC_API int gorc_peer_get_network(gorc_peer *peer, gorc_network_state *out) {
     if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
     return guarded("读取网络状况", [&] {

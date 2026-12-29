@@ -49,6 +49,7 @@ bool canDecodeH264(ID3D11Device *device) {
 }  // namespace
 
 struct H264DecoderMf::Impl {
+    std::string adapter;
     ComPtr<IMFDXGIDeviceManager> manager;  // 硬件解码时不为空；解码器借用它，所以声明在前、最后释放
     ComPtr<IMFTransform> transform;
     ComPtr<IMFSample> outputSample;
@@ -261,9 +262,12 @@ H264DecoderMf::~H264DecoderMf() = default;
 
 bool H264DecoderMf::hardware() const { return impl_->manager != nullptr; }
 
+const std::string &H264DecoderMf::adapter() const { return impl_->adapter; }
+
 std::unique_ptr<H264DecoderMf> H264DecoderMf::create(ID3D11Device *device) {
     auto impl = std::make_unique<Impl>();
     const std::string adapter = device != nullptr ? describeAdapter(device).name : std::string();
+    impl->adapter = adapter;
     if (device != nullptr && !canDecodeH264(device)) {
         log::info(kTag, "显卡 " + adapter + " 不支持 H.264 硬件解码");
         return nullptr;

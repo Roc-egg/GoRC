@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "gorc/engine.h"
+#include "platform/ohos/codec_info_ohos.hpp"
 #include "platform/ohos/screen_share_ohos.hpp"
 #include "util/clock.hpp"
 #include "util/log.hpp"
@@ -258,8 +259,9 @@ private:
             log::warn(kTag, "无法把屏幕画面接到编码器");
             return false;
         }
+        encoderInfo_ = platform::describeCodec(true);
         publishState();
-        log::info(kTag, "H.264 编码器已创建（" + std::to_string(width_) + "×" + std::to_string(height_) + "，" +
+        log::info(kTag, "H.264 编码器已创建（" + encoderInfo_.name + "，" + std::to_string(width_) + "×" + std::to_string(height_) + "，" +
                             std::to_string(options_.fps) + " fps，" + std::to_string(options_.bitrateKbps) + " kbps）");
         return true;
     }
@@ -335,12 +337,14 @@ private:
         state_.height = height_;
         state_.fps = options_.fps;
         state_.bitrateKbps = options_.bitrateKbps;
+        state_.encoder = encoderInfo_;
     }
 
     // start 之后只在控制线程上访问；stop 在线程结束后访问。
     SenderOptions options_;
     ScreenGeometry geometry_;
     OH_AVCodec *codec_ = nullptr;
+    CodecInfo encoderInfo_;
     OHNativeWindow *window_ = nullptr;
     std::shared_ptr<EncoderState> encoder_;
     std::unique_ptr<StateRef> callbackRef_;

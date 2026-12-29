@@ -14,11 +14,22 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "util/clock.hpp"
 
 namespace gorc::video {
+
+/** 编码或解码由谁完成；数值与 engine.h 的 GORC_CODEC_* 相同。 */
+enum class CodecKind { Unknown = 0, Hardware = 1, Software = 2 };
+
+/** 正在用的编码器或解码器，只供统计显示：一眼看出有没有用上显卡。 */
+struct CodecInfo {
+    CodecKind kind = CodecKind::Unknown;
+    std::string name;  // 系统或驱动报告的名称，可能为空
+};
 
 /** 发送端参数（engine.h 的 gorc_video_sender_config，已填好默认值）。 */
 struct SenderOptions {
@@ -38,6 +49,7 @@ struct SenderState {
     int height = 0;
     int fps = 0;
     int bitrateKbps = 0;
+    CodecInfo encoder;
 };
 
 /** 系统不报告刷新率时（部分内建屏、虚拟显示器）按 60 Hz 处理。 */
@@ -144,9 +156,24 @@ struct ReceiverCounters {
     std::atomic<uint64_t> framesReceived{0};
     std::atomic<uint64_t> framesDecoded{0};
     std::atomic<uint64_t> framesDropped{0};
+    std::atomic<uint64_t> bytesReceived{0};
     std::atomic<int> width{0};
     std::atomic<int> height{0};
     LatencyWindow latency;
+
+    /** 解码器建好（或中途换了一个）之后调用，可以在任意线程。 */
+    void setDecoder(CodecInfo info) {
+        std::lock_guard<std::mutex> lock(decoderMutex_);
+        decoder_ = std::move(info);
+    }
+    CodecInfo decoder() {
+        std::lock_guard<std::mutex> lock(decoderMutex_);
+        return decoder_;
+    }
+
+private:
+    std::mutex decoderMutex_;
+    CodecInfo decoder_;
 };
 
 /** 一个正在运行的“解码 + 渲染”器。 */

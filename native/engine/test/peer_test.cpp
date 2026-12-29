@@ -244,6 +244,14 @@ bool testDisplays() {
         std::fprintf(stderr, "不存在的显示器应返回 GORC_ERR_NOT_FOUND\n");
         return false;
     }
+    // 输入是否受阻：结果取决于这台机器此刻的前台窗口，只检查它说得出来。
+    const int obstacle = gorc_input_obstacle();
+    std::printf("输入受阻的原因：%d\n", obstacle);
+    if (input == GORC_ERR_NOT_SUPPORTED ? obstacle != GORC_ERR_NOT_SUPPORTED
+                                        : obstacle < GORC_INPUT_OBSTACLE_NONE || obstacle > GORC_INPUT_OBSTACLE_UNRESPONSIVE) {
+        std::fprintf(stderr, "输入受阻的原因不在范围内\n");
+        return false;
+    }
     return true;
 }
 
@@ -361,6 +369,20 @@ VideoResult testVideo(Side &controller, Side &controlled) {
     }
     if (received.width != 640 || received.height != 360 || sent.keyframes_sent < 1) {
         std::fprintf(stderr, "视频参数不对\n");
+        return VideoResult::Failed;
+    }
+    // 编解码细节：本机的编码器、解码器都要说得出名称；编码耗时是同一个时钟的差，不会为负，也不会到秒级。
+    gorc_video_details encoding{};
+    gorc_video_details decoding{};
+    gorc_video_get_details(controlled.peer, &encoding);
+    gorc_video_get_details(controller.peer, &decoding);
+    const char *kinds[] = {"未知", "硬件", "软件"};
+    std::printf("编码器：%s（%s，%d µs），解码器：%s（%s），收到 %llu 字节\n", encoding.encoder_name, kinds[encoding.encoder_kind],
+                encoding.encoder_us, decoding.decoder_name, kinds[decoding.decoder_kind],
+                static_cast<unsigned long long>(decoding.bytes_received));
+    if (encoding.encoder_name[0] == '\0' || decoding.decoder_name[0] == '\0' || encoding.encoder_us <= 0 ||
+        encoding.encoder_us > 1000000 || decoding.bytes_received == 0 || decoding.encoder_name[0] != '\0') {
+        std::fprintf(stderr, "编解码细节不对\n");
         return VideoResult::Failed;
     }
     // 延迟统计（docs/04 §11）：同一进程里两端时钟相同（偏差为 0），“呈现 − 采集”就是端到端延迟，应在 0–2 秒之间。

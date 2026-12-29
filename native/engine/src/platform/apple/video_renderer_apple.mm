@@ -243,10 +243,29 @@ private:
         sps_ = std::move(newSps);
         pps_ = std::move(newPps);
         waitingForKeyframe_ = true;
+        counters_->setDecoder(describeDecoder());
         const CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
         log::info(kTag, "H.264 解码器已创建（" + std::to_string(dimensions.width) + "×" +
                             std::to_string(dimensions.height) + "）");
         return true;
+    }
+
+    CodecInfo describeDecoder() const {
+#if TARGET_OS_OSX
+        CFTypeRef hardware = nullptr;
+        const OSStatus status = VTSessionCopyProperty(session_, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+                                                      kCFAllocatorDefault, &hardware);
+        CodecInfo info{CodecKind::Unknown, "VideoToolbox"};
+        if (status == noErr && hardware != nullptr) {
+            info.kind = CFEqual(hardware, kCFBooleanTrue) ? CodecKind::Hardware : CodecKind::Software;
+        }
+        if (hardware != nullptr) CFRelease(hardware);
+        return info;
+#elif TARGET_OS_SIMULATOR
+        return {CodecKind::Software, "VideoToolbox"};
+#else
+        return {CodecKind::Hardware, "VideoToolbox"};  // iOS 真机只有硬件解码器
+#endif
     }
 
     void invalidateSession() {
