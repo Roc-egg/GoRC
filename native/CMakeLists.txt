@@ -249,7 +249,8 @@ if(GORC_WITH_JNI)
         target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
     elseif(WIN32)
         # 桌面 Windows 经 JAWT 取画面组件的 HWND；jawt.dll 在运行时加载，不在链接期依赖。
-        target_sources(gorc_engine PRIVATE engine/src/platform/windows/jawt_hwnd_windows.cpp)
+        target_sources(gorc_engine PRIVATE engine/src/platform/windows/jawt_hwnd_windows.cpp
+                                           engine/src/platform/windows/borderless_window.cpp)
         target_compile_definitions(gorc_engine PRIVATE GORC_WITH_JAWT=1)
     elseif(GORC_LINUX_DESKTOP)
         # 桌面 Linux 经 JAWT 取画面组件的 X11 窗口；libjawt 在运行时加载。

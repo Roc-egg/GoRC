@@ -56,6 +56,12 @@ internal object EngineJawt {
         window: Long,
         owner: Long,
     )
+
+    /** 只在 Windows 的引擎里注册。 */
+    @JvmStatic external fun setBorderlessFullscreen(
+        window: Long,
+        fullscreen: Boolean,
+    ): Boolean
 }
 
 /**
@@ -93,6 +99,15 @@ fun stickToTopOf(
     if (!osName.startsWith("mac") || Engines.load() == null) return
     EngineJawt.stickToTopOf(window, owner)
 }
+
+/**
+ * Windows：窗口（[window] 为它的 HWND）去掉边框、铺满所在的显示器，或恢复原样。返回 false 表示没有处理，其他系统总是这样，
+ * 它们用 Compose 自己的全屏。Compose 在 Windows 上用的是独占全屏，不适合（原因见 borderless_window.cpp）。
+ */
+fun setBorderlessFullscreen(
+    window: Long,
+    fullscreen: Boolean,
+): Boolean = osName.startsWith("windows") && Engines.load() != null && EngineJawt.setBorderlessFullscreen(window, fullscreen)
 
 /**
  * 桌面远程画面的原生渲染目标（docs/02 §3.4），把 [handle] 交给 `RtcPeer.setVideoRenderTarget`，

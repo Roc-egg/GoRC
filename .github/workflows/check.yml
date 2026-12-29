@@ -145,6 +145,18 @@ jobs:
         shell: pwsh
         # PowerShell 会在 "." 处拆开未加引号的 -P 参数，必须整体加引号。
         run: ./gradlew.bat "-Pgorc.engine.tests=required" :core:engine:jvmTest :core:storage:jvmTest
+      # 真的开窗口进出全屏；runner 有桌面。截图留着，出错时看得到是什么样子。
+      - name: 全屏测试（必须运行）
+        shell: pwsh
+        run: ./gradlew.bat "-Pgorc.engine.tests=required" :shared:jvmTest --tests "*WindowsFullscreenTest"
+      - name: 上传全屏测试的截图
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-fullscreen
+          path: shared/build/fullscreen/
+          if-no-files-found: ignore
+          retention-days: 14
       # 免安装的应用目录（内置 JRE 与引擎），供 Windows 真机验证画面与键鼠（ADR-023 P4）；信令地址在应用设置里填写。
       # main 推送时由下面的 windows-dev-release 作业转存到预发布 windows-dev，国内下载比构件快得多；构件名改动要同步那边。
       - name: 打包 Windows 桌面应用（免安装目录）

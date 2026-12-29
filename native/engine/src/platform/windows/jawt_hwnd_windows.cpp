@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 
+#include "platform/windows/borderless_window.hpp"
 #include "util/log.hpp"
 
 namespace gorc::platform {
@@ -85,11 +86,18 @@ void setLayerBounds(JNIEnv *, jclass, jlong, jint, jint, jint, jint, jboolean) {
 // HWND 归 AWT 所有，引擎不持有引用；渲染器在 Kotlin 清空渲染目标时已释放交换链。
 void detachLayer(JNIEnv *, jclass, jlong) {}
 
+jboolean setBorderlessFullscreen(JNIEnv *, jclass, jlong window, jboolean fullscreen) {
+    const bool done = windows::setBorderlessFullscreen(reinterpret_cast<HWND>(static_cast<intptr_t>(window)), fullscreen == JNI_TRUE);
+    if (!done) log::warn(kTag, "无法进出全屏，错误码 " + std::to_string(GetLastError()));
+    return done ? JNI_TRUE : JNI_FALSE;
+}
+
 const JNINativeMethod kMethods[] = {
     {const_cast<char *>("attachLayer"), const_cast<char *>("(Ljava/awt/Component;Ljava/lang/String;)J"),
      reinterpret_cast<void *>(attachLayer)},
     {const_cast<char *>("setLayerBounds"), const_cast<char *>("(JIIIIZ)V"), reinterpret_cast<void *>(setLayerBounds)},
     {const_cast<char *>("detachLayer"), const_cast<char *>("(J)V"), reinterpret_cast<void *>(detachLayer)},
+    {const_cast<char *>("setBorderlessFullscreen"), const_cast<char *>("(JZ)Z"), reinterpret_cast<void *>(setBorderlessFullscreen)},
 };
 
 }  // namespace

@@ -18,12 +18,14 @@ import androidx.compose.ui.window.WindowState
 import com.go.rc.FullscreenHost
 import com.go.rc.PictureOverlay
 import com.go.rc.core.engine.hideMenuBarInFullscreen
+import com.go.rc.core.engine.setBorderlessFullscreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.awt.Frame
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.MouseInfo
@@ -50,6 +52,9 @@ class DesktopFullscreen :
     private var window: ComposeWindow? = null
     private var before = WindowPlacement.Floating
 
+    /** Windows 上由引擎去掉边框铺满屏幕，这时 Compose 仍以为是普通窗口。 */
+    private var borderless = false
+
     init {
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(
             KeyEventDispatcher { event ->
@@ -69,19 +74,49 @@ class DesktopFullscreen :
     }
 
     fun onPlacementChanged(placement: WindowPlacement) {
-        mutableActive.value = placement == WindowPlacement.Fullscreen
+        mutableActive.value = borderless || placement == WindowPlacement.Fullscreen
     }
 
     override fun enter(portrait: Boolean) {
         val state = state ?: return
-        if (state.placement == WindowPlacement.Fullscreen) return
+        if (mutableActive.value) return
         before = state.placement
-        state.placement = WindowPlacement.Fullscreen
+        if (!enterBorderless()) state.placement = WindowPlacement.Fullscreen
     }
 
     override fun exit() {
         val state = state ?: return
-        if (state.placement == WindowPlacement.Fullscreen) state.placement = before
+        if (borderless) {
+            leaveBorderless()
+        } else if (state.placement == WindowPlacement.Fullscreen) {
+            state.placement = before
+        }
+    }
+
+    private fun enterBorderless(): Boolean {
+        val window = window ?: return false
+        // 最大化的窗口先还原，直接改 AWT 的状态：经 Compose 要等下一次重组。
+        val maximized = before == WindowPlacement.Maximized
+        if (maximized) window.extendedState = window.extendedState and Frame.MAXIMIZED_BOTH.inv()
+        borderless = setBorderlessFullscreen(window.windowHandle, fullscreen = true)
+        if (borderless) {
+            mutableActive.value = true
+        } else if (maximized) {
+            window.maximize()
+        }
+        return borderless
+    }
+
+    private fun leaveBorderless() {
+        val window = window ?: return
+        borderless = false
+        setBorderlessFullscreen(window.windowHandle, fullscreen = false)
+        if (before == WindowPlacement.Maximized) window.maximize()
+        mutableActive.value = false
+    }
+
+    private fun ComposeWindow.maximize() {
+        extendedState = extendedState or Frame.MAXIMIZED_BOTH
     }
 
     override fun onSessionShown(shown: Boolean) = hideMenuBarInFullscreen(shown)

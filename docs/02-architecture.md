@@ -147,6 +147,7 @@ GoRC/
   - Windows（ADR-023 P4 已实现）：`DesktopVideoLayer` 经 JAWT 取重量级 Canvas 自己的子窗口 HWND（`JAWT_Win32DrawingSurfaceInfo.hwnd`），引擎在其上建 flip 模型交换链，位置、大小、显隐都由 AWT 管，不需要另外下发图层位置。桌面入口设置 `sun.awt.noerasebackground=true`，避免 AWT 用 GDI 擦背景与交换链画面互相覆盖。jawt.dll 运行时加载。
   - 开始接收与挂图层分两个入口：会话层连上后调 `RtcPeer.startVideoReceiver()`（只确保在解码，不动渲染目标），画面组件出现、消失时调 `setVideoRenderTarget(handle / 0)`。两者会同时到达，`NativeRtcPeer` 记下最新目标并在调用引擎后复核，引擎的开始、停止整段串行，所以最终生效的总是最后设置的目标。原先两者共用“0 = 只解码 / 摘下”，同时到达时会把刚挂上的窗口摘掉（Windows 白屏）。
   - 重量级图层之上无法叠加 Compose 内容（“空域”问题），会话工具栏放在画面外的上方（docs/01 §8.2，ADR-028）。要悬浮在画面上的用单独的小窗口：全屏时的工具栏是 `TopOverlayWindow`，统计是 `PictureOverlayWindow`。它们属于主窗口、无边框、不抢焦点，跟着主窗口进同一个全屏空间；收起时整个窗口隐藏，那一块才点得到画面。macOS 会把显示着的窗口都挪到菜单栏下面，菜单栏收起了也一样，所以引擎替它重写 `constrainFrameRect:toScreen:`，让它始终贴着主窗口的上边。macOS 还记得小窗口原来在哪个桌面，进出全屏时要关掉旧的、等动画结束再开新的，否则会把人从全屏里拉回桌面。
+  - Windows 的全屏不用 Compose 的 `WindowPlacement.Fullscreen`：它是 AWT 的独占全屏，标题栏还在、要独占显卡，失去焦点就最小化，与画面自己的交换链、远程软件的屏幕采集冲突，窗口会退回原来的大小而内容仍按整个屏幕排版。改由引擎去掉边框、铺满所在的显示器（`borderless_window.cpp`），与浏览器的全屏一样；这时 Compose 仍以为是普通窗口，是否全屏以 `DesktopFullscreen.active` 为准。
   - AWT 在 macOS 上总是先把按键交给系统输入法，`enableInputMethods(false)` 只是不理会结果，中文输入法照样弹出候选条；画面取得焦点时，引擎让 AWT 视图的 `inputContext` 返回 nil（`input_method_macos.mm`）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。

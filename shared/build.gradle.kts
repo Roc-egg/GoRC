@@ -1,3 +1,4 @@
+import com.go.rc.buildlogic.useNativeEngineInJvmTests
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 plugins {
@@ -149,3 +150,6 @@ if (ohosBuild) {
         }
     }
 }
+
+// Windows 的全屏要引擎配合（WindowsFullscreenTest）。
+useNativeEngineInJvmTests()
