@@ -338,6 +338,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 - **确认**：默认每次连接都要被控端用户点击接受。设置“被控时需要我确认”关闭后，通过认证（临时密码或信任的设备，§6.2、§6.4）与 `identity-proof` 的连接直接接受，授予申请的权限，信任的设备除去用户当时没有同意的（ADR-027）。此时临时密码是唯一的门槛，靠 §7 的长度、每次会话后更换与限速保证猜不中，但防不住用户把它告诉骗子，所以默认开启，设置页写明后果。跳过确认不影响被控浮条与一键断开。
 - **授权只在被控端执行**：被控端收到未授权的输入帧、剪贴板或文件数据时直接丢弃，不依赖主控端自觉。
 - 平台能力不支持的权限（如 iOS 被控的 `control`）在 `accepted` 中自动剔除，主控端据此显示“仅查看”。
+- 主控端选“仅查看”时只申请 `view`；对方的平台本来就不接受操作（iOS、鸿蒙）时申请 `view` 与 `file`。局域网里按 `lan-hello` 报的平台判断：它未经认证，但只影响本机申请什么，给不给仍由对方决定。
 - 同一时间只允许一个主控端控制（V1）；第二个请求收到 `reject {busy}`。
 
 ## 9. 数据通道协议
@@ -352,7 +353,8 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 | `gorc-input` | 1 | 可靠有序 | 实时二进制 | C→S | 按钮、按键、滚轮、文本、触控按下/抬起 |
 | `gorc-pointer` | 2 | 不可靠无序（不重传） | 实时二进制 | C→S | 指针移动、触控移动 |
 | `gorc-cursor` | 3 | 不可靠无序（不重传） | 实时二进制 | S→C | 光标位置与形状编号 |
-| `gorc-aux` | 4 | 可靠有序 | 分块二进制 | 双向 | 光标形状、剪贴板；文件在 V1.x 另开通道 |
+| `gorc-aux` | 4 | 可靠有序 | 分块二进制 | 双向 | 光标形状、剪贴板 |
+| `gorc-file` | 5 | 可靠有序 | 文本为 JSON，二进制为数据块 | 双向 | 浏览与传输文件（§9.5）；对方在 `caps` 里声明 `files` 后才发 |
 
 视频走 RTP 媒体轨（H.265/H.264，payload type 动态协商），声音（V1.x）走 Opus 轨。
 
@@ -360,7 +362,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink |
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink, files（能收发文件，§9.5） |
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
@@ -446,6 +448,54 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 - 像素是被控端显示器的物理像素（Retina 为 2 倍图），主控端按那块显示器的 `scale` 换算成逻辑尺寸再按本机屏幕绘制。
 - 每个形状在会话中只发一次，在第一个引用它的 `CursorPosition` 之前发出（两条通道之间不保证先后，主控端收到未知编号时先用默认光标）；两端都按发送顺序缓存最近 32 个，被淘汰的形状再次出现时重发。
 - 被控端没有授予剪贴板时也照样发送：被控端不接收 `gorc-aux`，主控端总是接收（只处理光标形状，剪贴板数据只在授予时处理）。
+
+### 9.5 `gorc-file` 文件传输（ADR-041）
+
+只在会话授予 `file` 时使用。双方都在 `caps` 里声明 `files: true` 才能用；被控端没有授予时不声明，也不接收这条通道。
+
+全部由主控端发起，编号 `id` 也都由主控端分配（用偶数，奇数留着以后给被控端用）。被控端发来的请求、主控端没有要过的 `offer`，一律不理。
+
+浏览：
+
+| type | 方向 | 字段 |
+|---|---|---|
+| `places` | C→S | id：要常用位置与磁盘 |
+| `place-list` | S→C | id, places[{kind, name, path, free?}]；kind 为 home / desktop / downloads / documents / pictures / photos（手机的系统相册）/ disk，不认识的按普通文件夹显示 |
+| `list` | C→S | id, path, name?：列出 `path`，有 `name` 时列出其中的这个子文件夹 |
+| `listing` | S→C | id, path, parent?, entries[{name, folder?, size?, modified?, hidden?}], more?, truncated?, photos?, readOnly?：path 为规整后的路径；photos 表示这是系统相册里的位置，只放得下照片与视频、不能新建文件夹，默认新的在前；readOnly 表示什么也放不进来；parent 没有时表示已经到顶；modified 为 Unix 毫秒；hidden 为系统里隐藏的，由主控端决定显不显示 |
+| `more` | C→S | id：要这次列表的下一页 |
+| `mkdir` | C→S | id, path, name |
+| `created` | S→C | id, name：清洗后的名字 |
+| `failed` | S→C | id, reason |
+
+- 路径是被控端自己的写法（`D:\资料`、`/Users/…`），主控端只原样送回，不自己拼接。
+- 一页最多 256 项，收到 `more` 才发下一页：一次发完几千项会让键鼠排在后面等。一个文件夹最多列 20000 项，超出时 `truncated`。
+- 被控端同时最多处理 8 个请求，再多回 `failed{busy}`。主控端不再等结果时（去看别的文件夹、超时）用同一个 id 发 `cancel`，被控端停下，不再占名额。
+
+传输：
+
+| type | 方向 | 字段 |
+|---|---|---|
+| `fetch` | C→S | id, path, names[]：把 `path` 里的这几项发过来 |
+| `offer` | 发 → 收 | id, name（第一项的名字）, items（选中的有几项）, files, bytes, manifest, into? |
+| `accept` | 收 → 发 | id, offset：从这里开始发（第一次为 0，续传时为已收到的位置） |
+| `ack` | 收 → 发 | id, received：已写入磁盘的位置 |
+| `done` | 收 → 发 | id：全部收完并放到了最终位置 |
+| `pause` | C→S | id, paused：暂停或继续一批。被控端发出的据此停下；主控端发出的自己会停，被控端只用来显示 |
+| `cancel` | 双向 | id, reason |
+
+`reason`：canceled / no-space / read-failed / write-failed / not-found / no-access（系统不允许）/ exists / too-many / busy / invalid / not-media（相册只收照片与视频）；不认识的按 canceled。
+
+- **一批是一条字节流**：开头 `manifest` 字节是清单（JSON 数组 [{path, size, modified?, folder?}]），后面是各文件的内容按清单顺序首尾相接，共 `bytes` 字节（含清单）。`offset`、`received` 都是在这条流里的位置。清单放在流里，几万个文件的清单也受下面的窗口约束，续传时也不用再发。
+- 数据块（二进制，小端序）：`u32 id, u64 offset`，之后为数据（≤ 16 KiB）。
+- 清单里的 `path` 用 `/` 分隔，传文件夹时带上文件夹名；`folder` 只用于空文件夹。一批最多 50000 项，清单最多 8 MiB，路径最多 32 层；数目、总长与 `offer` 不符，或主控端收到的项不在自己要的名字里，按 invalid 取消。
+- 上传时 `into` 是被控端的目标文件夹，由主控端指定；`fetch` 换来的 `offer` 没有 `into`，放在哪里由主控端自己记着。
+- 每个方向同一时间只传一批，其余排队；暂停的让出位置，继续时排到队尾。
+- 接收方只接受紧接着的数据块（offset 等于已收到的位置），不一致就取消。已收到、还没处理的数据超过 32 MiB 也取消：守规矩的发送方不会超过自己的窗口。
+- 文件名由接收方清洗后才使用：去掉路径跳转、控制字符与会让扩展名看着不一样的方向控制符，替换系统不允许的字符和保留设备名，截断过长的名字。
+- 先写进目标文件夹里的隐藏临时目录，一个文件（或一个文件夹）收齐后才改名到最终位置，重名时加编号；取消与会话结束时删掉没收齐的。
+- **不挤占键鼠与画面**：发送方记下每块的发出时间，收到 `ack` 得到往返时间；比最近见过的最短往返多出来的就是排队时间。排队超过 40 ms 收窄在途的量，不到一半就放宽，范围 32 KiB～8 MiB（`FileWindow`）。
+- **续传**：换成新的连接后（断线重连 §6.7、换到直连 §6.8），发送方用同一个 id 再发一次 `offer`，接收方按已写入的位置回 `accept`；已经结束的回 `done` 或 `cancel`。旧连接上最后几条消息可能丢了，所以主控端同时把没有传完的 `fetch`、暂停状态与自己取消过的再说一遍；被控端按 id 认出重复的，不会传两次。浏览请求不重发，直接当作失败，由界面重试。
 
 ## 10. 局域网直连协议
 

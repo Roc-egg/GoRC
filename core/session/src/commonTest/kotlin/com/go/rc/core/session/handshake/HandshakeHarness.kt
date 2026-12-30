@@ -47,6 +47,7 @@ internal class HandshakeEnv(
     /** 设置后，被控端把接受了的会话交给另一个进程（ADR-032），返回对方应当重连的端口。 */
     var handOver: ((VerifiedPeer, Approval) -> Int?)? = null
     var tamperNextSealed = false
+    var filesSupported = true
 
     /** 改写某一方发出的明文握手消息，模拟中间人或冒充者。 */
     var rewrite: (PeerMessage) -> PeerMessage = { it }
@@ -70,6 +71,7 @@ internal class HandshakeEnv(
             },
             trust = trust,
             skipApproval = { skipApproval },
+            filesSupported = { filesSupported },
         )
 
     /** 交出会话的那个进程；与 [endpoint] 用同一个身份，启用后代替它接受连接。 */

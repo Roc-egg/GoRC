@@ -69,9 +69,11 @@ import com.go.rc.ui.components.label
 import com.go.rc.ui.theme.AccentGradient
 import com.go.rc.ui.theme.GoRcColors
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.files_title
 import gorc.shared.generated.resources.ic_check
 import gorc.shared.generated.resources.ic_chevron_right
 import gorc.shared.generated.resources.ic_command
+import gorc.shared.generated.resources.ic_folder
 import gorc.shared.generated.resources.ic_fullscreen
 import gorc.shared.generated.resources.ic_fullscreen_exit
 import gorc.shared.generated.resources.ic_keyboard
@@ -353,6 +355,12 @@ private fun ToolbarButtons(
         var open by remember { mutableStateOf(false) }
         HudButton(Res.drawable.ic_monitor, stringResource(Res.string.remote_picture_menu), { open = true })
         PictureMenu(controls, open) { open = false }
+    }
+    controls.onOpenFiles?.let { open ->
+        Box {
+            HudButton(Res.drawable.ic_folder, stringResource(Res.string.files_title), open)
+            if (controls.transferring) TransferDot(Modifier.align(Alignment.BottomEnd))
+        }
     }
     controls.onToggleFullscreen?.let { toggle ->
         HudButton(

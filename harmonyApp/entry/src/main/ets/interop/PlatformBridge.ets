@@ -10,6 +10,7 @@ import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { common, wantAgent } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0000;
@@ -204,6 +205,52 @@ export class PlatformBridge {
   stopScreenShareTask(): void {
     backgroundTaskManager.stopBackgroundRunning(this.context).catch((e: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'screen share task stop failed: %{public}d', e.code);
+    });
+  }
+
+  /**
+   * “下载”里属于本应用的文件夹（文件传输，ADR-041）：用户在系统窗口里允许一次后一直能读写，系统的“文件管理”里也看得到。
+   * 还没有允许过时为空字符串。
+   */
+  downloadFolder(): string {
+    const path = `/storage/Users/currentUser/Download/${this.context.abilityInfo.bundleName}`;
+    try {
+      // 只看存不存在不够：重装之后文件夹还在，权限已经没有了。
+      return fileIo.accessSync(path) && fileIo.listFileSync(path) !== undefined ? path : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 请用户允许使用“下载”文件夹；完成后（不管允不允许）回调。 */
+  requestDownloadFolder(onDone: () => void): void {
+    const options = new picker.DocumentSaveOptions();
+    options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+    new picker.DocumentViewPicker(this.context).save(options).then(() => onDone()).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'download folder refused: %{public}d', e.code);
+      onDone();
+    });
+  }
+
+  /** 用系统的文件选择器选文件，复制进应用的临时目录 [folder]；回调选中的数量，取消为 0。文件名不进日志。 */
+  pickFiles(folder: string, onDone: (count: string) => void): void {
+    new picker.DocumentViewPicker(this.context).select(new picker.DocumentSelectOptions()).then(async (uris: Array<string>) => {
+      let copied = 0;
+      for (const uri of uris) {
+        const name = new fileUri.FileUri(uri).name;
+        try {
+          const source = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+          await fileIo.copyFile(source.fd, `${folder}/${name}`);
+          fileIo.closeSync(source);
+          copied += 1;
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'picked file copy failed: %{public}d', (e as BusinessError).code);
+        }
+      }
+      onDone(copied.toString());
+    }).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'file picker failed: %{public}d', e.code);
+      onDone('0');
     });
   }
 

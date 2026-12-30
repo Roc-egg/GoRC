@@ -3,6 +3,7 @@ package com.go.rc.core.session.handshake
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.SessionPermission.CLIPBOARD
 import com.go.rc.core.model.SessionPermission.CONTROL_INPUT
+import com.go.rc.core.model.SessionPermission.FILE_TRANSFER
 import com.go.rc.core.model.SessionPermission.VIEW_SCREEN
 import com.go.rc.core.protocol.PeerMessage
 import com.go.rc.core.protocol.RejectReason
@@ -79,7 +80,7 @@ class TrustedDeviceTest {
             env.skipApproval = true
             for (password in listOf(null, PASSWORD)) {
                 val session = env.connect(password, requested).established(expectTrusted = true)
-                assertEquals(setOf(VIEW_SCREEN, CONTROL_INPUT), session.granted)
+                assertEquals(requested - CLIPBOARD, session.granted)
                 session.close()
                 withTimeout(5_000) { env.endpoint.activeSession.first { it == null } }
             }
@@ -89,6 +90,17 @@ class TrustedDeviceTest {
                 env.trust.grants.values
                     .single(),
             )
+        }
+
+    /** 本机还不能读写文件的平台：对方申请了也不出现在确认窗口里，更不会给出去。 */
+    @Test
+    fun filesAreNotOfferedWhereTheyAreUnsupported() =
+        realTimeHandshakeTest { env ->
+            env.filesSupported = false
+            env.skipApproval = true
+            val session = env.connect(PASSWORD, requested).established(expectTrusted = false)
+            assertEquals(requested - FILE_TRANSFER, session.granted)
+            session.close()
         }
 
     /** 知道双方公钥、但没有主控端私钥的人冒充信任的设备：不能连上，也不能让本机弹窗。 */

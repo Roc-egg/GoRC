@@ -112,6 +112,7 @@ GoRC/
 - 局域网发现：系统 `NsdManager` 浏览 `_gorc._tcp`（`AndroidLanNetwork`，由宿主创建后经 `AppEnvironment` 交给共享代码），不需要组播锁；出站直连与桌面相同。
 - 局域网权限：Android 17 起（targetSdk 37）访问局域网要 `ACCESS_LOCAL_NETWORK` 运行时授权，`MainActivity` 在第一次启动时申请，局域网发现等用户答复后才开始。没有授权时系统只放行用户在“选择要连接的设备”窗口里选过的设备，手动输入或粘贴的其他局域网地址、WebRTC 的局域网候选都会超时；拒绝后不再浏览局域网设备，要到系统设置里重新允许（2026-12-22 荣耀 Magic8 真机验证）。
 - 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。
+- 文件（ADR-041）：与桌面共用 `DiskFiles`（java.nio），直接按路径读写共享存储。Android 11 起要用户打开“所有文件访问权限”（`MANAGE_EXTERNAL_STORAGE`，只能去系统设置里开，回到应用时重新检查），更早的系统是读写存储的运行时授权。收到的经 `MediaScannerConnection` 登记，相册里才看得到。主控端切到后台约十秒后被系统冻结，传输随连接中断，回来后重连续传；超过重连时限会话就结束了。
 - 被控的权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`；`POST_NOTIFICATIONS` 只在没有开启无障碍服务（没有浮条）的会话里申请；无障碍服务受 `BIND_ACCESSIBILITY_SERVICE` 保护。
 - ABI：`arm64-v8a`（真机）、`x86_64`（模拟器）。
 
@@ -120,6 +121,10 @@ GoRC/
 - 主控（B8，已实现）：`UIKitView` 承载一个不参与交互的 `UIView`（触摸交给上层 Compose 的手势层），它自己的 `CALayer` 交给引擎；引擎与 macOS 共用 `video_renderer_apple.mm`——VideoToolbox 解码后以 `DisplayImmediately` 送进挂在该图层里的 `AVSampleBufferDisplayLayer`。iOS 的 `CALayer` 没有 `autoresizingMask`，子图层在视图的 `layoutSubviews` 里跟随尺寸。引擎的对象文件以 `-fmodules` 编译，自动链接 VideoToolbox 等框架，Xcode 工程不用改链接设置。
 - 主控的局域网发现：`NSNetServiceBrowser` 浏览并解析出 IPv4 与 TXT（NWBrowser 拿不到地址）；Info.plist 已声明 `NSBonjourServices` 与本地网络用途，`NSAllowsLocalNetworking` 允许明文 `ws://` 连局域网。
 - 剪贴板：iOS 14 起每读一次别的应用复制的内容都会提示“已粘贴”，所以先比较 `changeCount`（读它不提示），变了才读文字。
+- 文件（ADR-041）：应用只能读写自己的 Documents，`SandboxFiles` 以它为根；`UIFileSharingEnabled` 与 `LSSupportsOpeningDocumentsInPlace` 让它出现在“文件”应用里。别处的文件经 `UIDocumentPickerViewController` 复制进来（`IosFilesHost`）。
+- 相册（ADR-041）：路径以 `photos:/` 开头，规则（相簿、按月份、重名编号）在共用的 `PhotoFiles`，问系统的部分在 `IosPhotoLibrary`（PhotoKit，要完整的读写权限）。文件名在 iOS 27 上随照片批量取来（`prefetchAssetExtendedMetadata`），更早的系统只能从 `PHAssetResource` 逐张问，到 20 秒为止；大小没有批量的接口，从最新的问起，只花 1.5 秒，剩下的不显示。一次最多列最新的 3000 张。系统不给照片的路径，要发的先整批导出到临时文件夹，传完或取消就删；原件只在 iCloud 上时，导出时会先下载。
+- 画面方向：`SCStream` 总是按屏幕出厂的方向给画面。只照帧上标的方向转不行（iPhone Duo 展开后，照它转出来的画面仍是横躺的），所以 GoRC 在前台时按界面的坐标系（`coordinateSpace` 与 `fixedCoordinateSpace`）算要转多少，切到别的应用后按之前记住的对应关系换算。方向或尺寸变化时日志记一行。
+- 编码会话会被系统收回：切到别的应用后，VideoToolbox 对之后的每一帧都报 `kVTInvalidSessionErr`。`H264Encoder` 自己重建，从关键帧接着编；屏幕静止时没有新的帧，`video_source_ios` 用留着的最后一帧补上。
 - 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc` 启动后自动连接（`AppEnvironment.debugConnect`，只省去主控端的输入，被控端照常确认；普通用户无法设置启动环境变量）。
 - 被控（只共享画面，iOS 27 起，ADR-032）：`ScreenCapturer.swift` 弹系统的共享窗口并用 `SCStream` 采集，会话在主应用里，`IosScreenShareHost` 衔接；靠 `UIBackgroundModes` 的 `screen-capture` 在后台继续。
 - 被控（iOS 27 以下）：主应用接受连接后由 Broadcast Upload Extension（`iosApp/BroadcastExtension`）接手会话，受约 50 MB 内存上限约束。在新系统上验证这条路径：`xcrun devicectl device process launch --environment-variables '{"GORC_FORCE_BROADCAST":"1"}' …`。Swift 把每帧直接送进引擎（`gorc_screen_frame_submit` → `video_source_ios.mm` 缩放、转正、编码），Kotlin 部分是 `BroadcastController` 装配的 `AppServices`。与主应用共用钥匙串访问组（`IosSharedData`），状态与确认请求走本机连接（core:signal 的 `LocalLink`）。
@@ -135,6 +140,7 @@ GoRC/
   - 不能用 C 接口建的原生节点（`ArkUINodeHandle`）：融合渲染没有提供它需要的 BACK 容器，组合时直接抛异常。
 - 局域网发现（B8）：`@ohos.net.mdns` 浏览 `_gorc._tcp`，ArkTS 解析出地址、端口与 TXT 后以 JSON 交回，Kotlin 的 `OhosLanNetwork` 按 docs/03 §10 校验；发布也用系统 mDNS，监听用与桌面、Android 共用的 `LanSignalServer`。
 - 剪贴板（B8）：只写不读（docs/03 §9.4）——读系统剪贴板要受限权限 `ohos.permission.READ_PASTEBOARD`（system_basic，需单独申请并经上架审核）或用户点系统的“粘贴”安全控件 `PasteButton`。对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方（经输入通道打字），首页的连接信息也用输入框的系统粘贴。`PasteButton` 放进会话工具栏（经 ArkUIView）待后续评估。
+- 文件（ADR-041）：`DocumentViewPicker` 的 DOWNLOAD 模式让用户允许一次，之后应用能一直读写“下载”里以包名命名的文件夹，`SandboxFiles` 以它为根；重装后要重新允许。别处的文件经同一个选择器选中、复制进来（`OhosFilesHost` 与 `PlatformBridge.ets`）。
 - 被控（只共享画面，ADR-031）：`screen_share_ohos` 用 `OH_AVScreenCapture` 采集、GPU 缩放，`video_source_ohos` 用 `OH_VideoEncoder` 编码；`OhosScreenShareHost` 在用户允许后申请长时任务，用户从系统胶囊停止时结束会话。远程触控与按键（ADR-013）的注入 API、受限权限申请与上架要求由 Spike S4 落实。
 - 权限：局域网发现只需已有的 `ohos.permission.INTERNET`（2026-12-18 真机验证，不需要 `GET_WIFI_INFO`）；屏幕采集与输入注入权限随被控端一起申请。
 
@@ -151,6 +157,7 @@ GoRC/
   - AWT 在 macOS 上总是先把按键交给系统输入法，`enableInputMethods(false)` 只是不理会结果，中文输入法照样弹出候选条；画面取得焦点时，引擎让 AWT 视图的 `inputContext` 返回 nil（`input_method_macos.mm`）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
+- 文件（ADR-041）：`DiskFiles` 读写磁盘，`DesktopPlaces` 找常用文件夹与磁盘——Windows 的桌面、文档常被 OneDrive 挪走，经 PowerShell 问系统（只问一次）；Linux 读 `user-dirs.dirs`；断开的网络磁盘问容量会卡很久，两秒没有答复就不显示容量。独立的窗口与从系统文件管理器拖入在 `DesktopFilesHost`。
 - 键盘全量转发：会话窗口聚焦时由引擎安装系统级键盘钩子（Windows `WH_KEYBOARD_LL`、macOS `CGEventTap`），以便转发 Alt+Tab、Win/Cmd 等组合键。
 
 ### 3.5 Windows、macOS 与 Linux 平台层

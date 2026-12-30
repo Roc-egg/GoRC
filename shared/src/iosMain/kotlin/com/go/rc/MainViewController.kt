@@ -56,6 +56,7 @@ fun MainViewController(screenCapturer: IosScreenCapturer?): UIViewController {
             // iOS 16 起没有专门授权时只返回“iPhone”等型号名，仍比空着好。
             deviceName = UIDevice.currentDevice.name,
             clipboard = IosClipboard(),
+            files = IosFilesHost { controller },
             // 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：… 临时密码：…" xcrun simctl launch …`。
             debugConnect = NSProcessInfo.processInfo.environment["GORC_DEBUG_CONNECT"] as? String,
             // 状态栏、键盘与系统菜单的颜色都由界面风格决定；跟随系统时必须撤掉指定，否则系统切换深浅色时收不到。

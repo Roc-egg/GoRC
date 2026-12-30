@@ -2,8 +2,11 @@ package com.go.rc
 
 import com.go.rc.core.model.CodecPreference
 import com.go.rc.core.model.DeviceId
+import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.capabilities
 import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.PublicServers
 import com.go.rc.data.TrustedHost
@@ -143,4 +146,20 @@ data class ConnectRequest(
     val target: ConnectTarget,
     val viewOnly: Boolean,
     val password: String? = null,
+    /** 已经知道对方是什么平台时；局域网直连会以对方自己报的为准。 */
+    val peerPlatform: DevicePlatform? = null,
 )
+
+/**
+ * 向对方申请哪些权限。用户自己选了“仅查看”就只看画面；对方本来就只能看（iPhone、鸿蒙）时那是唯一的连法，不是用户的选择，
+ * 文件照样要能传（ADR-041）。
+ */
+internal fun requestedPermissions(
+    viewOnly: Boolean,
+    peerPlatform: DevicePlatform?,
+): Set<SessionPermission> =
+    when {
+        !viewOnly -> SessionPermission.ATTENDED_DEFAULT
+        peerPlatform?.capabilities?.canAcceptInput == false -> setOf(SessionPermission.VIEW_SCREEN, SessionPermission.FILE_TRANSFER)
+        else -> setOf(SessionPermission.VIEW_SCREEN)
+    }

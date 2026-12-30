@@ -8,8 +8,11 @@ enum class ChannelFormat {
     /** [com.go.rc.core.protocol.realtime.RealtimeCodec] 定长二进制帧。 */
     REALTIME_BINARY,
 
-    /** 带类型前缀的分块二进制（剪贴板图片、光标形状、文件）。 */
+    /** 带类型前缀的分块二进制（剪贴板图片、光标形状）。 */
     CHUNKED_BINARY,
+
+    /** 文本为 [com.go.rc.core.protocol.file.FileMessage] JSON，二进制为数据块。 */
+    FILE,
 }
 
 /**
@@ -31,4 +34,7 @@ enum class DataChannelSpec(
     POINTER("gorc-pointer", 2, ordered = false, maxRetransmits = 0, format = ChannelFormat.REALTIME_BINARY),
     CURSOR("gorc-cursor", 3, ordered = false, maxRetransmits = 0, format = ChannelFormat.REALTIME_BINARY),
     AUX("gorc-aux", 4, ordered = true, maxRetransmits = null, format = ChannelFormat.CHUNKED_BINARY),
+
+    /** 旧版本没有这条通道：对方在 `caps` 里声明 `files` 后才能发（docs/03 §9.5）。 */
+    FILE("gorc-file", 5, ordered = true, maxRetransmits = null, format = ChannelFormat.FILE),
 }

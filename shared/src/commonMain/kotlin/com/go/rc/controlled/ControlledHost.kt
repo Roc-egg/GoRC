@@ -1,6 +1,7 @@
 package com.go.rc.controlled
 
 import com.go.rc.core.rtc.InputInjector
+import com.go.rc.core.session.link.FileTransfer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -11,6 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
 interface ControlledIndicator {
     /** 被控会话开始时为对方名称，结束时为 null：显示、移除浮条。可以从任意线程调用。 */
     fun onSessionChanged(peerName: String?)
+
+    /** 对方正在取走或放入文件（ADR-041）；没有在传时为 null。会话期间进度一变就调用，可以从任意线程。 */
+    fun onFileTransfer(transfer: FileTransfer?) = Unit
 
     /** 用户在浮条（或 Android 的通知）上点了“断开”，或在系统里停止了共享。 */
     val disconnectRequests: Flow<Unit>

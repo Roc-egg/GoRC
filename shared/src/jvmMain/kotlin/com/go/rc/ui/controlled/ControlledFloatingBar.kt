@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,15 +41,18 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import com.go.rc.controlled.ControlledIndicator
+import com.go.rc.core.session.link.FileTransfer
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.IconAction
+import com.go.rc.ui.files.peerTransferText
 import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.GoRcTheme
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
 import gorc.shared.generated.resources.controlled_collapse
 import gorc.shared.generated.resources.controlled_collapsed
+import gorc.shared.generated.resources.controlled_collapsed_files
 import gorc.shared.generated.resources.controlled_disconnect
 import gorc.shared.generated.resources.ic_chevron_right
 import kotlinx.coroutines.delay
@@ -66,11 +70,18 @@ class DesktopControlledIndicator : ControlledIndicator {
     private val mutablePeerName = MutableStateFlow<String?>(null)
     internal val peerName: StateFlow<String?> = mutablePeerName.asStateFlow()
 
+    private val mutableTransfer = MutableStateFlow<FileTransfer?>(null)
+    internal val transfer: StateFlow<FileTransfer?> = mutableTransfer.asStateFlow()
+
     private val mutableDisconnects = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     override val disconnectRequests: Flow<Unit> = mutableDisconnects.asSharedFlow()
 
     override fun onSessionChanged(peerName: String?) {
         mutablePeerName.value = peerName
+    }
+
+    override fun onFileTransfer(transfer: FileTransfer?) {
+        mutableTransfer.value = transfer
     }
 
     internal fun requestDisconnect() {
@@ -101,7 +112,10 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
             focusable = false,
             alwaysOnTop = true,
         ) {
+            val transfer by indicator.transfer.collectAsState()
             var expanded by remember(name) { mutableStateOf(true) }
+            // 对方开始传文件时也展开一次，让坐在电脑前的人看到传的是什么。
+            LaunchedEffect(transfer != null) { if (transfer != null) expanded = true }
             val interactions = remember { MutableInteractionSource() }
             val hovered by interactions.collectIsHoveredAsState()
             LaunchedEffect(expanded, hovered) {
@@ -122,9 +136,14 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
                             .onSizeChanged { size -> window.resizeAroundTop(with(density) { size.width.toDp() to size.height.toDp() }) },
                 ) {
                     if (expanded) {
-                        ExpandedBar(title, onCollapse = { expanded = false }, onDisconnect = indicator::requestDisconnect)
+                        ExpandedBar(
+                            title,
+                            detail = transfer?.let { peerTransferText(it) },
+                            onCollapse = { expanded = false },
+                            onDisconnect = indicator::requestDisconnect,
+                        )
                     } else {
-                        CollapsedBar(title, onExpand = { expanded = true })
+                        CollapsedBar(title, transferring = transfer != null, onExpand = { expanded = true })
                     }
                 }
             }
@@ -147,6 +166,8 @@ private fun ComposeWindow.resizeAroundTop(size: Pair<Dp, Dp>) {
 @Composable
 internal fun ExpandedBar(
     title: String,
+    /** 正在传的文件；没有时为 null。 */
+    detail: String?,
     onCollapse: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -159,14 +180,24 @@ internal fun ExpandedBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(9.dp).background(GoRcColors.HudDanger, CircleShape))
-        Text(
-            title,
-            color = GoRcColors.OnHud,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 360.dp),
-        )
+        Column(modifier = Modifier.widthIn(max = 360.dp)) {
+            Text(
+                title,
+                color = GoRcColors.OnHud,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = GoRcColors.OnHudMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         IconAction(
             Res.drawable.ic_chevron_right,
             stringResource(Res.string.controlled_collapse),
@@ -182,6 +213,7 @@ internal fun ExpandedBar(
 @Composable
 internal fun CollapsedBar(
     title: String,
+    transferring: Boolean,
     onExpand: () -> Unit,
 ) {
     Row(
@@ -196,7 +228,7 @@ internal fun CollapsedBar(
     ) {
         Box(Modifier.size(7.dp).background(GoRcColors.HudDanger, CircleShape))
         Text(
-            stringResource(Res.string.controlled_collapsed),
+            stringResource(if (transferring) Res.string.controlled_collapsed_files else Res.string.controlled_collapsed),
             color = GoRcColors.OnHud,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,

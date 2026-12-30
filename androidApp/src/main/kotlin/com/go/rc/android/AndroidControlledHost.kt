@@ -13,11 +13,13 @@ import android.provider.Settings
 import android.view.Surface
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
+import com.go.rc.R
 import com.go.rc.controlled.ControlledHost
 import com.go.rc.core.engine.AndroidScreenGeometry
 import com.go.rc.core.engine.AndroidScreenHost
 import com.go.rc.core.log.Logger
 import com.go.rc.core.rtc.InputInjector
+import com.go.rc.core.session.link.FileTransfer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +48,7 @@ internal class AndroidControlledHost(
     /** 以下只在主线程上访问。 */
     private var peerName: String? = null
     private var consentPending = false
+    private var fileText: String? = null
 
     // ---- ControlledHost ----------------------------------------------------------------------------
 
@@ -74,6 +77,18 @@ internal class AndroidControlledHost(
         }
     }
 
+    override fun onFileTransfer(transfer: FileTransfer?) {
+        val text =
+            transfer?.let {
+                val percent = if (it.totalBytes > 0) it.doneBytes * 100 / it.totalBytes else 0
+                context.getString(if (it.incoming) R.string.session_files_putting else R.string.session_files_taking, it.name, percent)
+            }
+        main.post {
+            fileText = text
+            ControlAccessibilityService.instance?.showBannerDetail(text)
+        }
+    }
+
     /** 浮条、通知上的“断开”。 */
     fun requestDisconnect() {
         mutableDisconnects.tryEmit(Unit)
@@ -82,6 +97,7 @@ internal class AndroidControlledHost(
     /** 用户在会话中途才开启无障碍服务：补上浮条。 */
     fun onInputServiceConnected() {
         peerName?.let { ControlAccessibilityService.instance?.showBanner(it, ::requestDisconnect) }
+        fileText?.let { ControlAccessibilityService.instance?.showBannerDetail(it) }
     }
 
     // ---- 共享屏幕的授权 ----------------------------------------------------------------------------

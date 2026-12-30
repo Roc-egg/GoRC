@@ -43,6 +43,8 @@ data class AppEnvironment(
     val deviceName: String? = null,
     /** 系统剪贴板（文本），会话授予 clipboard 权限时双向同步（docs/03 §9.4）。宿主还没有实现时为 null，此时不同步。 */
     val clipboard: ClipboardAccess? = null,
+    /** 浏览与收发文件（ADR-041）；浏览器没有文件系统，为 null，不提供文件传输，被控时也不给这项权限。 */
+    val files: FilesHost? = null,
     /**
      * 局域网发现（ADR-024）：需要平台上下文才能创建的实现由宿主提供（Android 的 NsdManager）；为 null 时用
      * core:signal 的 platformLanNetwork()（桌面为 JmDNS）。

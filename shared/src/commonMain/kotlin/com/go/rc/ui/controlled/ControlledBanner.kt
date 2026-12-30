@@ -24,15 +24,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.go.rc.FilesHost
 import com.go.rc.controlled.ControlledHost
 import com.go.rc.controlled.ScreenShareHost
 import com.go.rc.core.session.link.CaptureStatus
+import com.go.rc.core.session.link.FileTransfer
 import com.go.rc.core.session.link.InputStatus
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.HintText
+import com.go.rc.ui.files.current
+import com.go.rc.ui.files.peerTransferText
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
 import gorc.shared.generated.resources.controlled_capture_again
@@ -41,13 +45,16 @@ import gorc.shared.generated.resources.controlled_capture_failed
 import gorc.shared.generated.resources.controlled_capture_permission
 import gorc.shared.generated.resources.controlled_capture_unsupported
 import gorc.shared.generated.resources.controlled_disconnect
+import gorc.shared.generated.resources.controlled_files_access
 import gorc.shared.generated.resources.controlled_input_consent
 import gorc.shared.generated.resources.controlled_input_permission
 import gorc.shared.generated.resources.controlled_input_service
 import gorc.shared.generated.resources.controlled_input_unsupported
 import gorc.shared.generated.resources.controlled_permission_dev_launch
 import gorc.shared.generated.resources.controlled_permission_stale
+import gorc.shared.generated.resources.controlled_photos_access
 import gorc.shared.generated.resources.controlled_reconnecting
+import gorc.shared.generated.resources.files_access_open
 import gorc.shared.generated.resources.home_input_enable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +78,7 @@ internal fun ControlledBanner(
     onDisconnect: () -> Unit,
     host: ScreenShareHost? = null,
     inputHost: ControlledHost? = null,
+    filesHost: FilesHost? = null,
     /** 左上角被系统窗口按钮占用的宽度（macOS，见 AppEnvironment.windowControlsWidth）。 */
     startInset: Dp = 0.dp,
 ) {
@@ -98,6 +106,7 @@ internal fun ControlledBanner(
             }
         }
     val linkState by (link?.state ?: NoLinkState).collectAsState()
+    val transfers by (link?.files?.transfers ?: NoTransfers).collectAsState()
     val reconnecting = if (linkState is LinkState.Reconnecting) Res.string.controlled_reconnecting else null
     val input by (link?.inputStatus ?: NoInput).collectAsState()
     val inputProblem =
@@ -151,8 +160,20 @@ internal fun ControlledBanner(
                 developmentLaunch -> Res.string.controlled_permission_dev_launch
                 else -> Res.string.controlled_permission_stale
             }
+        transfers.current()?.let { HintText(peerTransferText(it), color = color) }
         listOfNotNull(reconnecting, captureProblem, inputProblem, permissionHint).forEach { problem ->
             HintText(stringResource(problem), color = color)
+        }
+        // 对方能传文件，但系统还不让 GoRC 读写（Android、鸿蒙要用户另外允许）。
+        val filesGranted by (filesHost?.granted ?: AlwaysGranted).collectAsState()
+        if (filesHost != null && link?.files != null && !filesGranted) {
+            HintText(stringResource(Res.string.controlled_files_access), color = color)
+            AppButton(stringResource(Res.string.files_access_open), filesHost::requestAccess, tone = ButtonTone.SURFACE, height = 36.dp)
+        }
+        val photosBlocked by (filesHost?.photosBlocked ?: NotBlocked).collectAsState()
+        if (filesHost != null && link?.files != null && photosBlocked) {
+            HintText(stringResource(Res.string.controlled_photos_access), color = color)
+            AppButton(stringResource(Res.string.files_access_open), filesHost::requestPhotos, tone = ButtonTone.SURFACE, height = 36.dp)
         }
         if (host != null && permissionMissing) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,5 +201,11 @@ internal fun ControlledBanner(
 private val NoCapture: StateFlow<CaptureStatus> = MutableStateFlow(CaptureStatus.NOT_STARTED)
 
 private val NoInput: StateFlow<InputStatus> = MutableStateFlow(InputStatus.NOT_GRANTED)
+
+private val AlwaysGranted: StateFlow<Boolean> = MutableStateFlow(true)
+
+private val NotBlocked: StateFlow<Boolean> = MutableStateFlow(false)
+
+private val NoTransfers: StateFlow<List<FileTransfer>> = MutableStateFlow(emptyList())
 
 private val NoLinkState: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)

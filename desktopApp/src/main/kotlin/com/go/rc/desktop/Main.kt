@@ -9,12 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -27,6 +29,7 @@ import com.go.rc.background.SingleInstance
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
+import com.go.rc.files.DesktopFilesHost
 import com.go.rc.system.AUTOSTART_ARGUMENT
 import com.go.rc.system.desktopAutostart
 import com.go.rc.ui.controlled.ControlledFloatingBar
@@ -83,6 +86,12 @@ fun main(args: Array<String>) {
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
+            files =
+                DesktopFilesHost(
+                    base.platform,
+                    controlsWidth = if (base.platform == DevicePlatform.MACOS) MAC_WINDOW_CONTROLS_WIDTH else 0,
+                    icon = ::windowIcon,
+                ),
             screenShareHost = portal,
             controlledIndicator = portal ?: indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
@@ -98,7 +107,14 @@ fun main(args: Array<String>) {
     application {
         val shown = background?.windowShown?.collectAsState()?.value ?: true
         // 不能收起的桌面，登录后自动启动时最小化。
-        val state = rememberWindowState(isMinimized = autostarted && background == null, width = 1120.dp, height = 720.dp)
+        val state =
+            rememberWindowState(
+                isMinimized = autostarted && background == null,
+                // 不指定的话由系统摆放，多半贴着左上角。
+                position = WindowPosition(Alignment.Center),
+                width = 1120.dp,
+                height = 720.dp,
+            )
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
         BackgroundWindowEffects(background, shown, state, mainWindow)
         LaunchedEffect(state) { snapshotFlow { state.placement }.collect(fullscreen::onPlacementChanged) }

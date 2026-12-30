@@ -256,7 +256,14 @@ fun App(
                             connectStatus = ConnectStatus.Authenticating
                             finish(
                                 request,
-                                services.connect(deviceId, publicKey, Credential.Password(password), request.viewOnly, onStage),
+                                services.connect(
+                                    deviceId,
+                                    publicKey,
+                                    Credential.Password(password),
+                                    request.viewOnly,
+                                    request.peerPlatform,
+                                    onStage,
+                                ),
                             )
                         }
 
@@ -266,7 +273,14 @@ fun App(
                                 request,
                                 Route.Relay(deviceId, publicKey),
                                 trustedHost,
-                                services.connect(deviceId, publicKey, Credential.Trusted(trustedHost), request.viewOnly, onStage),
+                                services.connect(
+                                    deviceId,
+                                    publicKey,
+                                    Credential.Trusted(trustedHost),
+                                    request.viewOnly,
+                                    trustedHost.platform,
+                                    onStage,
+                                ),
                             )
                         }
 
@@ -431,7 +445,14 @@ fun App(
                                 val credential = Credential.Password(password)
                                 finish(
                                     prompt.request,
-                                    services.connect(route.deviceId, route.publicKey, credential, prompt.request.viewOnly, onStage),
+                                    services.connect(
+                                        route.deviceId,
+                                        route.publicKey,
+                                        credential,
+                                        prompt.request.viewOnly,
+                                        prompt.request.peerPlatform,
+                                        onStage,
+                                    ),
                                 )
                             }
 
@@ -457,7 +478,7 @@ fun App(
             if (entry.controllable && !connectStatus.inProgress && activeSession == null) {
                 destination = Destination.HOME
                 remoteDraft = RemoteDraft.forDevice(entry)
-                remoteDraft.target()?.let { connect(ConnectRequest(it, viewOnly || entry.viewOnly)) }
+                remoteDraft.target()?.let { connect(ConnectRequest(it, viewOnly || entry.viewOnly, peerPlatform = entry.platform)) }
             }
         }
         // 握手完成后先留在首页，等媒体连接建好再切到会话页，连接过程在同一个画面里走完；迟迟连不上时也切过去，
@@ -497,7 +518,8 @@ fun App(
             recentConnections = services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
         }
         // 触屏的会话页是全黑的，系统栏图标要用浅色。
-        val blackout = remoteShown && touchRemote
+        var filesPage by remember { mutableStateOf(false) }
+        val blackout = remoteShown && touchRemote && !filesPage
         val followsSystem = settings.themeMode == ThemeMode.SYSTEM && !blackout
         LaunchedEffect(dark, blackout, followsSystem) { environment.onAppearanceChange?.invoke(dark || blackout, followsSystem) }
         // 会话中切换画质（docs/01 §6.3）：档位、帧率上限或编码偏好变化时发给被控端，进入会话时先发一次。
@@ -527,6 +549,7 @@ fun App(
                     developmentLaunch = environment.developmentLaunch,
                     host = environment.screenShareHost,
                     inputHost = controlledHost,
+                    filesHost = environment.files,
                     onDisconnect = { scope.launch { controlled.close() } },
                     startInset = environment.windowControlsWidth.dp,
                 )
@@ -560,6 +583,10 @@ fun App(
                         fullscreen = environment.fullscreen,
                         overlay = environment.pictureOverlay,
                         windowControlsWidth = environment.windowControlsWidth.dp,
+                        filesHost = environment.files,
+                        localName = environment.deviceName ?: stringResource(environment.platform.label),
+                        localPlatform = environment.platform,
+                        onFilesPageShown = { filesPage = it },
                     )
                     // 触屏上直接浮在画面上；桌面的画面盖得住它，靠窗口之外一直置顶的浮条提示（docs/01 §7.4）。
                     if (touchRemote) controlledBanners()

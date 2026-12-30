@@ -33,6 +33,15 @@ internal class SessionBanner(
     private val slop = ViewConfiguration.get(service).scaledTouchSlop
     private val collapse = Runnable { setExpanded(false) }
 
+    private val detail =
+        TextView(service).apply {
+            setTextColor(DETAIL_COLOR)
+            textSize = 11f
+            maxWidth = dp(220)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            visibility = View.GONE
+        }
     private val bar = bar()
     private val tab = tab()
     private val root =
@@ -57,6 +66,14 @@ internal class SessionBanner(
     fun show() {
         setExpanded(true)
         windows.addView(root, params)
+    }
+
+    /** 开始传文件时展开一次，让拿着手机的人看到传的是什么。 */
+    fun showDetail(text: String?) {
+        val started = text != null && detail.visibility == View.GONE
+        detail.text = text
+        detail.visibility = if (text == null) View.GONE else View.VISIBLE
+        if (started) setExpanded(true) else update()
     }
 
     fun remove() {
@@ -131,7 +148,13 @@ internal class SessionBanner(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(5), dp(5), dp(5))
             background = pill(BANNER_COLOR)
-            addView(label)
+            addView(
+                LinearLayout(service).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label)
+                    addView(detail)
+                },
+            )
             addView(disconnect, margin)
             setOnTouchListener(
                 Drag(
@@ -242,6 +265,7 @@ internal class SessionBanner(
         // 与共享界面的浮层同色（ui/theme 的 GoRcColors.Hud、HudDanger、Danger）：浮在任何应用上都看得清。
         const val BANNER_COLOR = 0xF2171B26.toInt()
         const val TAB_BORDER_COLOR = 0x59FFFFFF
+        const val DETAIL_COLOR = 0xFFAEB8D0.toInt()
         const val DOT_COLOR = 0xFFFF6A5E.toInt()
         const val DISCONNECT_COLOR = 0xFFD43A31.toInt()
 

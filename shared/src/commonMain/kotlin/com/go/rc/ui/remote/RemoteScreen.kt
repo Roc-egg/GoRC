@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.go.rc.FilesHost
 import com.go.rc.FullscreenHost
 import com.go.rc.PictureOverlay
 import com.go.rc.core.model.ConnectionPath
@@ -70,11 +73,20 @@ import com.go.rc.ui.components.SafetyDigits
 import com.go.rc.ui.components.Segmented
 import com.go.rc.ui.components.Tag
 import com.go.rc.ui.components.label
+import com.go.rc.ui.files.FilesDevices
+import com.go.rc.ui.files.FilesPage
+import com.go.rc.ui.files.FilesState
+import com.go.rc.ui.files.FilesWindowContent
+import com.go.rc.ui.files.current
+import com.go.rc.ui.theme.AccentGradient
 import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.GoRcTheme
 import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.files_title
+import gorc.shared.generated.resources.files_window_title
+import gorc.shared.generated.resources.ic_folder
 import gorc.shared.generated.resources.ic_fullscreen
 import gorc.shared.generated.resources.ic_fullscreen_exit
 import gorc.shared.generated.resources.ic_privacy
@@ -106,6 +118,8 @@ import gorc.shared.generated.resources.safety_number_label
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import org.jetbrains.compose.resources.stringResource
 import kotlin.time.TimeSource
 
@@ -139,6 +153,12 @@ internal fun RemoteScreen(
     fullscreen: FullscreenHost?,
     overlay: PictureOverlay?,
     windowControlsWidth: Dp,
+    /** 本机的文件能力（ADR-041）；没有时不显示文件传输。 */
+    filesHost: FilesHost?,
+    localName: String,
+    localPlatform: DevicePlatform,
+    /** 触屏上文件页盖住或露出画面：系统栏图标的颜色要跟着变。 */
+    onFilesPageShown: (Boolean) -> Unit,
 ) {
     val state by (link?.state ?: NoLink).collectAsState()
     val connected = state as? LinkState.Connected
@@ -191,6 +211,25 @@ internal fun RemoteScreen(
         }?.takeIf { explainObstacle && connected != null }
     val privacy by (link?.remotePrivacy ?: NoPrivacy).collectAsState()
     var showStats by remember { mutableStateOf(false) }
+    // 文件传输：对方授予了、两边都支持时才有入口。窗口关掉后照样在传，再打开时还在原来的文件夹。
+    val scope = rememberCoroutineScope()
+    val files =
+        remember(link, filesHost) {
+            val transfers = link?.files
+            if (transfers == null || filesHost == null) null else FilesState(transfers, filesHost, scope)
+        }
+    val filesAvailable by (files?.transfers?.available ?: NoFiles).collectAsState()
+    val transferring by remember(files) { files?.transfers?.transfers?.map { it.current() != null } ?: flowOf(false) }.collectAsState(false)
+    var showFiles by remember(files) { mutableStateOf(false) }
+    var fileRequests by remember { mutableIntStateOf(0) }
+    val filesPage = showFiles && files != null && filesHost?.window == null
+    LaunchedEffect(filesPage) { onFilesPageShown(filesPage) }
+    DisposableEffect(Unit) { onDispose { onFilesPageShown(false) } }
+    if (files != null) {
+        LaunchedEffect(files, showFiles) { if (showFiles) files.start() }
+        LaunchedEffect(files, connected != null) { if (connected != null) files.onConnected() }
+    }
+    val devices = FilesDevices(localName, localPlatform, peerName, remotePlatform)
     // 触屏主控（B8）：输入方式与软键盘。
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
     var keyboardRequests by remember { mutableIntStateOf(0) }
@@ -249,7 +288,23 @@ internal fun RemoteScreen(
             onDisconnect = onDisconnect,
             fullscreen = inFullscreen,
             onToggleFullscreen = fullscreen?.let { { toggleFullscreen(it) } },
+            showFiles = showFiles,
+            transferring = transferring,
+            onOpenFiles =
+                if (filesAvailable) {
+                    {
+                        showFiles = true
+                        fileRequests += 1
+                    }
+                } else {
+                    null
+                },
         )
+    if (showFiles && files != null) {
+        filesHost?.window?.Show(stringResource(Res.string.files_window_title, peerName), fileRequests, onClose = { showFiles = false }) {
+            FilesWindowContent(files, devices, connected?.path)
+        }
+    }
 
     // 系统的返回：控制 Android 时替对方按“返回”；其余情况连按两次才断开——在触控板上滑动时很容易从屏幕边缘误触返回手势。
     var leaving by remember { mutableStateOf(false) }
@@ -340,6 +395,7 @@ internal fun RemoteScreen(
             } else if (obstacleNotice != null) {
                 PictureNotice(stringResource(obstacleNotice), toast.padding(horizontal = 16.dp))
             }
+            if (filesPage) FilesPage(files, devices, hasSystemBack, onClose = { showFiles = false })
         }
     } else {
         Column(modifier = Modifier.fillMaxSize().background(GoRcColors.RemoteCanvas)) {
@@ -413,6 +469,11 @@ internal class SessionControls(
     val fullscreen: Boolean,
     /** 本机不能全屏时为 null，不显示按钮。 */
     val onToggleFullscreen: (() -> Unit)?,
+    val showFiles: Boolean,
+    /** 有文件正在传：按钮上带一个小点，窗口关着也看得出来。 */
+    val transferring: Boolean,
+    /** 对方没有授予，或有一边不支持时为 null，不显示按钮。 */
+    val onOpenFiles: (() -> Unit)?,
 )
 
 /** 桌面全屏时悬浮在画面上边正中的工具栏，按 [EdgeReveal] 出现与收回。 */
@@ -565,12 +626,24 @@ private fun SessionTools(
             selected = on,
         )
     }
+    controls.onOpenFiles?.let { open ->
+        Box {
+            IconAction(Res.drawable.ic_folder, stringResource(Res.string.files_title), open, selected = controls.showFiles)
+            if (controls.transferring) TransferDot(Modifier.align(Alignment.BottomEnd))
+        }
+    }
     IconAction(
         Res.drawable.ic_stats,
         stringResource(Res.string.remote_stats),
         controls.onToggleStats,
         selected = controls.showStats,
     )
+}
+
+/** 文件按钮角上的小点：正在传。 */
+@Composable
+internal fun TransferDot(modifier: Modifier) {
+    Box(modifier.padding(4.dp).size(8.dp).background(AccentGradient, CircleShape))
 }
 
 /** 同一个按钮进出全屏，只换样式。 */
@@ -647,6 +720,7 @@ private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting
 
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
 private val NoStreamStats: StateFlow<ControlMessage.StreamStats?> = MutableStateFlow(null)
+private val NoFiles: StateFlow<Boolean> = MutableStateFlow(false)
 private val NoObstacle: StateFlow<InputObstacle> = MutableStateFlow(InputObstacle.NONE)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)

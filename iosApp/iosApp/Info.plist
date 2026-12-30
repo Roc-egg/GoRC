@@ -13,6 +13,16 @@
 	<!-- 允许 ProMotion 屏幕以 120Hz 渲染远程画面。 -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- 文件传输（ADR-041）：收到的文件放在应用的文件夹里，在系统的“文件”应用里看得到，也能往里放。 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- 文件传输里的相册（ADR-041）：第一次有人打开时系统才问；只选了部分照片时，不必每次启动都再问一遍。 -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于在远程会话里浏览、取走你选中的照片与视频，以及把收到的存进相册。</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<!-- 局域网发现与直连（docs/03-protocol-and-security.md §10）。 -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于发现并直连同一局域网内的 Go远程 设备。</string>

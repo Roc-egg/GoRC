@@ -63,6 +63,8 @@ class ControlledEndpoint(
     private val trust: TrustedControllers? = null,
     /** 对这个身份公钥不用再确认：用户关闭了“被控时需要我确认”，或主应用里已经接受过它。每次连接时读取。 */
     private val skipApproval: (ByteArray) -> Boolean = { false },
+    /** 本机能读写文件（ADR-041）；不能时对方申请了也不给，确认窗口里不出现这一项。 */
+    private val filesSupported: () -> Boolean = { true },
     /**
      * 用户接受后把会话交给另一个进程（iOS 27 以下的广播扩展，ADR-032），返回主控端应当重连的端口（经服务器时为 0）；
      * 没能交出去（用户取消了共享）返回 null。为 null 时会话就在本进程里。
@@ -405,6 +407,8 @@ class ControlledEndpoint(
         when (this) {
             // 平台不支持的权限在 accepted 中自动剔除（docs/03 §8），例如 iOS 被控没有输入注入。
             SessionPermission.CONTROL_INPUT -> local.platform.capabilities.canAcceptInput
+
+            SessionPermission.FILE_TRANSFER -> filesSupported()
 
             else -> true
         }

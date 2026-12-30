@@ -67,6 +67,7 @@ import com.go.rc.data.TrustedController
 import com.go.rc.data.TrustedDevices
 import com.go.rc.data.TrustedDevicesRepository
 import com.go.rc.data.TrustedHost
+import com.go.rc.ui.files.current
 import com.go.rc.ui.remote.remoteCursorDrawing
 import com.go.rc.ui.settings.PublicServerControls
 import com.go.rc.update.AppVersion
@@ -79,6 +80,7 @@ import gorc.shared.generated.resources.privacy_default_text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -91,6 +93,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -162,6 +165,7 @@ private sealed interface SignalMode {
  * 按运行环境装配的数据层：日志、原生引擎、文档存储、安全存储、设备身份、信令客户端与各仓库。
  * 每次 [App] 进入组合时创建一份，离开时 [close]。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class AppServices(
     private val environment: AppEnvironment,
 ) {
@@ -330,6 +334,7 @@ internal class AppServices(
                 approval = approvals,
                 trust = ExpectingControllers(StoredTrustedControllers(trust), expected),
                 skipApproval = { key -> expected.consume(encodePublicKey(key)) || !requireApproval.value },
+                filesSupported = { environment.files != null },
                 handOver =
                     environment.sharingProcess?.takeIf { it.handsOver }?.let { process ->
                         { peer, approval ->
@@ -503,6 +508,14 @@ internal class AppServices(
             }
             environment.controlledIndicator?.let { indicator ->
                 scope.launch { indicator.disconnectRequests.collect { controlled.activeSession.value?.close() } }
+                // 对方正在取走、放入什么文件，浮条上要看得见（ADR-041）。
+                scope.launch {
+                    controlledLink
+                        .flatMapLatest { it?.files?.transfers ?: flowOf(emptyList()) }
+                        .map { it.current() }
+                        .distinctUntilChanged()
+                        .collect(indicator::onFileTransfer)
+                }
             }
         }
     }
@@ -530,6 +543,7 @@ internal class AppServices(
                 local = LocalCapabilities(environment.platform, environment.displayRefreshRate, remoteCursorDrawing),
                 inputInjector = environment.controlledHost?.inputInjector ?: engine.inputInjector,
                 clipboard = environment.clipboard,
+                fileStore = environment.files?.store,
                 privacy = privacy.takeIf { secure.role == SessionRole.CONTROLLED },
                 relayOnly = relayed,
             )
@@ -577,24 +591,23 @@ internal class AppServices(
         publicKey: String,
         credential: Credential,
         viewOnly: Boolean,
+        peerPlatform: DevicePlatform?,
         onStage: (HandshakeStage) -> Unit,
     ): HandshakeOutcome {
         val handshake = controller ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         if (!credential.accepts(key)) return HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.NOT_TRUSTED)
+        val requested = requestedPermissions(viewOnly, peerPlatform)
         return withContext(Dispatchers.Default) {
-            val first = handshake.connect(PeerAddress.Relay(target), key, credential.password, requestedPermissions(viewOnly), onStage)
+            val first = handshake.connect(PeerAddress.Relay(target), key, credential.password, requested, onStage)
             followHandOver(first) {
                 // 接手的进程用同一个身份登录后，同一设备码才会指向它。
                 val online = lookup(target) as? LookupResult.Online
                 if (online?.publicKey != publicKey) return@followHandOver null
-                handshake.connect(PeerAddress.Relay(target), key, password = null, requestedPermissions(viewOnly)) { }
+                handshake.connect(PeerAddress.Relay(target), key, password = null, requested) { }
             }.also { rememberHost(it, deviceId = target, lanAddress = null) }
         }
     }
-
-    private fun requestedPermissions(viewOnly: Boolean): Set<SessionPermission> =
-        if (viewOnly) setOf(SessionPermission.VIEW_SCREEN) else SessionPermission.ATTENDED_DEFAULT
 
     private fun Credential.accepts(publicKey: ByteArray): Boolean =
         when (this) {
@@ -973,7 +986,8 @@ internal class AppServices(
                 Log.w(LOG_TAG) { "${opened.address} 上已不是所选的设备（身份指纹不一致）" }
                 return LanConnectResult.Unreachable
             }
-            val outcome = handshake.connect(opened.address, key, credential.password, requestedPermissions(viewOnly), onStage)
+            val requested = requestedPermissions(viewOnly, opened.hello.platform)
+            val outcome = handshake.connect(opened.address, key, credential.password, requested, onStage)
             if (outcome is HandshakeOutcome.Established) {
                 keepOpen = true
                 scope.launch {

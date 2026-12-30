@@ -42,6 +42,7 @@ fun MainArkUIViewController(
             displayRefreshRate = platform.displayRefreshRate(),
             deviceName = platform.deviceName(),
             clipboard = OhosClipboard(platform),
+            files = OhosFilesHost(platform, cacheDirectory),
             lanNetwork = OhosLanNetwork(platform),
             screenShareHost = OhosScreenShareHost(platform),
             onAppearanceChange = { dark, _ -> platform.setSystemBarDark(dark) },

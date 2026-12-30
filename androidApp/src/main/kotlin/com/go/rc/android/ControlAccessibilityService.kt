@@ -47,6 +47,11 @@ class ControlAccessibilityService : AccessibilityService() {
         banner = SessionBanner(this, peerName, onDisconnect).also { it.show() }
     }
 
+    /** 浮条上的第二行：对方正在取走、放入什么文件（ADR-041）；null 为没有在传。主线程调用。 */
+    fun showBannerDetail(text: String?) {
+        banner?.showDetail(text)
+    }
+
     fun hideBanner() {
         banner?.remove()
         banner = null

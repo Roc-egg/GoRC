@@ -68,13 +68,13 @@ import kotlinx.cinterop.cstr
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
-import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
+import platform.posix.memcpy
 import platform.posix.size_t
 import platform.posix.size_tVar
 
@@ -427,11 +427,21 @@ private val onChannelOpen =
 private val onChannelClosed =
     staticCFunction { user: COpaquePointer?, channelId: Int -> dispatch(user) { it.onChannelClosed(channelId) } }
 
+/**
+ * 从引擎的内存复制 [length] 字节。不用 kotlinx.cinterop 的 readBytes：它逐字节搬，调试版在手机上每秒只有 2 MB，传文件全卡在这里。
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal fun CPointer<UByteVar>.copyBytes(length: Int): ByteArray {
+    val bytes = ByteArray(length)
+    if (length > 0) bytes.usePinned { memcpy(it.addressOf(0), this, length.convert()) }
+    return bytes
+}
+
 @OptIn(ExperimentalForeignApi::class)
 private val onChannelMessage =
     staticCFunction { user: COpaquePointer?, channelId: Int, data: CPointer<UByteVar>?, length: size_t, binary: Int ->
         dispatch(user) {
-            val bytes = if (data == null || length == 0uL) ByteArray(0) else data.reinterpret<ByteVar>().readBytes(length.toInt())
+            val bytes = if (data == null || length == 0uL) ByteArray(0) else data.copyBytes(length.toInt())
             it.onChannelMessage(channelId, bytes, binary != 0)
         }
     }
@@ -484,6 +494,6 @@ private object CinteropEngineCursor : EngineCursor {
             val result = gorc_cursor_copy_shape(shapeId.toUInt(), buffer, CURSOR_SHAPE_MAX_LENGTH.convert(), length.ptr)
             if (result == GORC_ERR_NOT_FOUND) return@memScoped null
             checkRtcResult(result, "复制光标形状")
-            buffer.reinterpret<ByteVar>().readBytes(length.value.toInt())
+            buffer.copyBytes(length.value.toInt())
         }
 }

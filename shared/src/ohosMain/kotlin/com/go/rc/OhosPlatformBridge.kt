@@ -64,6 +64,9 @@ internal class OhosPlatformBridge(
     /** 本机的局域网 IPv4 地址；不在局域网里时为 null。只在主线程调用。 */
     fun lanAddress(): String? = target.call("lanAddress").asString()?.takeIf { it.isNotEmpty() }
 
+    /** 用户允许过的“下载”里的应用文件夹；还没有允许时为 null。只在主线程调用。 */
+    fun downloadFolder(): String? = target.call("downloadFolder").asString()?.takeIf { it.isNotEmpty() }
+
     /** 状态栏与导航条的图标改用适合深色（或浅色）界面的颜色。 */
     fun setSystemBarDark(dark: Boolean) = post { call("setSystemBarContent", (if (dark) "#FFFFFF" else "#000000").nApiValue()) }
 

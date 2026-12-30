@@ -32,8 +32,8 @@ enum class SessionPermission {
     ;
 
     companion object {
-        /** 有人值守会话默认请求的权限：查看、操控、剪贴板；其余需要被控端用户逐项勾选。 */
-        val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD)
+        /** 默认请求的权限：查看、操控、剪贴板、文件（ADR-041）。被控端的确认窗口里全都勾上，用户可以取消。 */
+        val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD, FILE_TRANSFER)
     }
 }
 

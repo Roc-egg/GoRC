@@ -13,6 +13,7 @@ import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
+import com.go.rc.core.protocol.DataChannelSpec
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.InputObstacle
 import com.go.rc.core.protocol.SealedBody
@@ -27,6 +28,7 @@ import com.go.rc.core.rtc.PeerConfig
 import com.go.rc.core.rtc.PeerListener
 import com.go.rc.core.rtc.PeerRole
 import com.go.rc.core.rtc.PeerState
+import com.go.rc.core.rtc.RtcDataChannel
 import com.go.rc.core.rtc.RtcEngine
 import com.go.rc.core.rtc.RtcException
 import com.go.rc.core.rtc.RtcPeer
@@ -131,6 +133,8 @@ class LinkConnection(
  * 11. 走中继时继续试直连（ADR-033）：主控端隔一段时间并行建一条不带 TURN 的连接，原来的照常使用；建成后等操作停顿一下，
  *    在新连接上发 `switch-link`，两端把输入与推流移过去，界面等新连接解出第一帧才换，看不到中断。
  *
+ * 12. 会话授予 file 权限且宿主能读写文件时，主控端经 `gorc-file` 浏览对方的文件夹、双向传文件（[files]，ADR-041），跨连接续传。
+ *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。来自旧连接的事件按 generation 丢弃。
  * 会话结束（任一方 bye、篡改、本方断开、重连失败）时关闭连接。
@@ -155,6 +159,8 @@ class PeerLink(
     private val directRetry: DirectRetryTiming = DirectRetryTiming(),
     /** 被控端的隐私屏；本机不能提供时为 null，主控端就不显示临时开关。 */
     private val privacy: PrivacyControl? = null,
+    /** 浏览与收发文件时的读写（ADR-041）；宿主还没有实现时为 null，此时不能传文件。 */
+    fileStore: FileStore? = null,
     /** 强制中继（docs/02 §5.2）：只走 TURN，也不在后台试直连，不让对方看到本机地址。[iceServers] 里要有 TURN。 */
     private val relayOnly: Boolean = false,
 ) {
@@ -221,6 +227,12 @@ class PeerLink(
 
     /** `gorc-aux` 的对象上限：按会不会收剪贴板定。 */
     private val auxLimit = if (clipboardGranted) ClipboardSync.MAX_TEXT_BYTES else CURSOR_SHAPE_MAX_BYTES
+
+    /** 文件收发；没有授予 file 权限或宿主不支持时为 null，此时根本不收这条通道（授权在被控端执行）。跨连接保留。 */
+    val files: FileTransfers? =
+        fileStore?.takeIf { SessionPermission.FILE_TRANSFER in secure.granted }?.let {
+            FileTransfers(it, controller = role == SessionRole.CONTROLLER)
+        }
 
     /** 主控端发 caps 时声明的光标绘制方式：桌面只在操控时用本机光标代替远端光标。 */
     private val drawsCursor =
@@ -368,6 +380,7 @@ class PeerLink(
                 events.trySend(Event.Control(generation, event))
             }
         val aux = AuxLink(peer, auxLimit)
+        val fileChannel: RtcDataChannel get() = peer.openChannel(DataChannelSpec.FILE)
         val input: InputSender? = if (role == SessionRole.CONTROLLER && controlGranted) InputSender(peer) else null
         val cursorReceiver: CursorReceiver? =
             if (role == SessionRole.CONTROLLER) CursorReceiver(peer) { events.trySend(Event.CursorFrame(generation, it)) } else null
@@ -404,6 +417,7 @@ class PeerLink(
             if (role == SessionRole.CONTROLLER || clipboardSync != null) {
                 aux.listen { bytes -> events.trySend(Event.AuxChunk(generation, bytes)) }
             }
+            files?.listen(fileChannel, generation)
         }
 
         /** 停止接收并关闭连接；被控端抬起仍按着的键（重连期间不会卡键），输入在另一条连接上时不抬。 */
@@ -411,6 +425,7 @@ class PeerLink(
             control.detach()
             cursorReceiver?.detach()
             aux.detach()
+            if (files != null) fileChannel.setListener(null)
             receiver?.detach(releaseKeys)
             receiver = null
             peer.close()
@@ -430,6 +445,8 @@ class PeerLink(
                 }
                 // 只能写的剪贴板（鸿蒙）不轮询：对方的文本照常写进本机。
                 if (clipboard != null && clipboardSync != null && clipboard.canRead) launch { pollClipboard(clipboard) }
+                files?.start(this)
+                files?.bind(connection.fileChannel, connection.generation)
                 when (role) {
                     SessionRole.CONTROLLER -> {
                         sendOffer(connection)
@@ -717,6 +734,7 @@ class PeerLink(
         connection.close()
         val next = Connection(generation).also { it.attach() }
         connection = next
+        files?.bind(next.fileChannel, next.generation)
         mutableConnection.value = next.exposed()
         return next
     }
@@ -999,6 +1017,7 @@ class PeerLink(
 
     private fun makeCurrent(next: Connection) {
         connection = next
+        files?.bind(next.fileChannel, next.generation)
         everConnected = true
         reconnectAttempts = 0
         directAttempts = 0
@@ -1057,7 +1076,12 @@ class PeerLink(
             // 编码能力列表在接入 H.265 时填写；目前两端都只有 H.264，由 SDP 协商（docs/04 §9）。
             SessionRole.CONTROLLER -> {
                 current.control.send(
-                    ControlMessage.Capabilities(local.platform, displayRefreshRate = local.displayRefreshRate, drawsCursor = drawsCursor),
+                    ControlMessage.Capabilities(
+                        local.platform,
+                        displayRefreshRate = local.displayRefreshRate,
+                        drawsCursor = drawsCursor,
+                        files = files != null,
+                    ),
                 )
                 current.control.send(ControlMessage.ClockPing(engine.clockMicros()))
                 quality?.let(current.control::send)
@@ -1066,7 +1090,14 @@ class PeerLink(
             SessionRole.CONTROLLED -> {
                 refreshDisplays()
                 val list = displayListMessage(displays, activeDisplayId)
-                current.control.send(ControlMessage.Capabilities(local.platform, displays = list.displays, switchesLink = !relayOnly))
+                current.control.send(
+                    ControlMessage.Capabilities(
+                        local.platform,
+                        displays = list.displays,
+                        switchesLink = !relayOnly,
+                        files = files != null,
+                    ),
+                )
                 current.control.send(list)
                 captureStateMessage()?.let(current.control::send)
                 privacy?.let { current.control.send(it.state.value) }
@@ -1110,10 +1141,12 @@ class PeerLink(
                 viewerRefreshRate = message.displayRefreshRate
                 applyQuality()
                 if (message.drawsCursor) startCursor()
+                if (message.files) files?.onPeerReady()
             }
 
             role == SessionRole.CONTROLLER && message is ControlMessage.Capabilities -> {
                 peerSwitchesLink = message.switchesLink
+                if (message.files) files?.onPeerReady()
                 scheduleDirect()
             }
 

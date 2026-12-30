@@ -29,6 +29,8 @@ sealed interface ControlMessage {
         val drawsCursor: Boolean = false,
         /** 被控端支持在会话中另建一条直连、收到 [SwitchLink] 后换过去（ADR-033）；旧版本没有这个字段，主控端就不去试。 */
         val switchesLink: Boolean = false,
+        /** 能经 `gorc-file` 收发文件（ADR-041）：会话授予了 file 权限，本机也支持。旧版本没有这个字段。 */
+        val files: Boolean = false,
     ) : ControlMessage
 
     /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */

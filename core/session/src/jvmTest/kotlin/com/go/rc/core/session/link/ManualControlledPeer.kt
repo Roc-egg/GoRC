@@ -64,6 +64,7 @@ import kotlin.test.Test
  *   分配到的设备码，验证经服务器 relay 的路径（Web 主控端的正式路径）；
  * - 剪贴板是假的：每 20 秒“复制”一段新文本发给主控端，主控端发来的只记长度，不碰这台电脑的剪贴板；
  * - 设置了 `GORC_MANUAL_CAPTURE_DENIED=1` 时假装没有屏幕录制权限（推流返回 PERMISSION_DENIED），验证主控端的说明；
+ * - 设置了 `GORC_MANUAL_FILES=<文件夹>` 时允许传文件，只给对方看这一个文件夹（ADR-041）；
  * - 事件写到 /tmp/gorc-manual-peer.log。
  *
  * 用法：`GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'`，
@@ -99,6 +100,7 @@ class ManualControlledPeer {
                         scope.launch { it.deviceId.collect { id -> if (id != null) log("信令服务器分配的设备码 $id") } }
                     }
                 }
+            val files = System.getenv("GORC_MANUAL_FILES")?.let { FolderStore(File(it).canonicalFile) }
             val record = Spake2Plus.register(crypto, PASSWORD.encodeToByteArray())
             val endpoint =
                 ControlledEndpoint(
@@ -113,6 +115,7 @@ class ManualControlledPeer {
                         Approval(request.requested, trustDevice = request.canTrust)
                     },
                     trust = MemoryTrust(),
+                    filesSupported = { files != null },
                 )
             endpoint.start()
             val port = network.startServer(System.getenv("GORC_MANUAL_CONTROLLED_PORT")?.toIntOrNull() ?: PORT) { lan.accept(it) }
@@ -138,7 +141,14 @@ class ManualControlledPeer {
                             local = LocalCapabilities(DevicePlatform.MACOS),
                             clipboard = ScriptedClipboard(::log),
                             cursorReader = CirclingCursor(),
+                            fileStore = files,
                         )
+                    link.files?.let { transfers ->
+                        scope.launch {
+                            // 只记数量与状态，不记文件名。
+                            transfers.transfers.collect { rows -> log("文件 ${rows.map { "${it.state} ${it.doneBytes}/${it.totalBytes}" }}") }
+                        }
+                    }
                     scope.launch { link.state.collect { log("连接状态 $it") } }
                     scope.launch { link.capture.collect { log("采集 $it") } }
                     // 主控端（原生或浏览器）回传输层反馈后才有带宽估计。

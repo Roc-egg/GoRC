@@ -21,6 +21,7 @@ import com.go.rc.core.engine.AndroidScreenCapture
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.signal.AndroidLanNetwork
 import com.go.rc.core.storage.AppDirectories
+import com.go.rc.files.AndroidFilesHost
 import com.go.rc.update.androidUpdateInstaller
 import kotlinx.coroutines.CompletableDeferred
 
@@ -36,6 +37,9 @@ class MainActivity : ComponentActivity() {
             controlledHost.onConsentResult(result)
             if (result.resultCode == RESULT_OK) ensureNotifications()
         }
+
+    private val requestStorage = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { files.refresh() }
+    private val files: AndroidFilesHost by lazy { AndroidFilesHost(this) { requestStorage.launch(it) } }
 
     /** 被控能力（ADR-026）。界面重建后由新的实例接替；旧界面的会话随旧界面结束。 */
     private val controlledHost: AndroidControlledHost by lazy {
@@ -65,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     android.provider.Settings.Global
                         .getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME),
                 clipboard = AndroidClipboard(this),
+                files = files,
                 lanNetwork = AndroidLanNetwork(this, localNetworkAccess::await),
                 controlledHost = controlledHost,
                 updateInstaller = androidUpdateInstaller(this),
@@ -94,6 +99,12 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         window.decorView.postDelayed(::applyAppearance, APPEARANCE_DELAY_MILLIS)
+    }
+
+    /** 从系统设置里打开文件权限后回来。 */
+    override fun onResume() {
+        super.onResume()
+        files.refresh()
     }
 
     override fun onDestroy() {
