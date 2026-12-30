@@ -262,7 +262,6 @@
     <string name="privacy_default_text">这台电脑正在被远程使用，请勿操作</string>
     <string name="settings_privacy">隐私屏</string>
     <string name="settings_privacy_hint">本机被控制时，用下面的图片或文字盖住屏幕，旁边的人看不到桌面；对方看到的画面不受影响。</string>
-    <string name="settings_privacy_blocked">正在被控制，断开后才能修改。</string>
     <string name="settings_privacy_background">背景</string>
     <string name="settings_privacy_dawn">晨曦</string>
     <string name="settings_privacy_black">纯黑</string>
@@ -288,7 +287,6 @@
     <string name="settings_update_latest">已经是最新版本</string>
     <string name="settings_update_check_failed">没有检查成功，可能连不上 GitHub，请稍后再试。</string>
     <string name="settings_update_found">有新版本 %1$s</string>
-    <string name="settings_update_blocked">正在被控制，断开后才能更新。</string>
     <string name="settings_update_auto">自动检查更新</string>
     <string name="settings_update_auto_hint">每天从 GitHub 查一次，有新版本时提醒。打开“仅局域网”时不检查。</string>
     <string name="update_title">有新版本 %1$s</string>
@@ -303,6 +301,11 @@
     <string name="update_downloading">正在下载</string>
     <string name="update_installing">正在安装，应用会自动重新打开…</string>
     <string name="update_page_note">这个平台不能在应用里直接更新，请到下载页下载后自行安装。</string>
+    <string name="update_controlled">正在被控制：安装时会断开，装好后 GoRC 会自动重新打开。</string>
+    <string name="update_controlled_password">对方重新连接时要用新的临时密码。</string>
+    <string name="update_controlled_approval">“被控时需要我确认”开着，对方重新连接时要有人在这台设备上点“接受”。</string>
+    <string name="update_controlled_phone">正在被控制：安装时会断开。装好后要有人在这台手机上重新打开 GoRC，对方才能再连接。</string>
+    <string name="update_controlling">正在控制的设备和文件传输会断开。</string>
     <string name="update_mac_note">安装时应用会重新打开。之后如果不能录屏或控制，请在系统设置里重新允许 GoRC。</string>
     <string name="update_failed_download">下载中断了，已下载的部分会保留，可以接着下。</string>
     <string name="update_failed_checksum">下载的文件不完整或被改动过，已经删除，没有安装。</string>

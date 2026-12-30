@@ -73,18 +73,51 @@ class PrivacyGuardTest {
             assertEquals(ControlMessage.PrivacyState(available = false, active = false), guard.state.value)
         }
 
-    /** 诈骗常用黑屏盖住受害人的电脑：本机没有打开时，对方无论如何都打不开。 */
+    /** 本机的设置里没有打开时，主控端发来的开关不起作用。 */
     @Test
-    fun theOtherSideCannotTurnItOnWithoutTheOwner() =
+    fun theControllerSwitchNeedsTheSetting() =
         runTest(timeout = 20.seconds) {
             val guard = guard(AppSettings(privacyScreen = false))
             guard.onSessionStarted()
             guard.request(true)
-            // 会话开始后才改的设置要到下一次会话才生效：对方的键鼠也点得到设置页。
-            guard.applySettings(AppSettings(privacyScreen = true))
-            guard.request(true)
+            testScheduler.advanceTimeBy(5_000)
             guard.onSessionEnded()
             assertEquals(emptyList(), events)
+        }
+
+    /** 远程维护自己的电脑时，在对方的设置里改了就该看到效果，不用断开重连。 */
+    @Test
+    fun changingTheSettingsTakesEffectDuringTheSession() =
+        runTest(timeout = 20.seconds) {
+            val guard = guard(AppSettings())
+            guard.onSessionStarted()
+            guard.applySettings(AppSettings(privacyScreen = true))
+            guard.await(active = true)
+            assertEquals(ControlMessage.PrivacyState(available = true, active = true), guard.state.value)
+            guard.applySettings(AppSettings(privacyScreen = false, lockAfterControl = true))
+            guard.await(active = false)
+            assertEquals(ControlMessage.PrivacyState(available = false, active = false), guard.state.value)
+            guard.onSessionEnded()
+            assertEquals(listOf("render 1920x1080 DAWN [默认文字]", "show [1]", "hide", "lock"), events)
+        }
+
+    /** 文字是逐字输入的，只在停下来以后画一次；主控端临时撤掉的不因为改了文字又盖回去。 */
+    @Test
+    fun typingTheTextRedrawsOnce() =
+        runTest(timeout = 20.seconds) {
+            val on = AppSettings(privacyScreen = true, privacyText = "")
+            val guard = guard(on)
+            guard.onSessionStarted()
+            events.clear()
+            for (text in listOf("稍", "稍后", "稍后回来")) guard.applySettings(on.copy(privacyText = text))
+            while (events.size < 2) testScheduler.advanceTimeBy(100)
+            assertEquals(listOf("render 1920x1080 DAWN [稍后回来]", "show [1]"), events)
+            guard.request(false)
+            guard.await(active = false)
+            guard.applySettings(on.copy(privacyText = "别动"))
+            testScheduler.advanceTimeBy(2_000)
+            assertEquals("hide", events.last())
+            guard.onSessionEnded()
         }
 
     @Test

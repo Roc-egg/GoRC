@@ -198,8 +198,7 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.SECURITY -> {
-                                // canTrust 为 false 就是正在被控，这时也不能改隐私屏、锁屏与自动解锁。
-                                SecuritySection(settings, onChange, canTrust, systemAsksForScreen, privacyHost, canLock, autoUnlock)
+                                SecuritySection(settings, onChange, systemAsksForScreen, privacyHost, canLock, autoUnlock)
                             }
 
                             SettingsGroup.TRUSTED -> {
@@ -413,8 +412,6 @@ internal fun OptionRow(
 private fun SecuritySection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
-    /** 正在被控时为 false：对方的键鼠也点得到这里。 */
-    editable: Boolean,
     systemAsksForScreen: Boolean,
     privacyHost: PrivacyHost?,
     canLock: Boolean,
@@ -428,9 +425,9 @@ private fun SecuritySection(
             onCheckedChange = { onChange(settings.copy(requireApproval = it)) },
         )
         if (systemAsksForScreen) HintText(stringResource(Res.string.settings_require_approval_hint_screen))
-        if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost, enabled = editable)
-        if (canLock) LockOption(settings, onChange, enabled = editable)
-        if (autoUnlock != null) AutoUnlockOption(autoUnlock, enabled = editable, needsApproval = settings.requireApproval)
+        if (privacyHost != null) PrivacyOptions(settings, onChange, privacyHost)
+        if (canLock) LockOption(settings, onChange)
+        if (autoUnlock != null) AutoUnlockOption(autoUnlock, needsApproval = settings.requireApproval)
     }
 }
 

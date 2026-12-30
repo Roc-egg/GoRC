@@ -40,13 +40,17 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.common_cancel
 import gorc.shared.generated.resources.settings_update_auto
 import gorc.shared.generated.resources.settings_update_auto_hint
-import gorc.shared.generated.resources.settings_update_blocked
 import gorc.shared.generated.resources.settings_update_check
 import gorc.shared.generated.resources.settings_update_check_failed
 import gorc.shared.generated.resources.settings_update_checking
 import gorc.shared.generated.resources.settings_update_found
 import gorc.shared.generated.resources.settings_update_latest
 import gorc.shared.generated.resources.settings_update_show
+import gorc.shared.generated.resources.update_controlled
+import gorc.shared.generated.resources.update_controlled_approval
+import gorc.shared.generated.resources.update_controlled_password
+import gorc.shared.generated.resources.update_controlled_phone
+import gorc.shared.generated.resources.update_controlling
 import gorc.shared.generated.resources.update_current
 import gorc.shared.generated.resources.update_download
 import gorc.shared.generated.resources.update_downloading
@@ -65,6 +69,7 @@ import gorc.shared.generated.resources.update_reload
 import gorc.shared.generated.resources.update_retry
 import gorc.shared.generated.resources.update_skip
 import gorc.shared.generated.resources.update_title
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
@@ -74,8 +79,6 @@ internal class UpdateControls(
     val onCheck: () -> Unit,
     /** 已经发现新版本时重新打开弹窗。 */
     val onShow: () -> Unit,
-    /** 正在被控：安装会断开会话，macOS 上还可能要重新授权，远程的人就再也连不上了。 */
-    val blocked: Boolean,
 )
 
 @Composable
@@ -91,11 +94,10 @@ internal fun UpdateOptions(
             onClick = if (found != null) updates.onShow else updates.onCheck,
             tone = if (found != null) ButtonTone.ACCENT else ButtonTone.SOFT,
             height = 40.dp,
-            enabled = !updates.blocked && updates.state != UpdateState.Checking,
+            enabled = updates.state != UpdateState.Checking,
         )
         val hint =
             when {
-                updates.blocked -> stringResource(Res.string.settings_update_blocked)
                 found != null -> stringResource(Res.string.settings_update_found, found.version.toString())
                 updates.state == UpdateState.Checking -> stringResource(Res.string.settings_update_checking)
                 updates.state == UpdateState.UpToDate -> stringResource(Res.string.settings_update_latest)
@@ -111,6 +113,47 @@ internal fun UpdateOptions(
         onCheckedChange = { onChange(settings.copy(autoCheckUpdate = it)) },
     )
 }
+
+/** 正在进行、装更新会断开的会话（docs/01 §7.9）。 */
+internal class UpdateInterrupts(
+    /** 正在被控；[trusted] 为对方是信任的设备，重新连接不用密码。 */
+    val controlled: Boolean,
+    val trusted: Boolean,
+    val requireApproval: Boolean,
+    /** 正在控制别的设备，或与它们传文件。 */
+    val controlling: Boolean,
+)
+
+/** 装之前要说清楚的：会断开谁，断开以后怎么连回来。去下载页自己装的不会断开。 */
+internal fun updateNotes(
+    platform: DevicePlatform,
+    action: UpdateAction,
+    interrupts: UpdateInterrupts,
+): List<StringResource> =
+    when (action) {
+        UpdateAction.OPEN_PAGE -> {
+            listOf(Res.string.update_page_note)
+        }
+
+        UpdateAction.RELOAD -> {
+            emptyList()
+        }
+
+        UpdateAction.INSTALL -> {
+            buildList {
+                if (interrupts.controlled && platform == DevicePlatform.ANDROID) {
+                    // 系统装好后不会替用户打开应用。
+                    add(Res.string.update_controlled_phone)
+                } else if (interrupts.controlled) {
+                    add(Res.string.update_controlled)
+                    if (!interrupts.trusted) add(Res.string.update_controlled_password)
+                    if (interrupts.requireApproval) add(Res.string.update_controlled_approval)
+                }
+                if (interrupts.controlling) add(Res.string.update_controlling)
+                if (platform == DevicePlatform.MACOS) add(Res.string.update_mac_note)
+            }
+        }
+    }
 
 internal val UpdateState.update: AvailableUpdate?
     get() =
@@ -129,6 +172,8 @@ internal val UpdateState.update: AvailableUpdate?
 internal fun UpdateDialog(
     state: UpdateState,
     platform: DevicePlatform,
+    /** 安装会断开的会话。 */
+    interrupts: UpdateInterrupts,
     onStart: () -> Unit,
     onOpenPage: (String) -> Unit,
     onCancelDownload: () -> Unit,
@@ -169,10 +214,7 @@ internal fun UpdateDialog(
                 }
 
                 else -> {
-                    when {
-                        update.action == UpdateAction.OPEN_PAGE -> HintText(stringResource(Res.string.update_page_note))
-                        platform == DevicePlatform.MACOS -> HintText(stringResource(Res.string.update_mac_note))
-                    }
+                    updateNotes(platform, update.action, interrupts).forEach { HintText(stringResource(it)) }
                 }
             }
             when {

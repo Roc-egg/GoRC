@@ -53,11 +53,10 @@ internal class AutoUnlockControls(
     val onDisable: suspend () -> Unit,
 )
 
-/** [enabled] 为 false 表示正在被控，不能修改；[needsApproval] 为“被控时需要我确认”开着。 */
+/** [needsApproval] 为“被控时需要我确认”开着。 */
 @Composable
 internal fun AutoUnlockOption(
     controls: AutoUnlockControls,
-    enabled: Boolean,
     needsApproval: Boolean,
 ) {
     val scope = rememberCoroutineScope()
@@ -66,7 +65,6 @@ internal fun AutoUnlockOption(
         title = stringResource(Res.string.settings_auto_unlock),
         hint = stringResource(Res.string.settings_auto_unlock_hint),
         checked = controls.state == AutoUnlockState.ON,
-        enabled = enabled,
         onCheckedChange = { on -> if (on) asking = true else scope.launch { controls.onDisable() } },
     )
     if (controls.state == AutoUnlockState.REJECTED) {

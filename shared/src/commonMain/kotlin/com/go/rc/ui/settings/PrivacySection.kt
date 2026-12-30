@@ -18,7 +18,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.go.rc.AppSettings
@@ -37,7 +36,6 @@ import gorc.shared.generated.resources.settings_lock_after_control_hint
 import gorc.shared.generated.resources.settings_privacy
 import gorc.shared.generated.resources.settings_privacy_background
 import gorc.shared.generated.resources.settings_privacy_black
-import gorc.shared.generated.resources.settings_privacy_blocked
 import gorc.shared.generated.resources.settings_privacy_change_image
 import gorc.shared.generated.resources.settings_privacy_dawn
 import gorc.shared.generated.resources.settings_privacy_hint
@@ -48,25 +46,20 @@ import gorc.shared.generated.resources.settings_privacy_text_placeholder
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
-/**
- * 隐私屏（docs/01 §8.4、§8.5），“安全”分组的一部分。[enabled] 为 false 表示正在被控：对方的键鼠也点得到
- * 这里，这时改了就等于由对方决定本机屏幕上显示什么。
- */
+/** 隐私屏（docs/01 §8.4、§8.5），“安全”分组的一部分。被控期间也能改，立即生效（ADR-034）。 */
 @Composable
 internal fun PrivacyOptions(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
     host: PrivacyHost,
-    enabled: Boolean,
 ) {
     SwitchRow(
         title = stringResource(Res.string.settings_privacy),
-        hint = stringResource(if (enabled) Res.string.settings_privacy_hint else Res.string.settings_privacy_blocked),
+        hint = stringResource(Res.string.settings_privacy_hint),
         checked = settings.privacyScreen,
-        enabled = enabled,
         onCheckedChange = { onChange(settings.copy(privacyScreen = it)) },
     )
-    if (settings.privacyScreen) PrivacyContentOptions(settings, onChange, host, enabled)
+    if (settings.privacyScreen) PrivacyContentOptions(settings, onChange, host)
 }
 
 /** 断开后锁定电脑（docs/01 §8.4）；没有隐私屏的 Linux 也有。 */
@@ -74,13 +67,11 @@ internal fun PrivacyOptions(
 internal fun LockOption(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
-    enabled: Boolean,
 ) {
     SwitchRow(
         title = stringResource(Res.string.settings_lock_after_control),
         hint = stringResource(Res.string.settings_lock_after_control_hint),
         checked = settings.lockAfterControl,
-        enabled = enabled,
         onCheckedChange = { onChange(settings.copy(lockAfterControl = it)) },
     )
 }
@@ -91,7 +82,6 @@ private fun PrivacyContentOptions(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
     host: PrivacyHost,
-    enabled: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val image by host.image.collectAsState()
@@ -115,7 +105,7 @@ private fun PrivacyContentOptions(
         }
     }
     FlowRow(
-        modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
@@ -142,8 +132,6 @@ private fun PrivacyContentOptions(
                 Segmented(names, settings.privacyBackground.ordinal, { index ->
                     val next = PrivacyBackground.entries[index]
                     when {
-                        !enabled -> {}
-
                         next == PrivacyBackground.IMAGE && image == null -> {
                             pickImage()
                         }
@@ -155,7 +143,7 @@ private fun PrivacyContentOptions(
                 })
             }
             if (settings.privacyBackground == PrivacyBackground.IMAGE) {
-                TextAction(stringResource(Res.string.settings_privacy_change_image), pickImage, enabled = enabled)
+                TextAction(stringResource(Res.string.settings_privacy_change_image), pickImage)
             }
             if (unreadable) {
                 HintText(stringResource(Res.string.settings_privacy_image_unreadable), color = MaterialTheme.colorScheme.error)
@@ -165,7 +153,6 @@ private fun PrivacyContentOptions(
                 onValueChange = { onChange(settings.copy(privacyText = it.limitTo(MAX_PRIVACY_TEXT))) },
                 label = stringResource(Res.string.settings_privacy_text),
                 placeholder = stringResource(Res.string.settings_privacy_text_placeholder),
-                enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

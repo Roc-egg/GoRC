@@ -64,6 +64,7 @@ import com.go.rc.ui.shell.Destination
 import com.go.rc.ui.theme.GoRcTheme
 import com.go.rc.ui.update.UpdateControls
 import com.go.rc.ui.update.UpdateDialog
+import com.go.rc.ui.update.UpdateInterrupts
 import com.go.rc.update.UpdateState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -180,6 +181,8 @@ fun App(
         val updates = services.updates
         val updateState by (updates?.state ?: NoUpdates).collectAsState()
         var updatePrompt by remember { mutableStateOf(false) }
+        // 用户自己点了检查：正在远程时也要显示。
+        var updateAsked by remember { mutableStateOf(false) }
         val autoCheck = settingsLoaded && settings.autoCheckUpdate && !settings.lanOnly
         LaunchedEffect(updates, autoCheck) {
             if (updates == null || !autoCheck) return@LaunchedEffect
@@ -491,9 +494,9 @@ fun App(
                                             UpdateControls(updateState, onCheck = {
                                                 scope.launch {
                                                     manager.check(quiet = false)
-                                                    updatePrompt = manager.state.value is UpdateState.Available
+                                                    updateAsked = manager.state.value is UpdateState.Available
                                                 }
-                                            }, onShow = { updatePrompt = true }, blocked = controlledSession != null)
+                                            }, onShow = { updateAsked = true })
                                         },
                                     modifier = contentModifier,
                                 )
@@ -523,23 +526,34 @@ fun App(
             SideEffect { appWindows.show(windows) }
             DisposableEffect(appWindows) { onDispose { appWindows.show(emptyList()) } }
         }
-        // 正在远程（无论哪一端）时不弹：主控端会挡住画面，被控端对方也点得到。
-        if (updatePrompt && single == null && sessions.isEmpty && controlledSession == null) {
+        // 自动检查到的，正在远程（无论哪一端）时不弹，免得打断。
+        val quiet = single != null || !sessions.isEmpty || controlledSession != null
+        if (updateAsked || (updatePrompt && !quiet)) {
+            val closePrompt = {
+                updateAsked = false
+                updatePrompt = false
+            }
             val uriHandler = LocalUriHandler.current
             UpdateDialog(
                 updateState,
                 environment.platform,
+                UpdateInterrupts(
+                    controlled = controlledSession != null,
+                    trusted = controlledSession?.let { services.trusts(it) } == true,
+                    requireApproval = settings.requireApproval,
+                    controlling = sessions.live.isNotEmpty(),
+                ),
                 onStart = { updates?.start() },
                 onOpenPage = {
                     uriHandler.openUri(it)
-                    updatePrompt = false
+                    closePrompt()
                 },
                 onCancelDownload = { updates?.cancel() },
                 onSkip = {
                     settings = settings.copy(skippedUpdate = it.version.toString())
-                    updatePrompt = false
+                    closePrompt()
                 },
-                onDismiss = { updatePrompt = false },
+                onDismiss = closePrompt,
             )
         }
         pendingApproval?.let { pending -> ApprovalDialog(pending, environment.platform) }

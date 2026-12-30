@@ -688,6 +688,12 @@ internal class AppServices(
         trust.noteRecentController(controller)
     }
 
+    /** 正在控制本机的 [session] 是不是信任的设备。 */
+    fun trusts(session: SecureSession): Boolean {
+        val key = encodePublicKey(session.peer.publicKey)
+        return trustedDevices.value.controllers.any { it.publicKey == key }
+    }
+
     /**
      * 事后信任一台最近控制过本机的设备（ADR-029）。被控期间不处理：对方的键鼠也能点到这个按钮，自己给自己长期的免密权限。
      */

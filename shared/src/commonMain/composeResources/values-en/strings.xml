@@ -262,7 +262,6 @@
     <string name="privacy_default_text">This computer is being used remotely. Please don’t touch it.</string>
     <string name="settings_privacy">Privacy screen</string>
     <string name="settings_privacy_hint">While this computer is being controlled, cover its screen with the picture or text below so people nearby can’t see the desktop. What the other side sees doesn’t change.</string>
-    <string name="settings_privacy_blocked">This computer is being controlled. Disconnect to change this.</string>
     <string name="settings_privacy_background">Background</string>
     <string name="settings_privacy_dawn">Dawn</string>
     <string name="settings_privacy_black">Black</string>
@@ -288,7 +287,6 @@
     <string name="settings_update_latest">You have the latest version</string>
     <string name="settings_update_check_failed">Couldn’t check. GitHub may be unreachable. Try again later.</string>
     <string name="settings_update_found">Version %1$s is available</string>
-    <string name="settings_update_blocked">This device is being controlled. Disconnect to update.</string>
     <string name="settings_update_auto">Check for updates automatically</string>
     <string name="settings_update_auto_hint">Checks GitHub once a day and tells you about new versions. Off while “LAN only” is on.</string>
     <string name="update_title">Version %1$s is available</string>
@@ -303,6 +301,11 @@
     <string name="update_downloading">Downloading</string>
     <string name="update_installing">Installing. The app will reopen by itself…</string>
     <string name="update_page_note">The app can’t update itself on this platform. Get the new version from the download page and install it yourself.</string>
+    <string name="update_controlled">This device is being controlled. Installing disconnects the session, then GoRC reopens by itself.</string>
+    <string name="update_controlled_password">The other side will need the new temporary password to reconnect.</string>
+    <string name="update_controlled_approval">“Ask me before being controlled” is on, so someone has to accept on this device when they reconnect.</string>
+    <string name="update_controlled_phone">This device is being controlled. Installing disconnects the session, and someone has to reopen GoRC on this phone before it can be reached again.</string>
+    <string name="update_controlling">Devices you are controlling and file transfers will be disconnected.</string>
     <string name="update_mac_note">The app will reopen during installation. If screen recording or control stops working afterwards, allow GoRC again in System Settings.</string>
     <string name="update_failed_download">The download was interrupted. What’s downloaded is kept, so you can continue.</string>
     <string name="update_failed_checksum">The downloaded file is incomplete or was changed. It has been deleted and wasn’t installed.</string>

@@ -1,5 +1,6 @@
 package com.go.rc
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.go.rc.controlled.PrivacyHost
 import com.go.rc.core.log.Log
 import com.go.rc.core.protocol.ControlMessage
@@ -24,8 +25,8 @@ import kotlinx.coroutines.withContext
 /**
  * 隐私屏与断开后锁屏（docs/01 §8.4、ADR-034）：会话期间按本机的设置盖住屏幕，结束时撤掉。
  *
- * 开关与内容只由本机的设置决定，会话开始时取一份，之后不再变：对方的键鼠也点得到设置页。主控端只能在本机打开了
- * 隐私屏时临时撤掉、再盖上（[request]）——不能反过来由对方盖住本机，那是诈骗常用的手法。
+ * 开关与内容由本机的设置决定，会话中改了立即生效。主控端经 [request] 只能在本机打开了隐私屏时临时撤掉、再盖上。
+ * 不管谁打开的，“正在被控制 · 断开”的浮条始终在它之上：用黑屏盖住受害人的电脑是诈骗常用的手法。
  */
 internal class PrivacyGuard(
     /** 隐私屏；与 [host] 有一个为 null 时本机不能提供（Linux，ADR-036），只剩断开后锁屏。 */
@@ -51,17 +52,41 @@ internal class PrivacyGuard(
     /** 现在应该盖着；[covered] 为实际盖住的显示器，屏幕关着、没盖成时与它不一致。 */
     private var wanted = false
     private var covered: List<DisplayDescriptor> = emptyList()
+
+    /** 画上去的图片；用户换了一张时要重画。 */
+    private var drawnImage: ImageBitmap? = null
     private var failures = 0
     private var watch: Job? = null
 
-    /** 正在进行的会话不受影响，下一次会话起按新的设置。 */
+    /** 正在进行的会话停顿一会儿就按新的来：隐私屏上的文字是逐字输入的，不必每个字都重画。 */
     fun applySettings(next: AppSettings) {
         val previous = settings.value
         settings.value = next
         if (previous.privacyScreen != next.privacyScreen || previous.lockAfterControl != next.lockAfterControl) {
             Log.i(LOG_TAG) { "隐私屏${if (next.privacyScreen) "开" else "关"}，断开后锁屏${if (next.lockAfterControl) "开" else "关"}" }
         }
+        scope.launch {
+            delay(SETTINGS_SETTLE_MILLIS)
+            // 等的时候又改了，由后面那一次来做。
+            if (settings.value == next) update(next)
+        }
     }
+
+    private suspend fun update(next: AppSettings) =
+        mutex.withLock {
+            val previous = session ?: return@withLock
+            session = next
+            if (!coverable) return@withLock
+            val turnedOn = next.privacyScreen && !previous.privacyScreen
+            val redraw = previous.privacyBackground != next.privacyBackground || previous.privacyText != next.privacyText
+            when {
+                !next.privacyScreen -> uncover()
+
+                // 主控端临时撤掉的，换背景、改文字时不盖回去。
+                turnedOn || (redraw && wanted) -> cover(next)
+            }
+            publish()
+        }
 
     /** 会话开始：先盖好再返回，调用方随后才让对方看到画面、开始操作。盖不上时会话照常，主控端看得到“没有盖上”。 */
     suspend fun onSessionStarted() =
@@ -75,9 +100,9 @@ internal class PrivacyGuard(
     /** 会话结束：要锁屏时先锁好再撤，桌面不会露出来。 */
     suspend fun onSessionEnded() =
         mutex.withLock {
-            val ended = session ?: return@withLock
+            if (session == null) return@withLock
             session = null
-            if (ended.lockAfterControl && lock != null && io { lock.lock() }) delay(lockSettleMillis)
+            if (settings.value.lockAfterControl && lock != null && io { lock.lock() }) delay(lockSettleMillis)
             uncover()
             publish()
         }
@@ -106,7 +131,8 @@ internal class PrivacyGuard(
                         delay(DISPLAY_CHECK_MILLIS)
                         mutex.withLock {
                             val active = session
-                            if (active != null && wanted && io { displays() }.layout() != covered.layout()) {
+                            val changed = active?.privacyBackground == PrivacyBackground.IMAGE && host?.image?.value !== drawnImage
+                            if (active != null && wanted && (changed || io { displays() }.layout() != covered.layout())) {
                                 draw(active)
                                 publish()
                             }
@@ -125,6 +151,7 @@ internal class PrivacyGuard(
         }
         if (failures >= MAX_FAILURES) return
         val text = current.privacyText ?: defaultText()
+        drawnImage = host.image.value
         val covers =
             targets.map {
                 PrivacyCover(
@@ -168,6 +195,8 @@ internal class PrivacyGuard(
 
         /** 屏幕亮起、插上显示器后最多露出这么久。 */
         const val DISPLAY_CHECK_MILLIS = 500L
+
+        const val SETTINGS_SETTLE_MILLIS = 300L
 
         /** 连续这么多次盖不上就不再试，免得每半秒重画一遍；主控端重新打开时从头算。 */
         const val MAX_FAILURES = 5
