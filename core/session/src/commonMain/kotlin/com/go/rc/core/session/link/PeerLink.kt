@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.TimeMark
@@ -139,6 +141,7 @@ class LinkConnection(
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。来自旧连接的事件按 generation 丢弃。
  * 会话结束（任一方 bye、篡改、本方断开、重连失败）时关闭连接。
  */
+@OptIn(ExperimentalAtomicApi::class)
 class PeerLink(
     private val secure: SecureSession,
     private val engine: RtcEngine,
@@ -182,6 +185,9 @@ class PeerLink(
 
     private val controlGranted = SessionPermission.CONTROL_INPUT in secure.granted
 
+    /** 只传文件的会话没有画面（ADR-042）：被控端不采集，也不报告显示器；主控端不解码。 */
+    private val viewGranted = SessionPermission.VIEW_SCREEN in secure.granted
+
     private val mutableRemoteVideo = MutableStateFlow<ControlMessage.VideoState?>(null)
 
     /** 主控端：被控端最近一次报告的编码参数（统计浮层）；被控端始终为 null。 */
@@ -220,6 +226,7 @@ class PeerLink(
     /** 主控端：被控端的光标（本地绘制用）；对方还没发光标位置（没有声明 drawsCursor 或旧版本）、或本机是被控端时为 null。 */
     val remoteCursor: StateFlow<RemoteCursor?> = mutableRemoteCursor.asStateFlow()
 
+    private val clipboardActive = AtomicBoolean(true)
     private val clipboardGranted = clipboard != null && SessionPermission.CLIPBOARD in secure.granted
 
     /** 剪贴板同步：只有会话授予 clipboard 且宿主提供了剪贴板时才存在（授权在被控端执行：没授予就不接收）。跨连接保留。 */
@@ -339,6 +346,9 @@ class PeerLink(
         if (role != SessionRole.CONTROLLER) return
         events.trySend(Event.LocalQuality(ControlMessage.SetQuality(mode, maxFps, codec)))
     }
+
+    /** 同时开着几台设备时，剪贴板只跟正在看的那一台同步（ADR-042）。可以从任意线程调用。 */
+    fun setClipboardActive(active: Boolean) = clipboardActive.store(active)
 
     /**
      * 一代媒体连接：WebRTC 连接与挂在它上面的通道、输入、光标。重连时整体换掉，会话级状态（画质偏好、显示器、
@@ -763,7 +773,7 @@ class PeerLink(
                 mutableState.value = LinkState.Connected(current.path)
                 if (current.generation > 0) log.i { "媒体连接已恢复（第 ${current.generation} 代）" }
                 // 主控端先只解码，画面组件挂上图层后引擎直接渲染（只更换渲染目标）。
-                if (role == SessionRole.CONTROLLER) {
+                if (role == SessionRole.CONTROLLER && viewGranted) {
                     val result = withContext(Dispatchers.Default) { current.peer.startVideoReceiver() }
                     if (result != VideoStartResult.STARTED) log.w { "视频接收未启动：$result" }
                 }
@@ -987,13 +997,15 @@ class PeerLink(
         makeCurrent(attempt)
         // 画面先留在旧连接的最后一帧，输入立即走新连接。
         mutableConnection.value = LinkConnection(current.peer, attempt.input, attempt.generation)
-        val result = withContext(Dispatchers.Default) { attempt.peer.startVideoReceiver() }
-        if (result != VideoStartResult.STARTED) log.w { "视频接收未启动：$result" }
+        if (viewGranted) {
+            val result = withContext(Dispatchers.Default) { attempt.peer.startVideoReceiver() }
+            if (result != VideoStartResult.STARTED) log.w { "视频接收未启动：$result" }
+        }
         attempt.control.send(ControlMessage.SwitchLink)
         onControlOpened()
         loopScope?.launch {
             withTimeoutOrNull(FIRST_FRAME_WAIT_MILLIS) {
-                while (attempt.peer.videoStats().framesDecoded == 0L) delay(FIRST_FRAME_POLL_MILLIS)
+                while (viewGranted && attempt.peer.videoStats().framesDecoded == 0L) delay(FIRST_FRAME_POLL_MILLIS)
             }
             events.send(Event.FirstFrame(attempt.generation))
         }
@@ -1088,7 +1100,7 @@ class PeerLink(
             }
 
             SessionRole.CONTROLLED -> {
-                refreshDisplays()
+                if (viewGranted) refreshDisplays()
                 val list = displayListMessage(displays, activeDisplayId)
                 current.control.send(
                     ControlMessage.Capabilities(
@@ -1098,6 +1110,7 @@ class PeerLink(
                         files = files != null,
                     ),
                 )
+                if (!viewGranted) return
                 current.control.send(list)
                 captureStateMessage()?.let(current.control::send)
                 privacy?.let { current.control.send(it.state.value) }
@@ -1115,7 +1128,7 @@ class PeerLink(
 
     /** 被控端（定期复查时）：显示器插拔、改分辨率后告诉主控端；正在看的那块被拔掉时退回主显示器。 */
     private fun checkDisplays() {
-        if (role != SessionRole.CONTROLLED || !connection.controlOpen || !refreshDisplays()) return
+        if (role != SessionRole.CONTROLLED || !viewGranted || !connection.controlOpen || !refreshDisplays()) return
         if (activeDisplayId != 0L && displays.none { it.id == activeDisplayId }) {
             log.i { "正在看的显示器已断开，改看主显示器" }
             switchDisplay(0L)
@@ -1140,7 +1153,7 @@ class PeerLink(
             role == SessionRole.CONTROLLED && message is ControlMessage.Capabilities -> {
                 viewerRefreshRate = message.displayRefreshRate
                 applyQuality()
-                if (message.drawsCursor) startCursor()
+                if (message.drawsCursor && viewGranted) startCursor()
                 if (message.files) files?.onPeerReady()
             }
 
@@ -1334,6 +1347,8 @@ class PeerLink(
         events.send(Event.ClipboardBaseline(lastRead))
         while (true) {
             delay(CLIPBOARD_POLL_MILLIS)
+            // 不动 lastRead：切回这台设备时，期间复制的照样发过去。
+            if (!clipboardActive.load()) continue
             val text = withContext(Dispatchers.Default) { access.readText() } ?: continue
             if (text == lastRead) continue
             lastRead = text
@@ -1355,6 +1370,7 @@ class PeerLink(
      * 没能启动（显示器关着、正在切换显示模式）时隔几秒再试，对方不用重连，本机也不用有人去重开应用。
      */
     private suspend fun startCapture() {
+        if (!viewGranted) return
         val target = connection.peer
         val before = mutableCapture.value
         val result = withContext(Dispatchers.Default) { target.startVideoSender(VideoSenderConfig(source = videoSource)) }

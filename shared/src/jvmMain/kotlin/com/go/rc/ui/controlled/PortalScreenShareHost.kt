@@ -38,11 +38,15 @@ class PortalScreenShareHost(
 
     override val disconnectRequests: Flow<Unit> = merge(indicator.disconnectRequests, stopped)
 
-    override fun onSessionChanged(peerName: String?) {
-        indicator.onSessionChanged(peerName)
+    override fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean,
+    ) {
+        indicator.onSessionChanged(peerName, filesOnly)
         watch?.cancel()
+        // 只传文件（ADR-042）时没有系统弹窗，也没有共享可盯。
         watch =
-            peerName?.let {
+            peerName?.takeIf { !filesOnly }?.let {
                 scope.launch {
                     revealPrompt()
                     while (!sharing()) delay(POLL_MILLIS)

@@ -53,6 +53,11 @@ class DesktopBackground internal constructor(
         return true
     }
 
+    /** 应当退出、但还有控制窗口开着（ADR-042）：主窗口先收起来。 */
+    fun hide() {
+        mutableShown.value = false
+    }
+
     private fun firstTime(): Boolean =
         try {
             explained?.createNewFile() == true

@@ -1,6 +1,7 @@
 package com.go.rc.core.session.link
 
 import com.go.rc.core.protocol.DataChannelSpec
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileEntry
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FileMessage
@@ -285,6 +286,24 @@ class FileTransfersTest {
             assertTrue(done.released && FileTransferState.DONE in controller.states())
         }
 
+    /** 一次请求放不下几千个名字，分几次；对方说清删掉后去哪里，删不掉的说明原因。 */
+    @Test
+    fun theControllerDeletesOnThePeer() =
+        pair { controller, controlled ->
+            controlled.store.deletes = DeleteKind.TRASH
+            val listing = async { controller.transfers.remote.list("/a") }
+            runCurrent()
+            assertEquals(DeleteKind.TRASH, listing.await().deletes)
+            val names = List(450) { "文件$it" }
+            val done = async { controller.transfers.remote.delete("/a", names) }
+            runCurrent()
+            done.await()
+            assertEquals(names, controlled.store.deleted)
+            assertEquals(3, connected!!.texts.count { it is FileMessage.Delete })
+            controlled.store.listProblem = FileProblem.NO_ACCESS
+            assertEquals(FileProblem.NO_ACCESS, problem { controller.transfers.remote.delete("/a", listOf("b")) })
+        }
+
     @Test
     fun albumsTellWhatTheyAccept() =
         pair { controller, controlled ->
@@ -517,6 +536,17 @@ class FileTransfersTest {
         var listProblem: FileProblem? = null
         var listGate: CompletableDeferred<Unit>? = null
         var album = false
+        var deletes: DeleteKind? = null
+        val deleted = mutableListOf<String>()
+
+        override suspend fun delete(
+            path: String,
+            names: List<String>,
+        ) {
+            listProblem?.let { throw FileStoreException(it) }
+            deleted += names
+        }
+
         var openGate: CompletableDeferred<Unit>? = null
         var openCanceled = 0
         var listCanceled = 0
@@ -542,7 +572,20 @@ class FileTransfersTest {
                 throw e
             }
             listProblem?.let { throw FileStoreException(it) }
-            return FolderListing(if (name == null) path else "$path/$name", path, listing, photos = album, readOnly = album)
+            return FolderListing(
+                if (name ==
+                    null
+                ) {
+                    path
+                } else {
+                    "$path/$name"
+                },
+                path,
+                listing,
+                photos = album,
+                readOnly = album,
+                deletes = deletes,
+            )
         }
 
         override suspend fun createFolder(

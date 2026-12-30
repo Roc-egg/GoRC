@@ -1,5 +1,6 @@
 package com.go.rc.ui.devices
 
+import com.go.rc.ConnectPurpose
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.capabilities
@@ -31,6 +32,10 @@ internal data class DeviceEntry(
 
     /** 对方只共享画面、不接受操作（iOS、鸿蒙，ADR-031）：不提供“远程控制”，直接以仅查看连接。 */
     val viewOnly: Boolean get() = lan?.acceptsInput == false || platform?.capabilities?.canAcceptInput == false
+
+    /** 对方只能看时，“远程控制”就是看画面。 */
+    fun supported(purpose: ConnectPurpose): ConnectPurpose =
+        if (viewOnly && purpose == ConnectPurpose.CONTROL) ConnectPurpose.VIEW else purpose
 
     /** 对方信任本机，点一下就能连。 */
     val passwordless: Boolean get() = trusted?.confirmed == true

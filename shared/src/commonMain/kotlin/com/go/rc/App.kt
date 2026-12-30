@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -24,20 +27,12 @@ import com.go.rc.controlled.SharingCommand
 import com.go.rc.controlled.SharingProcess
 import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
-import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
-import com.go.rc.core.protocol.RejectReason
+import com.go.rc.core.model.filesOnly
 import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.handshake.Approval
-import com.go.rc.core.session.handshake.HandshakeOutcome
-import com.go.rc.core.session.handshake.HandshakeStage
-import com.go.rc.core.session.handshake.PeerAddress
-import com.go.rc.core.session.handshake.SecureSession
 import com.go.rc.core.session.link.LinkState
-import com.go.rc.core.session.link.PeerLink
-import com.go.rc.core.signal.LanAddress
 import com.go.rc.core.signal.LanDevice
-import com.go.rc.core.signal.LookupResult
 import com.go.rc.data.ConnectionShareText
 import com.go.rc.data.RecentConnection
 import com.go.rc.data.TrustedHost
@@ -55,6 +50,13 @@ import com.go.rc.ui.home.connectHint
 import com.go.rc.ui.home.publicMismatch
 import com.go.rc.ui.remote.RemoteScreen
 import com.go.rc.ui.remote.touchRemote
+import com.go.rc.ui.session.ConnectContext
+import com.go.rc.ui.session.Connector
+import com.go.rc.ui.session.OpenSessions
+import com.go.rc.ui.session.RemoteSession
+import com.go.rc.ui.session.SessionFilesPage
+import com.go.rc.ui.session.isPeerOf
+import com.go.rc.ui.session.sessionWindows
 import com.go.rc.ui.settings.AutoUnlockControls
 import com.go.rc.ui.settings.SettingsScreen
 import com.go.rc.ui.shell.AppShell
@@ -64,15 +66,12 @@ import com.go.rc.ui.update.UpdateControls
 import com.go.rc.ui.update.UpdateDialog
 import com.go.rc.update.UpdateState
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
 
 /** 设置连续改动（如逐字输入服务器地址）时，停顿这么久才写盘一次。 */
@@ -81,8 +80,11 @@ private const val SETTINGS_SAVE_DEBOUNCE_MILLIS = 300L
 /** 服务器地址或“仅局域网”改动后，停顿这么久才重连，逐字输入地址时不必每个字符都发起连接。 */
 private const val SIGNAL_APPLY_DEBOUNCE_MILLIS = 800L
 
-/** 握手完成后最多在首页等媒体连接这么久；连上了立即切到会话页，不会为了动画多等。 */
-private const val HANDOFF_MILLIS = 1_500L
+/** 换一种方式连同一台设备时，先断开的那个会话要这么久才在对方那里收完尾。 */
+private const val SAME_PEER_GAP_MILLIS = 600L
+
+/** 后台标签的帧率上限。 */
+private const val BACKGROUND_FPS = 1
 
 /** 启动后先让连接服务器、发现设备完成，再检查更新。 */
 private const val UPDATE_FIRST_CHECK_MILLIS = 8_000L
@@ -125,7 +127,6 @@ fun App(
         var destination by remember { mutableStateOf(Destination.HOME) }
         var settingsLoaded by remember { mutableStateOf(false) }
         var recentConnections by remember { mutableStateOf(emptyList<RecentConnection>()) }
-        var session by remember { mutableStateOf<RemoteSession?>(null) }
 
         LaunchedEffect(services) {
             settings = services.settings.load()
@@ -156,11 +157,6 @@ fun App(
         val pendingApproval = sharing?.approval?.let { rememberSharingApproval(it, sharingProcess) } ?: ownApproval
         val controlledSession by services.controlledSession.collectAsState()
         val controlledLink by services.controlledLink.collectAsState()
-        // 没有连接时的状态：不能发起连接的网页一直显示原因，改动输入框也不清掉。
-        val idleStatus = if (environment.secureContext) ConnectStatus.Idle else ConnectStatus.InsecurePage
-        var connectStatus by remember { mutableStateOf(idleStatus) }
-        var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
-        var connectJob by remember { mutableStateOf<Job?>(null) }
         // 被控端的局域网发现与直连随设置开关（ADR-024）。
         LaunchedEffect(services, settings.acceptsLan, settingsLoaded) {
             if (settingsLoaded) services.applyLanSettings(settings)
@@ -206,222 +202,67 @@ fun App(
             remember(trustedDevices.hosts, visibleDevices, recentConnections) {
                 mergeDevices(trustedDevices.hosts, visibleDevices, recentConnections)
             }
-        // 握手在后台线程回调进度，切回界面协程再改状态。
-        val onStage: (HandshakeStage) -> Unit = { stage ->
-            scope.launch {
-                if (connectStatus.inProgress) {
-                    connectStatus =
-                        when (stage) {
-                            HandshakeStage.AUTHENTICATING -> ConnectStatus.Authenticating
-                            HandshakeStage.AWAITING_APPROVAL -> ConnectStatus.AwaitingApproval
-                        }
-                }
+        // 连接过程中设置与设备列表会变，每次都取最新的。
+        val currentLan by rememberUpdatedState(lanDevices)
+        val currentHosts by rememberUpdatedState(trustedDevices.hosts)
+        val currentStatus by rememberUpdatedState(localStatus)
+        val connecting =
+            remember(services) {
+                ConnectContext(
+                    scope,
+                    { services },
+                    environment.files,
+                    environment.secureContext,
+                    settings = { settings },
+                    lanDevices = { currentLan },
+                    trustedHosts = { currentHosts },
+                    localStatus = { currentStatus },
+                )
             }
-        }
-        val finish: (ConnectRequest, HandshakeOutcome) -> ConnectStatus = { request, outcome ->
-            when (outcome) {
-                is HandshakeOutcome.Established -> {
-                    session = RemoteSession(request, outcome.session, services.openLink(outcome.session))
-                    ConnectStatus.Idle
-                }
-
-                is HandshakeOutcome.Failed -> {
-                    ConnectStatus.Ended(outcome.reason, outcome.rejectReason, outcome.retryAfterSeconds)
-                }
-            }
-        }
-        // 免密连接的结果：对方已经取消了信任（或装的是不支持免密的旧版本）时改问密码，其余与口令连接相同。
-        val finishTrusted: (ConnectRequest, Route, TrustedHost, HandshakeOutcome) -> ConnectStatus = { request, route, host, outcome ->
-            val refused = (outcome as? HandshakeOutcome.Failed)?.rejectReason
-            if (refused == RejectReason.NOT_TRUSTED || refused == RejectReason.NOT_ALLOWED) {
-                // 对方从没说过信任本机时只是试一下，不提“取消了信任”。
-                passwordPrompt = PasswordPrompt(request, route, trustRefused = host.confirmed)
-                ConnectStatus.Idle
-            } else {
-                finish(request, outcome)
-            }
-        }
-        // 经服务器（docs/01 §7.2）：查找对方 → 输入临时密码（粘贴过、或对方信任本机时不问）→ 握手 → 等待对方接受。
-        val resolveRelay: suspend (ConnectRequest, DeviceId, TrustedHost?) -> ConnectStatus = { request, deviceId, trustedHost ->
-            when (val result = services.lookup(deviceId)) {
-                is LookupResult.Online -> {
-                    val publicKey = result.publicKey
-                    val password = request.password
-                    when {
-                        publicKey == null -> {
-                            ConnectStatus.Failed
-                        }
-
-                        password != null -> {
-                            connectStatus = ConnectStatus.Authenticating
-                            finish(
-                                request,
-                                services.connect(
-                                    deviceId,
-                                    publicKey,
-                                    Credential.Password(password),
-                                    request.viewOnly,
-                                    request.peerPlatform,
-                                    onStage,
-                                ),
-                            )
-                        }
-
-                        trustedHost != null -> {
-                            connectStatus = ConnectStatus.Authenticating
-                            finishTrusted(
-                                request,
-                                Route.Relay(deviceId, publicKey),
-                                trustedHost,
-                                services.connect(
-                                    deviceId,
-                                    publicKey,
-                                    Credential.Trusted(trustedHost),
-                                    request.viewOnly,
-                                    trustedHost.platform,
-                                    onStage,
-                                ),
-                            )
-                        }
-
-                        else -> {
-                            passwordPrompt = PasswordPrompt(request, Route.Relay(deviceId, publicKey))
-                            ConnectStatus.Idle
-                        }
-                    }
-                }
-
-                LookupResult.Offline, LookupResult.TimedOut -> {
-                    if (localStatus.publicServers.isEmpty()) ConnectStatus.PeerOffline else ConnectStatus.PeerNotFound
-                }
-
-                LookupResult.NotConnected -> {
-                    ConnectStatus.NotConnected
-                }
-
-                is LookupResult.Failed -> {
-                    ConnectStatus.Failed
-                }
-            }
-        }
-        // 局域网直连（docs/03 §10）：连不上且还知道设备码时改经服务器。
-        val runLan: suspend (ConnectRequest, Route.Lan, String) -> ConnectStatus = { request, route, password ->
-            val credential = Credential.Password(password)
-            when (val result = services.connectLan(route.address, route.fingerprint, credential, request.viewOnly, onStage)) {
-                is LanConnectResult.Done -> {
-                    finish(request, result.outcome)
-                }
-
-                LanConnectResult.Unreachable -> {
-                    val fallback = route.fallback
-                    if (fallback == null) {
-                        ConnectStatus.LanUnreachable
+        // 桌面能同时开几个会话，各在自己的窗口里（ADR-042）；手机与网页只有一个，占满整个界面。
+        val appWindows = environment.windows
+        val sessions = remember(connecting) { OpenSessions(connecting) }
+        var single by remember { mutableStateOf<RemoteSession?>(null) }
+        val home =
+            remember(connecting) {
+                Connector(connecting) { established ->
+                    if (appWindows != null) {
+                        sessions.open(established)
                     } else {
-                        connectStatus = ConnectStatus.Resolving
-                        resolveRelay(request.copy(password = password), fallback, null)
+                        single = established
+                        if (established.request.purpose == ConnectPurpose.FILES) established.openFiles()
                     }
                 }
             }
-        }
-        // 信任了本机的设备（docs/01 §7.3）：先直连，连不上再经服务器。没连服务器时不去查找，直接说明局域网里连不上。
-        val connectTrusted: suspend (ConnectRequest, TrustedHost) -> ConnectStatus = { request, host ->
-            val deviceId = host.deviceId?.takeIf { localStatus.connection == ServerConnection.ONLINE }
-            val direct =
-                host.lanAddresses(lanDevices).firstNotNullOfOrNull { address ->
-                    val result = services.connectLan(address, host.fingerprint, Credential.Trusted(host), request.viewOnly, onStage)
-                    (result as? LanConnectResult.Done)?.let { Route.Lan(address, host.fingerprint, fallback = deviceId) to it.outcome }
-                }
+        val connect: (ConnectRequest) -> Unit = { request ->
+            val open = sessions.find { it.isPeerOf(request.target, trustedDevices.hosts, lanDevices) }
             when {
-                direct != null -> {
-                    finishTrusted(request, direct.first, host, direct.second)
+                open == null -> {
+                    home.connect(request)
                 }
 
-                deviceId != null -> {
-                    connectStatus = ConnectStatus.Resolving
-                    resolveRelay(request, deviceId, host)
+                // 正在控制的设备沿用那个会话传文件；已经开着的叫到前面。
+                request.purpose == ConnectPurpose.FILES && open.session?.files != null -> {
+                    open.session?.openFiles()
                 }
 
+                // 只是在看、现在要控制的，得重新连一次才有权限。
+                request.purpose == open.request.purpose ||
+                    (request.purpose == ConnectPurpose.VIEW && open.request.purpose == ConnectPurpose.CONTROL) -> {
+                    sessions.show(open)
+                }
+
+                // 同一台设备只能有一个会话：先结束原来的，等对方空出来。它还在传文件时先问。
                 else -> {
-                    ConnectStatus.LanUnreachable
-                }
-            }
-        }
-        val connect: (ConnectRequest) -> Unit = connect@{ request ->
-            if (connectStatus.inProgress || session != null) return@connect
-            if (!environment.secureContext) {
-                connectStatus = ConnectStatus.InsecurePage
-                return@connect
-            }
-            if (!services.canConnect) {
-                connectStatus = if (services.webRtcDisabled) ConnectStatus.WebRtcDisabled else ConnectStatus.Unsupported
-                return@connect
-            }
-            // 粘贴的连接信息带着密码时按密码连，否则对方信任本机就免密。
-            val trustedHost = if (request.password == null) trustedHostFor(request.target, trustedDevices.hosts, lanDevices) else null
-            // null：经服务器（先查找对方）；否则局域网直连。
-            val route: Route.Lan? =
-                when (val target = request.target) {
-                    is ConnectTarget.Trusted -> {
-                        null
-                    }
-
-                    is ConnectTarget.Lan -> {
-                        Route.Lan(target.address, target.fingerprint, fallback = null)
-                    }
-
-                    is ConnectTarget.Device -> {
-                        // 设备码对应的设备就在局域网里：直连，不经服务器；粘贴的连接信息带了地址时先试它。
-                        val nearby = lanDevices.firstOrNull { it.deviceId == target.deviceId }
-                        when {
-                            nearby != null -> Route.Lan(nearby.address, nearby.fingerprint, fallback = target.deviceId)
-                            target.lanHint != null -> Route.Lan(target.lanHint, null, fallback = target.deviceId)
-                            else -> null
+                    open.session?.requestLeave {
+                        sessions.close(open)
+                        scope.launch {
+                            delay(SAME_PEER_GAP_MILLIS)
+                            home.connect(request)
                         }
                     }
                 }
-            // 强制中继：不管对方在不在局域网里，都按设备码经服务器连。
-            val relayTarget = if (settings.relayOnly) relayTarget(request.target, trustedHost, lanDevices) else null
-            if (settings.relayOnly) {
-                val problem =
-                    when {
-                        relayTarget == null -> ConnectStatus.RelayOnly
-                        localStatus.connection != ServerConnection.ONLINE -> ConnectStatus.NotConnected
-                        !services.hasRelay -> ConnectStatus.NoRelay
-                        else -> null
-                    }
-                if (problem != null) {
-                    connectStatus = problem
-                    return@connect
-                }
             }
-            val password = request.password
-            connectStatus = ConnectStatus.Resolving
-            connectJob =
-                scope.launch {
-                    connectStatus =
-                        when {
-                            relayTarget != null -> {
-                                resolveRelay(request, relayTarget, trustedHost)
-                            }
-
-                            trustedHost != null -> {
-                                connectTrusted(request, trustedHost)
-                            }
-
-                            route == null -> {
-                                resolveRelay(request, (request.target as ConnectTarget.Device).deviceId, null)
-                            }
-
-                            password != null -> {
-                                runLan(request, route, password)
-                            }
-
-                            else -> {
-                                passwordPrompt = PasswordPrompt(request, route)
-                                ConnectStatus.Idle
-                            }
-                        }
-                }
         }
         // 开发联调（AppEnvironment.debugConnect）：设置载入后按给定的连接信息自动连接一次。
         LaunchedEffect(environment.debugConnect, settingsLoaded) {
@@ -432,112 +273,70 @@ fun App(
                 share.lanAddress?.let { ConnectTarget.Lan(it) }
                     ?: share.deviceId?.let { ConnectTarget.Device(it) }
                     ?: return@LaunchedEffect
-            connect(ConnectRequest(target, viewOnly = false, password = share.password))
+            connect(ConnectRequest(target, password = share.password))
         }
-        val authenticate: (PasswordPrompt, String) -> Unit = { prompt, password ->
-            passwordPrompt = null
-            connectStatus = if (prompt.route is Route.Lan) ConnectStatus.Resolving else ConnectStatus.Authenticating
-            connectJob =
-                scope.launch {
-                    connectStatus =
-                        when (val route = prompt.route) {
-                            is Route.Relay -> {
-                                val credential = Credential.Password(password)
-                                finish(
-                                    prompt.request,
-                                    services.connect(
-                                        route.deviceId,
-                                        route.publicKey,
-                                        credential,
-                                        prompt.request.viewOnly,
-                                        prompt.request.peerPlatform,
-                                        onStage,
-                                    ),
-                                )
-                            }
-
-                            is Route.Lan -> {
-                                runLan(prompt.request, route, password)
-                            }
-                        }
-                }
-        }
-        val activeSession = session
-        val endSession: () -> Unit = {
-            session = null
-            activeSession?.let { scope.launch { it.secure.close() } }
-        }
-        val cancelConnect: () -> Unit = {
-            connectJob?.cancel()
-            connectJob = null
-            connectStatus = ConnectStatus.Idle
-            endSession()
-        }
-        // 在列表里选中一台设备：填进输入框（失败后可以直接再点“远程控制”），然后发起连接，进度在首页看。
-        val openDevice: (DeviceEntry, Boolean) -> Unit = { entry, viewOnly ->
-            if (entry.controllable && !connectStatus.inProgress && activeSession == null) {
+        // 在列表里选中一台设备：填进输入框（失败后可以直接再点一次），然后发起连接，进度在首页看。
+        val openDevice: (DeviceEntry, ConnectPurpose) -> Unit = { entry, purpose ->
+            if (entry.controllable && !home.status.inProgress && single == null) {
                 destination = Destination.HOME
                 remoteDraft = RemoteDraft.forDevice(entry)
-                remoteDraft.target()?.let { connect(ConnectRequest(it, viewOnly || entry.viewOnly, peerPlatform = entry.platform)) }
+                remoteDraft.target()?.let { connect(ConnectRequest(it, entry.supported(purpose), peerPlatform = entry.platform)) }
             }
         }
-        // 握手完成后先留在首页，等媒体连接建好再切到会话页，连接过程在同一个画面里走完；迟迟连不上时也切过去，
-        // 会话页会显示安全码与原因。
-        var sessionVisible by remember(activeSession) { mutableStateOf(false) }
-        LaunchedEffect(activeSession) {
-            val link = activeSession?.link
-            if (link != null) withTimeoutOrNull(HANDOFF_MILLIS) { link.state.first { it !is LinkState.Connecting } }
-            sessionVisible = activeSession != null
-        }
-        // 桌面收起到后台（ADR-038）：看不到画面了，主控会话与正在进行的连接随之结束；有人等着确认时把窗口叫出来。
+        // 桌面收起到后台（ADR-038）：看不到进度了，正在进行的连接随之取消，已经开着的控制窗口不受影响；有人等着确认时把窗口叫出来。
         val background = environment.background
         val windowShown = background?.windowShown?.collectAsState()?.value ?: true
         LaunchedEffect(background, settings.keepRunning, settingsLoaded) {
             if (settingsLoaded) background?.setKeepRunning(settings.keepRunning)
         }
-        LaunchedEffect(windowShown) { if (!windowShown && (activeSession != null || connectStatus.inProgress)) cancelConnect() }
+        LaunchedEffect(windowShown) { if (!windowShown && home.status.inProgress) home.cancel() }
         LaunchedEffect(background, pendingApproval) { if (pendingApproval != null) background?.bringToFront() }
         // 系统的返回（Android、鸿蒙）：先回首页，再取消正在进行的连接；在首页空闲时交还系统，应用退到后台。会话页自己处理。
-        val remoteShown = activeSession != null && sessionVisible
-        val connecting = connectStatus.inProgress || activeSession != null
-        BackHandler(enabled = hasSystemBack && !remoteShown && (destination != Destination.HOME || connecting)) {
-            if (destination != Destination.HOME) destination = Destination.HOME else cancelConnect()
+        val remoteShown = single != null
+        BackHandler(enabled = hasSystemBack && !remoteShown && (destination != Destination.HOME || home.status.inProgress)) {
+            if (destination != Destination.HOME) destination = Destination.HOME else home.cancel()
         }
-        // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
-        LaunchedEffect(activeSession) {
-            val remote = activeSession ?: return@LaunchedEffect
-            val path =
-                remote.link
-                    ?.state
-                    ?.onEach { if (it is LinkState.Connected) remote.everConnected = true }
-                    ?.mapNotNull { (it as? LinkState.Connected)?.path }
-                    ?.first() ?: return@LaunchedEffect
-            val deviceId = remote.knownDeviceId() ?: return@LaunchedEffect
-            val peer = remote.secure.peer
-            val name = peer.name.take(MAX_TRUSTED_NAME_LENGTH)
-            recentConnections = services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
+        val everySession =
+            sessions.windows.flatMap { it.tabs }.mapNotNull { it.session } + sessions.files.mapNotNull { it.session } +
+                listOfNotNull(single)
+        for (remote in everySession) {
+            key(remote) {
+                // 后台的标签没人看：帧率降到每秒一帧，切回来时编码器没停过，画面立刻接上。
+                val shown = appWindows == null || sessions.isShown(remote)
+                LaunchedEffect(shown, settings.qualityMode, settings.maxFps, settings.codecPreference) {
+                    remote.link?.setQuality(settings.qualityMode, if (shown) settings.maxFps else BACKGROUND_FPS, settings.codecPreference)
+                }
+                val current = appWindows == null || sessions.isCurrent(remote)
+                LaunchedEffect(current) { remote.link?.setClipboardActive(current) }
+                // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
+                LaunchedEffect(Unit) {
+                    val path =
+                        remote.link
+                            ?.state
+                            ?.mapNotNull { (it as? LinkState.Connected)?.path }
+                            ?.first() ?: return@LaunchedEffect
+                    val deviceId = remote.knownDeviceId() ?: return@LaunchedEffect
+                    val peer = remote.secure.peer
+                    val name = peer.name.take(MAX_TRUSTED_NAME_LENGTH)
+                    recentConnections =
+                        services.recentConnections.record(RecentConnection(name, deviceId, path, nowMillis(), peer.platform))
+                }
+            }
         }
         // 触屏的会话页是全黑的，系统栏图标要用浅色。
-        var filesPage by remember { mutableStateOf(false) }
-        val blackout = remoteShown && touchRemote && !filesPage
+        val blackout = remoteShown && touchRemote && single?.showFiles != true
         val followsSystem = settings.themeMode == ThemeMode.SYSTEM && !blackout
         LaunchedEffect(dark, blackout, followsSystem) { environment.onAppearanceChange?.invoke(dark || blackout, followsSystem) }
-        // 会话中切换画质（docs/01 §6.3）：档位、帧率上限或编码偏好变化时发给被控端，进入会话时先发一次。
-        LaunchedEffect(activeSession?.link, settings.qualityMode, settings.maxFps, settings.codecPreference) {
-            activeSession?.link?.setQuality(settings.qualityMode, settings.maxFps, settings.codecPreference)
+        // 手机与网页：对方结束会话或检测到篡改时回到首页并提示原因；本方断开直接回首页。
+        LaunchedEffect(single) {
+            val remote = single ?: return@LaunchedEffect
+            val reason = remote.secure.ended.first { it != null } ?: return@LaunchedEffect
+            single = null
+            if (reason != CloseReason.LOCAL_HANGUP) home.report(home.endedStatus(remote, reason))
         }
-        // 对方结束会话或检测到篡改时回到首页并提示原因；本方断开直接回首页。
-        LaunchedEffect(activeSession) {
-            val remote = activeSession ?: return@LaunchedEffect
-            val reason = remote.secure.ended.first { it != null }
-            session = null
-            if (reason != CloseReason.LOCAL_HANGUP && reason != null) {
-                // 公共服务器只管牵线：找到了对方却从来没有连上，多半是两边的 NAT 打不通，告诉用户可以怎么办。
-                val blocked =
-                    reason == CloseReason.NETWORK_FAILED && !remote.everConnected && !services.hasRelay &&
-                        localStatus.publicServers.isNotEmpty() && remote.secure.peer.address is PeerAddress.Relay
-                connectStatus = if (blocked) ConnectStatus.NoDirectPath else ConnectStatus.Ended(reason)
-            }
+        val endSession: () -> Unit = {
+            single?.close()
+            single = null
         }
 
         // 本机正在被别人控制的提示。
@@ -546,6 +345,7 @@ fun App(
                 ControlledBanner(
                     peerName = controlled.peer.name,
                     link = controlledLink,
+                    filesOnly = controlled.granted.filesOnly,
                     developmentLaunch = environment.developmentLaunch,
                     host = environment.screenShareHost,
                     inputHost = controlledHost,
@@ -565,17 +365,16 @@ fun App(
         }
         Column(modifier = Modifier.fillMaxSize()) {
             // 会话页上不插在画面上方，否则提示出现、消失时画面会突然变小、变大。
-            if (!remoteShown) controlledBanners()
+            val filesPage = single?.request?.purpose == ConnectPurpose.FILES
+            if (!remoteShown || filesPage) controlledBanners()
             Box(modifier = Modifier.weight(1f)) {
-                if (activeSession != null && sessionVisible) {
+                val remote = single
+                val localName = environment.deviceName ?: stringResource(environment.platform.label)
+                if (remote != null && remote.request.purpose == ConnectPurpose.FILES) {
+                    SessionFilesPage(remote, localName, environment.platform, hasSystemBack, onClose = endSession)
+                } else if (remote != null) {
                     RemoteScreen(
-                        peerName =
-                            activeSession.secure.peer.name
-                                .ifBlank { activeSession.request.target.label },
-                        safetyNumber = activeSession.secure.safetyNumber,
-                        remotePlatform = activeSession.secure.peer.platform,
-                        viewOnly = SessionPermission.CONTROL_INPUT !in activeSession.secure.granted,
-                        link = activeSession.link,
+                        session = remote,
                         qualityMode = settings.qualityMode,
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
                         onDisconnect = endSession,
@@ -583,10 +382,8 @@ fun App(
                         fullscreen = environment.fullscreen,
                         overlay = environment.pictureOverlay,
                         windowControlsWidth = environment.windowControlsWidth.dp,
-                        filesHost = environment.files,
-                        localName = environment.deviceName ?: stringResource(environment.platform.label),
+                        localName = localName,
                         localPlatform = environment.platform,
-                        onFilesPageShown = { filesPage = it },
                     )
                     // 触屏上直接浮在画面上；桌面的画面盖得住它，靠窗口之外一直置顶的浮条提示（docs/01 §7.4）。
                     if (touchRemote) controlledBanners()
@@ -602,7 +399,7 @@ fun App(
                             Destination.HOME -> {
                                 HomeScreen(
                                     canBeControlled = canBeControlled,
-                                    localName = environment.deviceName ?: stringResource(environment.platform.label),
+                                    localName = localName,
                                     acceptsInput = environment.platform.capabilities.canAcceptInput,
                                     localStatus = localStatus,
                                     temporaryPassword = temporaryPassword,
@@ -611,15 +408,16 @@ fun App(
                                     peerName = remoteDraft.peerName(devices),
                                     devices = devices,
                                     discoversLan = discoversLan,
-                                    connectStatus = if (activeSession != null) ConnectStatus.Negotiating else connectStatus,
+                                    connectStatus = home.status,
+                                    canTransfer = environment.files != null,
                                     actions =
                                         HomeActions(
                                             onDraftChange = { draft ->
                                                 remoteDraft = draft
-                                                if (!connectStatus.inProgress) connectStatus = idleStatus
+                                                home.clearResult()
                                             },
                                             onConnect = connect,
-                                            onCancelConnect = cancelConnect,
+                                            onCancelConnect = home::cancel,
                                             onRefreshPassword = {
                                                 if (sharing != null) {
                                                     sharingProcess.send(SharingCommand.RefreshPassword)
@@ -627,7 +425,7 @@ fun App(
                                                     services.refreshTemporaryPassword()
                                                 }
                                             },
-                                            onOpenDevice = { openDevice(it, false) },
+                                            onOpenDevice = openDevice,
                                             onShowAllDevices = { destination = Destination.DEVICES },
                                         ),
                                     modifier = contentModifier,
@@ -648,6 +446,7 @@ fun App(
                                 DevicesScreen(
                                     devices = devices,
                                     discoversLan = discoversLan,
+                                    canTransfer = environment.files != null,
                                     onConnect = openDevice,
                                     onRemove = { entry ->
                                         entry.trusted?.let(services::forgetHost)
@@ -705,16 +504,27 @@ fun App(
             }
         }
 
-        passwordPrompt?.let { prompt ->
-            PasswordDialog(
-                deviceIdText = prompt.request.target.label,
-                trustRefused = prompt.trustRefused,
-                onSubmit = { password -> authenticate(prompt, password) },
-                onDismiss = { passwordPrompt = null },
-            )
+        home.passwordPrompt?.let { PasswordDialog(it, onSubmit = home::authenticate, onDismiss = home::dismissPassword) }
+        if (appWindows != null) {
+            val windows =
+                sessionWindows(
+                    sessions,
+                    devices,
+                    environment,
+                    dark,
+                    fontFamily,
+                    settings.qualityMode,
+                    onQualityModeChange = { settings = settings.copy(qualityMode = it) },
+                    onShowMain = {
+                        destination = Destination.HOME
+                        appWindows.showMain()
+                    },
+                )
+            SideEffect { appWindows.show(windows) }
+            DisposableEffect(appWindows) { onDispose { appWindows.show(emptyList()) } }
         }
         // 正在远程（无论哪一端）时不弹：主控端会挡住画面，被控端对方也点得到。
-        if (updatePrompt && activeSession == null && controlledSession == null) {
+        if (updatePrompt && single == null && sessions.isEmpty && controlledSession == null) {
             val uriHandler = LocalUriHandler.current
             UpdateDialog(
                 updateState,
@@ -758,46 +568,3 @@ internal fun relayTarget(
         is ConnectTarget.Trusted -> target.host.deviceId
         is ConnectTarget.Lan -> trustedHost?.deviceId ?: lanDevices.firstOrNull { it.address == target.address }?.deviceId
     }
-
-/** 连接路线：经服务器（[Relay.publicKey] 为服务器登记的对方身份公钥，base64url），或局域网直连。 */
-private sealed interface Route {
-    class Relay(
-        val deviceId: DeviceId,
-        val publicKey: String,
-    ) : Route
-
-    /** [fingerprint] 来自发现列表，连上后核对；[fallback] 为局域网连不上时改经服务器连接的设备码。 */
-    class Lan(
-        val address: LanAddress,
-        val fingerprint: String?,
-        val fallback: DeviceId?,
-    ) : Route
-}
-
-/** 等待输入密码的连接；[trustRefused] 为 true 表示先试过免密连接，对方没有信任本机（或已取消）。 */
-private class PasswordPrompt(
-    val request: ConnectRequest,
-    val route: Route,
-    val trustRefused: Boolean = false,
-)
-
-/** 主控端已建立的加密会话与其上的媒体连接（本机没有传输实现时 [link] 为 null）。 */
-private class RemoteSession(
-    val request: ConnectRequest,
-    val secure: SecureSession,
-    val link: PeerLink?,
-) {
-    /** 媒体连接建成过：之后再断是网络中断，从没建成过才可能是两边的网络打不通。 */
-    var everConnected = false
-
-    /**
-     * 对方的设备码：服务器认证过的、用户自己输入的，或信任记录里的。局域网设备自报的设备码未经认证（docs/03 §10），
-     * 记下来以后可能连到别的机器，所以不用。
-     */
-    fun knownDeviceId(): DeviceId? =
-        secure.peer.deviceId ?: when (val target = request.target) {
-            is ConnectTarget.Device -> target.deviceId
-            is ConnectTarget.Trusted -> target.host.deviceId
-            is ConnectTarget.Lan -> null
-        }
-}

@@ -1,6 +1,7 @@
 package com.go.rc.core.session.link
 
 import com.go.rc.core.log.Logger
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FileMessage
 import com.go.rc.core.protocol.file.FilePlace
@@ -786,7 +787,15 @@ class FileTransfers internal constructor(
         ): FolderListing {
             val reply =
                 ask { FileMessage.ListFolder(it, path, name) } as? FileMessage.Listing ?: throw FileStoreException(FileProblem.INVALID)
-            return FolderListing(reply.path, reply.parent, reply.entries, reply.truncated, reply.photos, reply.readOnly)
+            return FolderListing(
+                reply.path,
+                reply.parent,
+                reply.entries,
+                reply.truncated,
+                reply.photos,
+                reply.readOnly,
+                DeleteKind.of(reply.deletes),
+            )
         }
 
         override suspend fun createFolder(
@@ -794,6 +803,16 @@ class FileTransfers internal constructor(
             name: String,
         ): String =
             (ask { FileMessage.CreateFolder(it, path, name) } as? FileMessage.Created ?: throw FileStoreException(FileProblem.INVALID)).name
+
+        override suspend fun delete(
+            path: String,
+            names: List<String>,
+        ) {
+            // 勾了几千项时一条消息放不下；分开也不容易等到超时。
+            for (part in names.chunked(DELETE_CHUNK)) {
+                if (ask { FileMessage.Delete(it, path, part) } !is FileMessage.Deleted) throw FileStoreException(FileProblem.INVALID)
+            }
+        }
 
         private suspend fun ask(request: (Long) -> FileMessage): FileMessage {
             check(controller) { "只有主控端能浏览对方" }
@@ -832,6 +851,7 @@ class FileTransfers internal constructor(
                         truncated = listing.truncated,
                         photos = listing.photos,
                         readOnly = listing.readOnly,
+                        deletes = listing.deletes?.code,
                     )
                 }
             }
@@ -848,7 +868,16 @@ class FileTransfers internal constructor(
                 onListing(message)
             }
 
-            is FileMessage.PlaceList, is FileMessage.Created -> {
+            is FileMessage.Delete -> {
+                serve(message.id) {
+                    if (message.names.isEmpty()) throw FileStoreException(FileProblem.INVALID)
+                    store.delete(message.path, message.names)
+                    log.i { "对方删除了 ${message.names.size} 项" }
+                    FileMessage.Deleted(message.id)
+                }
+            }
+
+            is FileMessage.PlaceList, is FileMessage.Created, is FileMessage.Deleted -> {
                 asks.remove(message.id)?.reply?.complete(message)
             }
 
@@ -1054,6 +1083,9 @@ class FileTransfers internal constructor(
 
         /** 被控端同时处理的浏览请求。 */
         const val MAX_SERVING = 8
+
+        /** 一次请求删除几项。 */
+        const val DELETE_CHUNK = 200
 
         /** 每个方向没有结束的批数：每一批都占着清单与打开的文件。 */
         const val MAX_BATCHES = 64

@@ -1,5 +1,6 @@
 package com.go.rc.files
 
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
@@ -66,6 +67,7 @@ class SandboxFiles(
                 if (here.isEmpty()) null else virtual(here.dropLast(1)),
                 found.take(FileProtocol.MAX_LISTED).mapNotNull(::describe),
                 truncated = found.size > FileProtocol.MAX_LISTED,
+                deletes = DeleteKind.FOREVER,
             )
         }
 
@@ -79,6 +81,26 @@ class SandboxFiles(
             files.createDirectories(folder)
             folder.name
         }
+
+    override suspend fun delete(
+        path: String,
+        names: List<String>,
+    ) = onDisk {
+        val folder = real(segments(path))
+        for (name in names) {
+            val item = Path(folder, single(name))
+            if (!files.exists(item)) throw FileStoreException(FileProblem.NOT_FOUND)
+            deleteItem(item)
+        }
+    }
+
+    /** 链接只删它自己。kotlinx-io 分不出链接，按“真实位置不在这个文件夹里”来认。 */
+    private fun deleteItem(item: Path) {
+        val parent = item.parent
+        val inPlace = parent != null && files.resolve(item) == Path(files.resolve(parent), item.name)
+        if (inPlace && files.metadataOrNull(item)?.isDirectory == true) files.list(item).forEach(::deleteItem)
+        files.delete(item)
+    }
 
     override suspend fun open(
         path: String,

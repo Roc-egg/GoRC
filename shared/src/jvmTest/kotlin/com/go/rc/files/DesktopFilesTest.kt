@@ -1,6 +1,7 @@
 package com.go.rc.files
 
 import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileProblem
 import com.go.rc.core.protocol.file.PlaceKind
 import com.go.rc.core.session.link.FileStoreException
@@ -50,6 +51,36 @@ class DesktopFilesTest {
             assertEquals("原来的" to "新的", folder.resolve("报告.pdf").readText() to folder.resolve("报告 (1).pdf").readText())
             assertEquals(1_700_000_000_000, folder.resolve("报告 (1).pdf").getLastModifiedTime().toMillis())
             assertEquals(2, folder.listDirectoryEntries().size, "临时目录删掉了")
+        }
+
+    /** 没有废纸篓的系统直接删；链接指向别处时，那边的东西不能跟着没了。测试不往真的废纸篓里放东西。 */
+    @Test
+    fun deletingNeverReachesThroughLinks() =
+        runBlocking {
+            val phone = DiskFiles(DevicePlatform.ANDROID, findPlaces = { emptyList() })
+            val outside = home.resolve("别处").createDirectories().also { it.resolve("重要.txt").writeText("不能删") }
+            val album = folder.resolve("相册/子目录").createDirectories().also { it.resolve("a.jpg").writeText("a") }
+            if (!windows) Files.createSymbolicLink(album.resolve("链接"), outside)
+            folder.resolve("留下.txt").writeText("留")
+            assertEquals(DeleteKind.FOREVER, phone.list("$folder").deletes)
+            phone.delete("$folder", listOf("相册"))
+            assertEquals(listOf("留下.txt"), phone.list("$folder").entries.map { it.name })
+            assertEquals("不能删", outside.resolve("重要.txt").readText())
+            assertEquals(FileProblem.NOT_FOUND, problem { phone.delete("$folder", listOf("没有")) })
+            assertEquals(FileProblem.INVALID, problem { phone.delete("$folder", listOf("../别处")) })
+            assertTrue(outside.exists())
+        }
+
+    @Test
+    fun desktopsUseTheTrash() =
+        runBlocking {
+            val trashed = mutableListOf<String>()
+            val computer = DiskFiles(DevicePlatform.MACOS, findTrash = { { item -> trashed += item.name } }, findPlaces = { emptyList() })
+            folder.resolve("a").writeText("a")
+            assertEquals(DeleteKind.TRASH, computer.list("$folder").deletes)
+            computer.delete("$folder", listOf("a"))
+            assertEquals(listOf("a"), trashed)
+            assertTrue(folder.resolve("a").exists(), "交给废纸篓就不再自己删")
         }
 
     @Test

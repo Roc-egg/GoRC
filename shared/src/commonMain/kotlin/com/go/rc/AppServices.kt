@@ -15,6 +15,7 @@ import com.go.rc.core.model.DeviceId
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.model.filesOnly
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.LanMessage
 import com.go.rc.core.protocol.ProtocolVersion
@@ -489,17 +490,22 @@ internal class AppServices(
             }
             // 被控会话建立后立即建媒体连接：offer 在会话里排队，被控端开始采集推流。
             scope.launch {
+                // 对方看得到屏幕：只传文件的会话不盖隐私屏、不解锁，结束后也不锁屏（ADR-042）。
+                var watched = false
                 controlled.activeSession.collect { session ->
+                    val filesOnly = session?.granted?.filesOnly == true
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
-                    environment.controlledIndicator?.onSessionChanged(session?.peer?.name)
-                    if (session != null) {
+                    environment.controlledIndicator?.onSessionChanged(session?.peer?.name, filesOnly)
+                    if (session != null && !filesOnly) {
+                        watched = true
                         // 锁着时先点亮、盖好隐私屏，再解锁，旁边的人看不到桌面。
                         val locked = autoUnlock?.prepare(encodePublicKey(session.peer.publicKey)) == true
                         privacy?.onSessionStarted()
                         if (locked) autoUnlock?.unlock()
                     }
                     mutableControlledLink.value = session?.let(::openLink)
-                    if (session == null) {
+                    if (session == null && watched) {
+                        watched = false
                         rtc?.stopScreenCapture()
                         privacy?.onSessionEnded()
                     }
@@ -544,7 +550,7 @@ internal class AppServices(
                 inputInjector = environment.controlledHost?.inputInjector ?: engine.inputInjector,
                 clipboard = environment.clipboard,
                 fileStore = environment.files?.store,
-                privacy = privacy.takeIf { secure.role == SessionRole.CONTROLLED },
+                privacy = privacy.takeIf { secure.role == SessionRole.CONTROLLED && !secure.granted.filesOnly },
                 relayOnly = relayed,
             )
         } catch (e: Exception) {
@@ -590,14 +596,14 @@ internal class AppServices(
         target: DeviceId,
         publicKey: String,
         credential: Credential,
-        viewOnly: Boolean,
+        purpose: ConnectPurpose,
         peerPlatform: DevicePlatform?,
         onStage: (HandshakeStage) -> Unit,
     ): HandshakeOutcome {
         val handshake = controller ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         val key = decodePublicKey(publicKey) ?: return HandshakeOutcome.Failed(CloseReason.PROTOCOL_ERROR)
         if (!credential.accepts(key)) return HandshakeOutcome.Failed(CloseReason.REJECTED, RejectReason.NOT_TRUSTED)
-        val requested = requestedPermissions(viewOnly, peerPlatform)
+        val requested = requestedPermissions(purpose, peerPlatform)
         return withContext(Dispatchers.Default) {
             val first = handshake.connect(PeerAddress.Relay(target), key, credential.password, requested, onStage)
             followHandOver(first) {
@@ -910,16 +916,16 @@ internal class AppServices(
         target: LanAddress,
         expectedFingerprint: String?,
         credential: Credential,
-        viewOnly: Boolean,
+        purpose: ConnectPurpose,
         onStage: (HandshakeStage) -> Unit,
     ): LanConnectResult {
         return withContext(Dispatchers.Default) {
-            val first = openLan(target, expectedFingerprint, credential, viewOnly, onStage)
+            val first = openLan(target, expectedFingerprint, credential, purpose, onStage)
             if (first !is LanOpened) return@withContext first.result
             val outcome =
                 followHandOver(first.outcome) { port ->
                     val moved = LanAddress(target.host, port)
-                    (openLan(moved, expectedFingerprint, Credential.Approved(first.publicKey), viewOnly) { } as? LanOpened)?.outcome
+                    (openLan(moved, expectedFingerprint, Credential.Approved(first.publicKey), purpose) { } as? LanOpened)?.outcome
                 }
             rememberHost(outcome, first.deviceId, target)
             LanConnectResult.Done(outcome)
@@ -941,7 +947,7 @@ internal class AppServices(
         target: LanAddress,
         expectedFingerprint: String?,
         credential: Credential,
-        viewOnly: Boolean,
+        purpose: ConnectPurpose,
         onStage: (HandshakeStage) -> Unit,
     ): LanAttempt {
         val transport = lan ?: return LanAttempt(LanConnectResult.Unreachable)
@@ -958,7 +964,7 @@ internal class AppServices(
             }
 
             is LanOpenResult.Opened -> {
-                val result = connectOpened(transport, handshake, primitives, opened, expectedFingerprint, credential, viewOnly, onStage)
+                val result = connectOpened(transport, handshake, primitives, opened, expectedFingerprint, credential, purpose, onStage)
                 if (result is LanConnectResult.Done) {
                     LanOpened(result.outcome, opened.hello.publicKey, opened.hello.deviceId)
                 } else {
@@ -975,7 +981,7 @@ internal class AppServices(
         opened: LanOpenResult.Opened,
         expectedFingerprint: String?,
         credential: Credential,
-        viewOnly: Boolean,
+        purpose: ConnectPurpose,
         onStage: (HandshakeStage) -> Unit,
     ): LanConnectResult {
         var keepOpen = false
@@ -986,7 +992,7 @@ internal class AppServices(
                 Log.w(LOG_TAG) { "${opened.address} 上已不是所选的设备（身份指纹不一致）" }
                 return LanConnectResult.Unreachable
             }
-            val requested = requestedPermissions(viewOnly, opened.hello.platform)
+            val requested = requestedPermissions(purpose, opened.hello.platform)
             val outcome = handshake.connect(opened.address, key, credential.password, requested, onStage)
             if (outcome is HandshakeOutcome.Established) {
                 keepOpen = true

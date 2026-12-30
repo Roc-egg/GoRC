@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import com.go.rc.ui.files.current
 import com.go.rc.ui.files.peerTransferText
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
+import gorc.shared.generated.resources.controlled_banner_files
 import gorc.shared.generated.resources.controlled_capture_again
 import gorc.shared.generated.resources.controlled_capture_consent
 import gorc.shared.generated.resources.controlled_capture_failed
@@ -76,6 +78,8 @@ internal fun ControlledBanner(
     link: PeerLink?,
     developmentLaunch: Boolean,
     onDisconnect: () -> Unit,
+    /** 对方只传文件，看不到屏幕（ADR-042）。 */
+    filesOnly: Boolean = false,
     host: ScreenShareHost? = null,
     inputHost: ControlledHost? = null,
     filesHost: FilesHost? = null,
@@ -135,6 +139,8 @@ internal fun ControlledBanner(
         modifier =
             Modifier
                 .fillMaxWidth()
+                // 只传文件时没有共享屏幕替它撑着，锁屏后应用很快会被系统暂停。
+                .then(if (filesOnly || transfers.current() != null) Modifier.keepScreenOn() else Modifier)
                 .background(MaterialTheme.colorScheme.errorContainer)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = startInset + 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
@@ -144,7 +150,7 @@ internal fun ControlledBanner(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(8.dp).background(color, CircleShape))
             Text(
-                stringResource(Res.string.controlled_banner, peerName),
+                stringResource(if (filesOnly) Res.string.controlled_banner_files else Res.string.controlled_banner, peerName),
                 color = color,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.go.rc.AppEnvironment
+import com.go.rc.ConnectPurpose
 import com.go.rc.ConnectRequest
 import com.go.rc.ConnectStatus
 import com.go.rc.LocalDeviceStatus
@@ -55,6 +56,7 @@ import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.DeviceText
 import com.go.rc.ui.components.DeviceTile
 import com.go.rc.ui.components.HintText
+import com.go.rc.ui.components.IconAction
 import com.go.rc.ui.components.LineIcon
 import com.go.rc.ui.components.LinkEnd
 import com.go.rc.ui.components.LinkLine
@@ -72,6 +74,7 @@ import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.approval_trust
 import gorc.shared.generated.resources.device_not_controllable
+import gorc.shared.generated.resources.home_action_files
 import gorc.shared.generated.resources.home_devices_all
 import gorc.shared.generated.resources.home_devices_title
 import gorc.shared.generated.resources.home_input_enable
@@ -89,6 +92,7 @@ import gorc.shared.generated.resources.home_trust_offer_title
 import gorc.shared.generated.resources.home_web_hint_lan
 import gorc.shared.generated.resources.home_web_hint_server
 import gorc.shared.generated.resources.ic_chevron_right
+import gorc.shared.generated.resources.ic_folder
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -132,7 +136,7 @@ internal class HomeActions(
     val onCancelConnect: () -> Unit,
     val onRefreshPassword: () -> Unit,
     /** 在列表里选中一台设备：填好并直接发起连接。 */
-    val onOpenDevice: (DeviceEntry) -> Unit,
+    val onOpenDevice: (DeviceEntry, ConnectPurpose) -> Unit,
     val onShowAllDevices: () -> Unit,
 )
 
@@ -160,6 +164,8 @@ internal fun HomeScreen(
     connectStatus: ConnectStatus,
     actions: HomeActions,
     modifier: Modifier = Modifier,
+    /** 本机能收发文件（浏览器不能）：可以不控制、只传文件（ADR-042）。 */
+    canTransfer: Boolean = false,
     hint: StringResource? = null,
     onEnableInput: (() -> Unit)? = null,
     trustOffer: TrustedController? = null,
@@ -198,7 +204,18 @@ internal fun HomeScreen(
             }
             val form: @Composable (FormTone) -> Unit = { tone ->
                 // 有本机卡片时进度显示在连线旁边，否则显示在输入框下。
-                RemoteForm(draft, clipboard, connectStatus, hint, tone, actions, large = wide, showProgress = !canBeControlled, mismatch)
+                RemoteForm(
+                    draft,
+                    clipboard,
+                    connectStatus,
+                    hint,
+                    tone,
+                    actions,
+                    large = wide,
+                    showProgress = !canBeControlled,
+                    canTransfer = canTransfer,
+                    mismatch = mismatch,
+                )
             }
             when {
                 canBeControlled && wide -> {
@@ -221,7 +238,7 @@ internal fun HomeScreen(
             if (trustOffer != null) TrustOfferNotice(trustOffer, wide, onTrust, onDismissTrust)
             if (onStopSharing != null) ScreenSharingNotice(onStopSharing)
             if (onEnableInput != null) InputDisabledNotice(onEnableInput)
-            DeviceSection(devices, contentWidth, wide, discoversLan, connectStatus.inProgress, actions)
+            DeviceSection(devices, contentWidth, wide, discoversLan, connectStatus.inProgress, canTransfer, actions)
         }
     }
 }
@@ -439,6 +456,7 @@ private fun DeviceSection(
     wide: Boolean,
     discoversLan: Boolean,
     busy: Boolean,
+    canTransfer: Boolean,
     actions: HomeActions,
 ) {
     Row(
@@ -471,8 +489,9 @@ private fun DeviceSection(
                             DeviceCard(
                                 it,
                                 enabled = !busy && it.controllable,
-                                { actions.onOpenDevice(it) },
-                                Modifier.weight(1f),
+                                onClick = { actions.onOpenDevice(it, ConnectPurpose.CONTROL) },
+                                onFiles = if (canTransfer) ({ actions.onOpenDevice(it, ConnectPurpose.FILES) }) else null,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -485,19 +504,25 @@ private fun DeviceSection(
             Column(modifier = Modifier.fillMaxWidth().card(RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp))) {
                 shown.forEachIndexed { index, entry ->
                     if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    DeviceLine(entry, onClick = { actions.onOpenDevice(entry) }, enabled = !busy && entry.controllable)
+                    DeviceLine(
+                        entry,
+                        onClick = { actions.onOpenDevice(entry, ConnectPurpose.CONTROL) },
+                        onFiles = if (canTransfer) ({ actions.onOpenDevice(entry, ConnectPurpose.FILES) }) else null,
+                        enabled = !busy && entry.controllable,
+                    )
                 }
             }
         }
     }
 }
 
-/** 宽屏的设备卡片：鼠标移上去时右侧换成“前进”按钮，表示点一下就连接。 */
+/** 宽屏的设备卡片，点一下就连接；鼠标移上去时右侧换成文件夹按钮（[onFiles]，只传文件），没有的平台换成“前进”。 */
 @Composable
 private fun DeviceCard(
     entry: DeviceEntry,
     enabled: Boolean,
     onClick: () -> Unit,
+    onFiles: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -517,7 +542,9 @@ private fun DeviceCard(
     ) {
         DeviceTile(entry.platform, entry.key, lit = entry.nearby && entry.controllable)
         DeviceText(entry, Modifier.weight(1f))
-        if (hovered) {
+        if (hovered && onFiles != null) {
+            FilesAction(onFiles)
+        } else if (hovered) {
             Box(
                 modifier = Modifier.size(34.dp).clip(RoundedCornerShape(17.dp)).drawBehind { drawRect(AccentGradient) },
                 contentAlignment = Alignment.Center,
@@ -534,11 +561,24 @@ private fun DeviceCard(
     }
 }
 
-/** 窄屏列表里的一行。 */
+@Composable
+private fun FilesAction(onClick: () -> Unit) {
+    IconAction(
+        Res.drawable.ic_folder,
+        stringResource(Res.string.home_action_files),
+        onClick,
+        size = 36.dp,
+        tint = MaterialTheme.colorScheme.primary,
+        selected = true,
+    )
+}
+
+/** 窄屏列表里的一行。触屏没有“移上去”，文件夹按钮（[onFiles]）一直在。 */
 @Composable
 internal fun DeviceLine(
     entry: DeviceEntry,
     onClick: () -> Unit,
+    onFiles: (() -> Unit)? = null,
     enabled: Boolean = true,
 ) {
     Row(
@@ -552,8 +592,10 @@ internal fun DeviceLine(
     ) {
         DeviceTile(entry.platform, entry.key, lit = entry.nearby && entry.controllable, size = 40.dp)
         DeviceText(entry, Modifier.weight(1f))
-        entry.path?.let { PathLabel(it) }
+        // 多了文件夹按钮就放不下文字，下面的说明会被截断；在不在局域网里说明中已经写了。
+        entry.path?.let { if (onFiles != null) PathMark(it) else PathLabel(it) }
         if (!entry.controllable) HintText(stringResource(Res.string.device_not_controllable))
+        if (enabled && onFiles != null) FilesAction(onFiles)
     }
 }
 

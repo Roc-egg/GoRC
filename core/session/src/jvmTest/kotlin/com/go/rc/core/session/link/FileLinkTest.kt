@@ -79,6 +79,42 @@ class FileLinkTest {
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
+    /** 只传文件的会话：被控端不采集屏幕，文件照样传得过去（ADR-042）。 */
+    @Test
+    fun aFileSessionNeverCapturesTheScreen() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, SessionPermission.FILES_ONLY)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val local = LocalCapabilities(DevicePlatform.MACOS)
+            val sink = HashingStore()
+            val file = GeneratedFile(3_000_000)
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    null,
+                    local,
+                    fileStore = sink,
+                )
+            val controllerLink = PeerLink(session, engine, emptyList(), LOOPBACK, env.scope, local = local, fileStore = HashingStore(file))
+            val files = assertNotNull(controllerLink.files)
+            withTimeout(15_000) { files.available.first { it } }
+            files.send("/本机", listOf(file.path), "/对方")
+            val done = withTimeout(30_000) { files.transfers.first { list -> list.any { it.finished } } }.single()
+            assertEquals(FileTransferState.DONE, done.state)
+            assertEquals(file.digest(), sink.digest())
+            assertEquals(CaptureStatus.NOT_STARTED, controlledLink.capture.value)
+            assertNull(controllerLink.remoteDisplays.value)
+            assertNull(controllerLink.remoteCapture.value)
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
     /** 被控端没有授予 file：主控端看不到入口，被控端也不收这条通道。 */
     @Test
     fun filesAreUnavailableWithoutPermission() =

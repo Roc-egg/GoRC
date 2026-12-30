@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -35,15 +39,19 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.go.rc.ConnectPurpose
 import com.go.rc.ConnectRequest
 import com.go.rc.ConnectStatus
 import com.go.rc.core.model.DeviceId
@@ -52,9 +60,11 @@ import com.go.rc.core.session.CloseReason
 import com.go.rc.core.session.link.ClipboardAccess
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
+import com.go.rc.ui.components.DISABLED_ALPHA
 import com.go.rc.ui.components.HintText
 import com.go.rc.ui.components.LINK_STAGES
 import com.go.rc.ui.components.LineIcon
+import com.go.rc.ui.components.OnGradientSoft
 import com.go.rc.ui.components.PlainField
 import com.go.rc.ui.components.TextAction
 import com.go.rc.ui.components.card
@@ -64,7 +74,10 @@ import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.home_action_control
+import gorc.shared.generated.resources.home_action_files
+import gorc.shared.generated.resources.home_action_more
 import gorc.shared.generated.resources.home_action_view
+import gorc.shared.generated.resources.home_action_view_hint
 import gorc.shared.generated.resources.home_connect_authenticating
 import gorc.shared.generated.resources.home_connect_awaiting_approval
 import gorc.shared.generated.resources.home_connect_bad_password
@@ -72,6 +85,7 @@ import gorc.shared.generated.resources.home_connect_busy
 import gorc.shared.generated.resources.home_connect_cancel
 import gorc.shared.generated.resources.home_connect_declined
 import gorc.shared.generated.resources.home_connect_failed
+import gorc.shared.generated.resources.home_connect_files_unavailable
 import gorc.shared.generated.resources.home_connect_insecure_page
 import gorc.shared.generated.resources.home_connect_lan_unreachable
 import gorc.shared.generated.resources.home_connect_locked_out
@@ -104,6 +118,10 @@ import gorc.shared.generated.resources.home_remote_id_label
 import gorc.shared.generated.resources.home_remote_peer
 import gorc.shared.generated.resources.home_remote_peer_named
 import gorc.shared.generated.resources.home_remote_placeholder
+import gorc.shared.generated.resources.ic_chevron_down
+import gorc.shared.generated.resources.ic_eye
+import gorc.shared.generated.resources.ic_folder
+import gorc.shared.generated.resources.ic_pointer
 import gorc.shared.generated.resources.ic_warning
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -207,6 +225,7 @@ internal fun RemoteForm(
     actions: HomeActions,
     large: Boolean,
     showProgress: Boolean,
+    canTransfer: Boolean,
     /** 粘贴的连接信息写明了对方用的公共服务器，而本机碰不上它（ADR-040）。 */
     mismatch: PublicMismatch? = null,
 ) {
@@ -218,9 +237,9 @@ internal fun RemoteForm(
     val invalid = digitsOnly && draft.trusted == null && draft.text.count { it.isDigit() } >= DeviceId.MIN_LENGTH && target == null
     val onGradient = tone == FormTone.GRADIENT
     val busy = status.inProgress
-    val connect: (Boolean) -> Unit = { viewOnly ->
+    val connect: (ConnectPurpose) -> Unit = { purpose ->
         if (target != null) {
-            actions.onConnect(ConnectRequest(target, viewOnly, password = draft.password))
+            actions.onConnect(ConnectRequest(target, purpose, password = draft.password))
         } else {
             // 按钮不置灰：第一次打开时输入框是空的，灰着的主按钮看不出下一步该做什么。
             askInput = true
@@ -290,22 +309,125 @@ internal fun RemoteForm(
         hint != null -> FormHint(stringResource(hint), onGradient)
     }
     if (mismatch != null && !busy) MismatchNotice(mismatch, onGradient)
-    Row(modifier = Modifier.padding(top = if (large) 16.dp else 11.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val height = if (large) 50.dp else 46.dp
+    FormButtons(busy, onGradient, large, canTransfer, connect, actions.onCancelConnect)
+}
+
+/**
+ * 连接前就选要做什么（ADR-042）：远程控制、传输文件；“仅查看”用得少，收进旁边的箭头里。窄屏放不下一行，主按钮单独占一行。
+ * 本机不能收发文件时（浏览器）没有“传输文件”，“仅查看”直接摆出来。
+ */
+@Composable
+private fun FormButtons(
+    busy: Boolean,
+    onGradient: Boolean,
+    large: Boolean,
+    canTransfer: Boolean,
+    connect: (ConnectPurpose) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val height = if (large) 50.dp else 46.dp
+    val soft = if (onGradient) ButtonTone.ON_GRADIENT_SOFT else ButtonTone.SOFT
+    val main: @Composable (Modifier) -> Unit = { modifier ->
         AppButton(
             text = stringResource(if (busy) Res.string.home_connect_cancel else Res.string.home_action_control),
-            onClick = { if (busy) actions.onCancelConnect() else connect(false) },
+            onClick = { if (busy) onCancel() else connect(ConnectPurpose.CONTROL) },
             tone = if (onGradient) ButtonTone.ON_GRADIENT else ButtonTone.ACCENT,
+            icon = if (busy) null else Res.drawable.ic_pointer,
             height = height,
-            modifier = Modifier.weight(1f),
+            modifier = modifier,
         )
+    }
+    val files: @Composable (Modifier) -> Unit = { modifier ->
         AppButton(
-            text = stringResource(Res.string.home_action_view),
-            onClick = { connect(true) },
+            text = stringResource(Res.string.home_action_files),
+            onClick = { connect(ConnectPurpose.FILES) },
             enabled = !busy,
-            tone = if (onGradient) ButtonTone.ON_GRADIENT_SOFT else ButtonTone.SOFT,
+            tone = soft,
+            icon = Res.drawable.ic_folder,
             height = height,
+            modifier = modifier,
         )
+    }
+    val gap = Arrangement.spacedBy(10.dp)
+    Column(modifier = Modifier.padding(top = if (large) 16.dp else 11.dp), verticalArrangement = gap) {
+        when {
+            !canTransfer -> {
+                Row(horizontalArrangement = gap) {
+                    main(Modifier.weight(1f))
+                    AppButton(
+                        text = stringResource(Res.string.home_action_view),
+                        onClick = { connect(ConnectPurpose.VIEW) },
+                        enabled = !busy,
+                        tone = soft,
+                        height = height,
+                    )
+                }
+            }
+
+            large -> {
+                Row(horizontalArrangement = gap) {
+                    main(Modifier.weight(1f))
+                    files(Modifier.weight(1f))
+                    MoreAction(busy, onGradient, height) { connect(ConnectPurpose.VIEW) }
+                }
+            }
+
+            else -> {
+                main(Modifier.fillMaxWidth())
+                Row(horizontalArrangement = gap) {
+                    files(Modifier.weight(1f))
+                    MoreAction(busy, onGradient, height) { connect(ConnectPurpose.VIEW) }
+                }
+            }
+        }
+    }
+}
+
+/** 箭头按钮和它的菜单，现在只有“仅查看”。 */
+@Composable
+private fun MoreAction(
+    busy: Boolean,
+    onGradient: Boolean,
+    height: Dp,
+    onView: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val label = stringResource(Res.string.home_action_more)
+    val scheme = MaterialTheme.colorScheme
+    Box {
+        Box(
+            modifier =
+                Modifier
+                    .size(height)
+                    .alpha(if (busy) DISABLED_ALPHA else 1f)
+                    .clip(RoundedCornerShape(height * 0.34f))
+                    .background(if (onGradient) OnGradientSoft else scheme.surfaceVariant)
+                    .clickable(enabled = !busy, role = Role.DropdownList) { open = true }
+                    .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            LineIcon(
+                Res.drawable.ic_chevron_down,
+                contentDescription = null,
+                size = 18.dp,
+                tint = if (onGradient) Color.White else scheme.onSurface,
+            )
+        }
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = scheme.surface) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(stringResource(Res.string.home_action_view), style = MaterialTheme.typography.bodyLarge)
+                        HintText(stringResource(Res.string.home_action_view_hint))
+                    }
+                },
+                leadingIcon = { LineIcon(Res.drawable.ic_eye, contentDescription = null, size = 18.dp, tint = scheme.onSurfaceVariant) },
+                onClick = {
+                    open = false
+                    onView()
+                },
+            )
+        }
     }
 }
 
@@ -398,6 +520,8 @@ internal fun progressText(status: ConnectStatus): String? =
 internal fun errorText(status: ConnectStatus): String? =
     when (status) {
         ConnectStatus.PeerOffline -> stringResource(Res.string.home_connect_peer_offline)
+
+        ConnectStatus.FilesUnavailable -> stringResource(Res.string.home_connect_files_unavailable)
 
         ConnectStatus.PeerNotFound -> stringResource(Res.string.home_connect_peer_not_found)
 

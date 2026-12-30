@@ -10,8 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
  * 信任的设备可以免确认连接（ADR-027），应用窗口又可能最小化着，这时它是本机用户唯一能看到的提示。
  */
 interface ControlledIndicator {
-    /** 被控会话开始时为对方名称，结束时为 null：显示、移除浮条。可以从任意线程调用。 */
-    fun onSessionChanged(peerName: String?)
+    /**
+     * 被控会话开始时为对方名称，结束时为 null：显示、移除浮条。[filesOnly] 为只传文件的会话（ADR-042）：对方看不到屏幕，
+     * 不要去申请共享屏幕。可以从任意线程调用。
+     */
+    fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean = false,
+    )
 
     /** 对方正在取走或放入文件（ADR-041）；没有在传时为 null。会话期间进度一变就调用，可以从任意线程。 */
     fun onFileTransfer(transfer: FileTransfer?) = Unit

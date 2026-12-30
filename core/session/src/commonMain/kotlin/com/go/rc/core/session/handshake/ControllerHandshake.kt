@@ -13,6 +13,7 @@ import com.go.rc.core.crypto.TrustRole
 import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
 import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.filesOnly
 import com.go.rc.core.protocol.AuthMethod
 import com.go.rc.core.protocol.PeerIdentity
 import com.go.rc.core.protocol.PeerMessage
@@ -342,5 +343,6 @@ class ControllerHandshake(
     }
 }
 
-/** 查看屏幕是任何会话的必选权限（docs/03 §8）。 */
-internal fun Set<SessionPermission>.withView(): Set<SessionPermission> = this + SessionPermission.VIEW_SCREEN
+/** 查看屏幕是必选权限，除了只传文件的会话；那种会话也不能夹带别的权限（docs/03 §8）。 */
+internal fun Set<SessionPermission>.withView(): Set<SessionPermission> =
+    if (filesOnly) SessionPermission.FILES_ONLY else this + SessionPermission.VIEW_SCREEN

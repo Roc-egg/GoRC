@@ -2,9 +2,11 @@ package com.go.rc.background
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
@@ -25,17 +27,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.awt.AWTEvent
 import java.awt.Frame
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.MouseInfo
 import java.awt.Rectangle
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
+import java.awt.event.WindowEvent
+import javax.swing.SwingUtilities
 import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * 桌面会话页的全屏，以及画面上悬浮的小窗口（docs/01 §8.2）。窗口建好后由宿主 [attach]，窗口的摆放变化时调用 [onPlacementChanged]。
+ * 桌面会话页的全屏，以及画面上悬浮的小窗口（docs/01 §8.2）。每个控制窗口一个（ADR-042）：窗口建好后由宿主 [attach]，
+ * 窗口的摆放变化时调用 [onPlacementChanged]。
  *
  * 快捷键 Ctrl+Alt+Shift+Q（macOS 为 Ctrl+Option+Cmd+Q）在分发按键之前拦下，不发给对方；Esc、F11 对方可能要用，不占。
  */
@@ -55,15 +64,20 @@ class DesktopFullscreen :
     /** Windows 上由引擎去掉边框铺满屏幕，这时 Compose 仍以为是普通窗口。 */
     private var borderless = false
 
+    // 开着几个控制窗口时，只切换正在用的那一个。
+    private val shortcut =
+        KeyEventDispatcher { event ->
+            val ours = isFullscreenShortcut(event) && mutableToggles.subscriptionCount.value > 0 && window?.isActive == true
+            if (ours && event.id == KeyEvent.KEY_PRESSED) mutableToggles.tryEmit(Unit)
+            ours
+        }
+
     init {
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(
-            KeyEventDispatcher { event ->
-                val ours = isFullscreenShortcut(event) && mutableToggles.subscriptionCount.value > 0
-                if (ours && event.id == KeyEvent.KEY_PRESSED) mutableToggles.tryEmit(Unit)
-                ours
-            },
-        )
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(shortcut)
     }
+
+    /** 窗口关掉以后调用。 */
+    fun close() = KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(shortcut)
 
     fun attach(
         state: WindowState,
@@ -159,6 +173,40 @@ class DesktopFullscreen :
             },
         ) { content() }
         bounds?.takeIf { it.width > 0 && it.height > 0 }?.let { PictureOverlayWindow(window, it, fullscreen, content) }
+    }
+
+    @Composable
+    override fun Menu(
+        modifier: Modifier,
+        onDismiss: () -> Unit,
+        content: @Composable () -> Unit,
+    ) {
+        val owner = window ?: return
+        val dismiss by rememberUpdatedState(onDismiss)
+        // 菜单不抢焦点（同 TopOverlayWindow），系统不会因为点到别处就告诉它，要自己看：点在别的窗口里、按了 Esc、换了窗口。
+        DisposableEffect(owner) {
+            val outside =
+                AWTEventListener { event ->
+                    val elsewhere =
+                        event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED &&
+                            SwingUtilities.getWindowAncestor(event.component).let { it == null || it === owner }
+                    val left = event is WindowEvent && event.id == WindowEvent.WINDOW_DEACTIVATED && event.window === owner
+                    if (elsewhere || left) dismiss()
+                }
+            val escape =
+                KeyEventDispatcher { event ->
+                    val ours = event.keyCode == KeyEvent.VK_ESCAPE
+                    if (ours && event.id == KeyEvent.KEY_PRESSED) dismiss()
+                    ours
+                }
+            Toolkit.getDefaultToolkit().addAWTEventListener(outside, AWTEvent.MOUSE_EVENT_MASK or AWTEvent.WINDOW_EVENT_MASK)
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(escape)
+            onDispose {
+                Toolkit.getDefaultToolkit().removeAWTEventListener(outside)
+                KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(escape)
+            }
+        }
+        Show(modifier, fullscreen = false, content)
     }
 }
 

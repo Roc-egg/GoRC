@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.go.rc.ConnectPurpose
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.DeviceText
@@ -49,7 +50,9 @@ import gorc.shared.generated.resources.devices_filter_all
 import gorc.shared.generated.resources.devices_no_match
 import gorc.shared.generated.resources.devices_search
 import gorc.shared.generated.resources.home_action_control
+import gorc.shared.generated.resources.home_action_files
 import gorc.shared.generated.resources.home_action_view
+import gorc.shared.generated.resources.ic_folder
 import gorc.shared.generated.resources.ic_search
 import gorc.shared.generated.resources.ic_trash
 import gorc.shared.generated.resources.path_lan
@@ -70,14 +73,16 @@ private val DeviceFilter.label: StringResource
 
 /**
  * 设备页（docs/01-product-design.md §8.3）：信任的设备、局域网里发现的设备与最近连接合成一张表（[mergeDevices]），可以筛选、
- * 按名称或设备码查找。选中一行后可以远程控制、仅查看，或移除（取消免密、删掉连接记录；只是在局域网里发现的没有可移除的）。
+ * 按名称或设备码查找。选中一行后可以远程控制、仅查看、传输文件，或移除（取消免密、删掉连接记录；只是在局域网里发现的没有可移除的）。
  * 发起连接后回到首页看进度。[discoversLan] 为 false 的平台（浏览器）没有局域网发现，不提示“正在查找”。
  */
 @Composable
 internal fun DevicesScreen(
     devices: List<DeviceEntry>,
     discoversLan: Boolean,
-    onConnect: (entry: DeviceEntry, viewOnly: Boolean) -> Unit,
+    /** 本机能收发文件（浏览器不能）。 */
+    canTransfer: Boolean,
+    onConnect: (entry: DeviceEntry, purpose: ConnectPurpose) -> Unit,
     onRemove: (DeviceEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -123,12 +128,12 @@ internal fun DevicesScreen(
                     val selected = entry.controllable && entry.key == selectedKey
                     val toggle = { selectedKey = if (selected) null else entry.key }
                     if (table) {
-                        TableRow(entry, selected, toggle, onConnect, onRemove)
+                        TableRow(entry, selected, toggle, canTransfer, onConnect, onRemove)
                     } else {
                         if (index > 0) {
                             HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         }
-                        CompactRow(entry, selected, toggle, onConnect, onRemove)
+                        CompactRow(entry, selected, toggle, canTransfer, onConnect, onRemove)
                     }
                 }
             }
@@ -170,7 +175,8 @@ private fun TableRow(
     entry: DeviceEntry,
     selected: Boolean,
     onClick: () -> Unit,
-    onConnect: (entry: DeviceEntry, viewOnly: Boolean) -> Unit,
+    canTransfer: Boolean,
+    onConnect: (entry: DeviceEntry, purpose: ConnectPurpose) -> Unit,
     onRemove: (DeviceEntry) -> Unit,
 ) {
     val shape = RoundedCornerShape(17.dp)
@@ -194,7 +200,7 @@ private fun TableRow(
             if (!entry.controllable) HintText(stringResource(Res.string.device_not_controllable))
         }
         if (selected) {
-            EntryActions(entry, onConnect, onRemove, Modifier.weight(1.6f), compact = false)
+            EntryActions(entry, canTransfer, onConnect, onRemove, Modifier.weight(1.6f), compact = false)
         } else {
             HintText(entry.presence(), Modifier.weight(1.6f))
         }
@@ -206,7 +212,8 @@ private fun CompactRow(
     entry: DeviceEntry,
     selected: Boolean,
     onClick: () -> Unit,
-    onConnect: (entry: DeviceEntry, viewOnly: Boolean) -> Unit,
+    canTransfer: Boolean,
+    onConnect: (entry: DeviceEntry, purpose: ConnectPurpose) -> Unit,
     onRemove: (DeviceEntry) -> Unit,
 ) {
     Column(
@@ -223,14 +230,15 @@ private fun CompactRow(
             entry.path?.let { PathLabel(it) }
             if (!entry.controllable) HintText(stringResource(Res.string.device_not_controllable))
         }
-        if (selected) EntryActions(entry, onConnect, onRemove, Modifier.fillMaxWidth().padding(top = 10.dp), compact = true)
+        if (selected) EntryActions(entry, canTransfer, onConnect, onRemove, Modifier.fillMaxWidth().padding(top = 10.dp), compact = true)
     }
 }
 
 @Composable
 private fun EntryActions(
     entry: DeviceEntry,
-    onConnect: (entry: DeviceEntry, viewOnly: Boolean) -> Unit,
+    canTransfer: Boolean,
+    onConnect: (entry: DeviceEntry, purpose: ConnectPurpose) -> Unit,
     onRemove: (DeviceEntry) -> Unit,
     modifier: Modifier,
     compact: Boolean,
@@ -245,14 +253,14 @@ private fun EntryActions(
         if (!entry.viewOnly) {
             AppButton(
                 stringResource(Res.string.home_action_control),
-                onClick = { onConnect(entry, false) },
+                onClick = { onConnect(entry, ConnectPurpose.CONTROL) },
                 height = height,
                 modifier = if (compact) Modifier.weight(1f) else Modifier,
             )
         }
         AppButton(
             stringResource(Res.string.home_action_view),
-            onClick = { onConnect(entry, true) },
+            onClick = { onConnect(entry, ConnectPurpose.VIEW) },
             tone =
                 when {
                     entry.viewOnly -> ButtonTone.ACCENT
@@ -262,6 +270,15 @@ private fun EntryActions(
             height = height,
             modifier = if (compact && entry.viewOnly) Modifier.weight(1f) else Modifier,
         )
+        if (canTransfer) {
+            IconAction(
+                Res.drawable.ic_folder,
+                stringResource(Res.string.home_action_files),
+                { onConnect(entry, ConnectPurpose.FILES) },
+                size = height,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
         if (entry.trusted != null || entry.recent != null) {
             IconAction(Res.drawable.ic_trash, stringResource(Res.string.trusted_remove), { onRemove(entry) }, size = height)
         }

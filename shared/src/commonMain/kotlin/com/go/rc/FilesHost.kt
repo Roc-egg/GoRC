@@ -42,19 +42,10 @@ fun interface FileImporter {
     suspend fun importInto(folder: String): Boolean
 }
 
-/** 桌面的文件传输窗口。 */
+/** 桌面的文件传输窗口里要用到的；窗口本身由 [AppWindows] 打开。 */
 interface FilesWindow {
     /** 左上角被系统窗口按钮占用的宽度（dp），界面铺到标题栏下面时才有；为 0 时标题写在系统标题栏上。 */
     val controlsWidth: Int
-
-    /** [requests] 每次变化都把窗口叫到最前面：它可能被主窗口盖住了，也可能最小化了。 */
-    @Composable
-    fun Show(
-        title: String,
-        requests: Int,
-        onClose: () -> Unit,
-        content: @Composable () -> Unit,
-    )
 
     /** 接住从系统文件管理器拖进来的文件：[onHover] 告知是不是正拖在上面，[onDrop] 按所在的文件夹各调用一次。 */
     @Composable

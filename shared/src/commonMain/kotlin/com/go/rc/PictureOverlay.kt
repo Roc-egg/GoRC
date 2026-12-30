@@ -21,6 +21,14 @@ interface PictureOverlay {
         content: @Composable () -> Unit,
     )
 
+    /** 悬浮的菜单，点到它以外的地方、窗口不再是当前窗口时调用 [onDismiss]。只有桌面用得到（ADR-042）。 */
+    @Composable
+    fun Menu(
+        modifier: Modifier,
+        onDismiss: () -> Unit,
+        content: @Composable () -> Unit,
+    ) = Show(modifier, fullscreen = false, content)
+
     companion object {
         /** 悬浮内容的圆角（dp）：浏览器按它在画面上留出一样的形状。 */
         const val CORNER_RADIUS = 20

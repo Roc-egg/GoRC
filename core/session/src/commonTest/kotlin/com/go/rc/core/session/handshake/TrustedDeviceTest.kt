@@ -103,6 +103,29 @@ class TrustedDeviceTest {
             session.close()
         }
 
+    /** 只传文件（ADR-042）：看不到屏幕，也不能夹带别的权限；本机不支持文件时直接拒绝，不弹没有内容的确认窗口。 */
+    @Test
+    fun aFileSessionHasNothingButFiles() =
+        realTimeHandshakeTest { env ->
+            val session = env.connect(PASSWORD, setOf(FILE_TRANSFER, CLIPBOARD)).established(expectTrusted = false)
+            assertEquals(setOf(FILE_TRANSFER), session.granted)
+            assertEquals(setOf(FILE_TRANSFER), env.approvals.single().requested)
+            session.close()
+            withTimeout(5_000) { env.endpoint.activeSession.first { it == null } }
+
+            env.answer = { Approval(emptySet()) }
+            assertEquals(
+                RejectReason.USER_DECLINED,
+                assertIs<HandshakeOutcome.Failed>(env.connect(PASSWORD, setOf(FILE_TRANSFER))).rejectReason,
+            )
+            env.filesSupported = false
+            assertEquals(
+                RejectReason.NOT_ALLOWED,
+                assertIs<HandshakeOutcome.Failed>(env.connect(PASSWORD, setOf(FILE_TRANSFER))).rejectReason,
+            )
+            assertEquals(2, env.approvals.size)
+        }
+
     /** 知道双方公钥、但没有主控端私钥的人冒充信任的设备：不能连上，也不能让本机弹窗。 */
     @Test
     fun impersonatingATrustedControllerFails() =

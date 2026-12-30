@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.PendingApproval
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.model.filesOnly
 import com.go.rc.core.session.handshake.PeerAddress
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.AppDialog
@@ -64,15 +65,19 @@ import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.approval_accept_countdown
 import gorc.shared.generated.resources.approval_decline
+import gorc.shared.generated.resources.approval_files_allowed
+import gorc.shared.generated.resources.approval_files_denied
 import gorc.shared.generated.resources.approval_subtitle
 import gorc.shared.generated.resources.approval_subtitle_lan
 import gorc.shared.generated.resources.approval_this_device
 import gorc.shared.generated.resources.approval_title
+import gorc.shared.generated.resources.approval_title_files
 import gorc.shared.generated.resources.approval_trust
 import gorc.shared.generated.resources.approval_trust_hint
 import gorc.shared.generated.resources.approval_warning
 import gorc.shared.generated.resources.ic_check
 import gorc.shared.generated.resources.ic_clipboard
+import gorc.shared.generated.resources.ic_close
 import gorc.shared.generated.resources.ic_eye
 import gorc.shared.generated.resources.ic_file
 import gorc.shared.generated.resources.ic_pointer
@@ -105,6 +110,8 @@ internal fun ApprovalDialog(
     localPlatform: DevicePlatform,
 ) {
     val request = pending.request
+    // 只传文件（ADR-042）：没有可以勾选的，写明能做什么、不能做什么。
+    val filesOnly = request.requested.filesOnly
     var selected by remember(pending) { mutableStateOf(request.requested) }
     var trustDevice by remember(pending) { mutableStateOf(false) }
     var elapsed by remember(pending) { mutableIntStateOf(0) }
@@ -132,7 +139,10 @@ internal fun ApprovalDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(stringResource(Res.string.approval_title, request.peerName), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(if (filesOnly) Res.string.approval_title_files else Res.string.approval_title, request.peerName),
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 // 经服务器时显示服务器认证的设备码；局域网直连时对方声称的设备码未经认证，改显示它的 IP（docs/03 §10）。
                 val platform = stringResource(request.peerPlatform.label)
                 Text(
@@ -148,7 +158,7 @@ internal fun ApprovalDialog(
                 HintText(stringResource(Res.string.safety_number_label), Modifier.padding(top = 2.dp))
                 SafetyDigits(request.safetyNumber, groupsPerRow = if (dialogWidth >= 400.dp) 6 else 3)
             }
-            PermissionChips(request.requested, selected) { selected = it }
+            if (filesOnly) FilesScope() else PermissionChips(request.requested, selected) { selected = it }
             if (request.canTrust) {
                 val title = stringResource(Res.string.approval_trust)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -262,6 +272,34 @@ private fun HeaderDevice(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+@Composable
+private fun FilesScope() {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    scheme.surfaceVariant,
+                    RoundedCornerShape(16.dp),
+                ).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(true to Res.string.approval_files_allowed, false to Res.string.approval_files_denied).forEach { (allowed, text) ->
+            val color = if (allowed) scheme.onSurface else scheme.onSurfaceVariant
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                LineIcon(
+                    if (allowed) Res.drawable.ic_check else Res.drawable.ic_close,
+                    contentDescription = null,
+                    size = 17.dp,
+                    tint = if (allowed) scheme.primary else color,
+                )
+                Text(stringResource(text), style = MaterialTheme.typography.bodyMedium, color = color)
+            }
+        }
     }
 }
 

@@ -35,16 +35,16 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 会话浮条（docs/01 §8.4）：先展开显示对方名称与“断开”，几秒后自动收成贴在屏幕边缘的小标签，不挡住画面；点小标签再展开。
+     * 会话浮条（docs/01 §8.4）：先展开显示 [title]（谁在控制、谁在传文件）与“断开”，几秒后自动收成贴在屏幕边缘的小标签，不挡住画面；点小标签再展开。
      * 两种样子都能拖开，但没有办法让它完全消失，否则就成了隐蔽的控制（ADR-030）。
      * 显示期间保持亮屏（设了锁屏密码时，锁屏后系统可能停止共享屏幕）。主线程调用。
      */
     fun showBanner(
-        peerName: String,
+        title: String,
         onDisconnect: () -> Unit,
     ) {
         hideBanner()
-        banner = SessionBanner(this, peerName, onDisconnect).also { it.show() }
+        banner = SessionBanner(this, title, onDisconnect).also { it.show() }
     }
 
     /** 浮条上的第二行：对方正在取走、放入什么文件（ADR-041）；null 为没有在传。主线程调用。 */

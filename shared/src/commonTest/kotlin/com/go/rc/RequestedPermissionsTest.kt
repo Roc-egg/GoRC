@@ -13,16 +13,24 @@ class RequestedPermissionsTest {
     @Test
     fun devicesThatOnlyShowTheirScreenStillShareFiles() {
         for (platform in listOf(DevicePlatform.IOS, DevicePlatform.HARMONY_OS)) {
-            assertEquals(setOf(VIEW_SCREEN, FILE_TRANSFER), requestedPermissions(viewOnly = true, platform), "$platform")
+            assertEquals(setOf(VIEW_SCREEN, FILE_TRANSFER), requestedPermissions(ConnectPurpose.VIEW, platform), "$platform")
         }
     }
 
     @Test
     fun choosingToOnlyWatchAsksForNothingElse() {
         for (platform in listOf(DevicePlatform.WINDOWS, DevicePlatform.MACOS, DevicePlatform.ANDROID, null)) {
-            assertEquals(setOf(VIEW_SCREEN), requestedPermissions(viewOnly = true, platform), "$platform")
+            assertEquals(setOf(VIEW_SCREEN), requestedPermissions(ConnectPurpose.VIEW, platform), "$platform")
         }
-        val full = requestedPermissions(viewOnly = false, DevicePlatform.WINDOWS)
+        val full = requestedPermissions(ConnectPurpose.CONTROL, DevicePlatform.WINDOWS)
         assertTrue(CONTROL_INPUT in full && FILE_TRANSFER in full)
+    }
+
+    /** 只传文件时申请看屏幕，对方就会弹出共享窗口（ADR-042）。 */
+    @Test
+    fun transferringFilesNeverAsksForTheScreen() {
+        for (platform in DevicePlatform.entries + null) {
+            assertEquals(setOf(FILE_TRANSFER), requestedPermissions(ConnectPurpose.FILES, platform), "$platform")
+        }
     }
 }

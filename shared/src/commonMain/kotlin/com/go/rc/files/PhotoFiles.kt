@@ -416,6 +416,11 @@ class PhotosAndFiles(
         name: String,
     ) = at(path).createFolder(path, name)
 
+    override suspend fun delete(
+        path: String,
+        names: List<String>,
+    ) = at(path).delete(path, names)
+
     override suspend fun open(
         path: String,
         names: List<String>,

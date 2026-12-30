@@ -36,7 +36,7 @@ interface IosScreenCaptureListener {
 
 /**
  * 有人连上来就弹出系统的共享窗口；应用声明了 `screen-capture` 后台模式，共享期间切到别的应用不会被挂起。
- * 应用外的提示是系统的共享指示，应用关不掉，不另做浮条。
+ * 应用外的提示是系统的共享指示，应用关不掉，不另做浮条；只传文件时不共享屏幕，也就只能停在应用里，提示条一直看得到。
  */
 internal class IosScreenShareHost(
     private val capturer: IosScreenCapturer,
@@ -47,7 +47,19 @@ internal class IosScreenShareHost(
 
     override val disconnectRequests: Flow<Unit> = mutableDisconnects.asSharedFlow()
 
-    override fun onSessionChanged(peerName: String?) = onMain { if (peerName == null) capturer.stop() else capturer.present(this) }
+    override fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean,
+    ) = onMain {
+        when {
+            peerName == null -> capturer.stop()
+
+            // 只传文件（ADR-042）：不看屏幕，不去申请共享。没有共享时切到别的应用很快会被系统暂停，要停在 GoRC。
+            filesOnly -> Unit
+
+            else -> capturer.present(this)
+        }
+    }
 
     override fun requestScreenCapture() = onMain { capturer.present(this) }
 

@@ -441,6 +441,6 @@ internal fun Tag(text: String) {
 internal const val DISABLED_ALPHA = 0.45f
 
 /** 大渐变上压暗的一块：粉、橙的亮处也能让白字保持 4.5:1。 */
-private val OnGradientSoft = Color(0x70061246)
+internal val OnGradientSoft = Color(0x70061246)
 
 private val CardShadow = Color(0x66162250)

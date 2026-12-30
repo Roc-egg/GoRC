@@ -15,6 +15,7 @@ import com.go.rc.core.log.Logger
 import com.go.rc.core.log.Redact
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
+import com.go.rc.core.model.filesOnly
 import com.go.rc.core.protocol.AuthMethod
 import com.go.rc.core.protocol.KdfParams
 import com.go.rc.core.protocol.PeerIdentity
@@ -183,6 +184,8 @@ class ControlledEndpoint(
             val existing = trust?.find(controllerKey)
             if (existing == null && connect.method == AuthMethod.TRUSTED_DEVICE) return channel.refuse(RejectReason.NOT_TRUSTED)
             val supported = connect.requested.withView().filterTo(mutableSetOf()) { it.isSupportedLocally() }
+            // 只想传文件，而本机不支持。
+            if (supported.isEmpty()) return channel.refuse(RejectReason.NOT_ALLOWED)
             val request =
                 ApprovalRequest(
                     sessionId = sessionId,
@@ -207,7 +210,10 @@ class ControlledEndpoint(
                         Decision.Withdrawn -> return null
                     }
                 }
-            val granted = (approval.permissions intersect supported) + SessionPermission.VIEW_SCREEN
+            val allowed = approval.permissions intersect supported
+            // 只传文件时唯一的权限没有给，等于拒绝。
+            if (supported.filesOnly && allowed.isEmpty()) return channel.refuse(RejectReason.USER_DECLINED)
+            val granted = if (supported.filesOnly) allowed else allowed + SessionPermission.VIEW_SCREEN
             val peer = VerifiedPeer(channel.peer, controllerKey, connect.controller.name, connect.controller.platform)
             val grant =
                 when {
@@ -221,7 +227,8 @@ class ControlledEndpoint(
                     else -> null
                 }
             val trusted = grant != null && rememberTrust(peer, grant, alreadyTrusted = existing != null)
-            if (handOver != null) {
+            // 接手的进程只会共享屏幕（ADR-032），传文件留在这里。
+            if (handOver != null && !granted.filesOnly) {
                 val port = handOver.invoke(peer, Approval(granted)) ?: return channel.refuse(RejectReason.USER_DECLINED)
                 channel.send(PeerMessage.Reject(sessionId, RejectReason.BUSY, movedTo = port))
                 log.i { "${channel.peer} 的会话交给另一个进程" }

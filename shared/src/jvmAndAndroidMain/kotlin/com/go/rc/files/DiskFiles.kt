@@ -1,6 +1,7 @@
 package com.go.rc.files
 
 import com.go.rc.core.model.DevicePlatform
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
@@ -24,6 +25,7 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
@@ -47,9 +49,12 @@ class DiskFiles(
     private val allowed: () -> Boolean = { true },
     /** 收好了一项：Android 要告诉系统，相册里才看得到。 */
     private val onStored: (Path) -> Unit = {},
+    /** 移到废纸篓的办法；系统没有时返回 null，删除就是直接删掉。第一次要用时才问系统。 */
+    findTrash: () -> ((Path) -> Unit)? = { null },
     private val findPlaces: () -> List<FilePlace>,
 ) : FileStore {
     override val context = Dispatchers.IO
+    private val trash by lazy(findTrash)
 
     override suspend fun places(): List<FilePlace> = onDisk { findPlaces() }
 
@@ -70,7 +75,20 @@ class DiskFiles(
                     describe(item)?.let { entries += it }
                 }
             }
-            FolderListing(folder.toString(), folder.parent?.toString(), entries, truncated)
+            FolderListing(
+                folder.toString(),
+                folder.parent?.toString(),
+                entries,
+                truncated,
+                deletes =
+                    if (trash !=
+                        null
+                    ) {
+                        DeleteKind.TRASH
+                    } else {
+                        DeleteKind.FOREVER
+                    },
+            )
         }
 
     override suspend fun createFolder(
@@ -81,6 +99,40 @@ class DiskFiles(
             val folder = resolve(path).resolve(SafePath.name(name))
             displayName(Files.createDirectory(folder))
         }
+
+    override suspend fun delete(
+        path: String,
+        names: List<String>,
+    ) = onDisk {
+        val folder = resolve(path)
+        for (name in names) {
+            val item = child(folder, name)
+            if (!Files.exists(item, LinkOption.NOFOLLOW_LINKS)) throw FileStoreException(FileProblem.NOT_FOUND)
+            trash?.invoke(item) ?: deleteForever(item)
+        }
+    }
+
+    /** 链接只删它自己，不进到它指向的地方去删。 */
+    private fun deleteForever(item: Path) {
+        Files.walkFileTree(
+            item,
+            object : SimpleFileVisitor<Path>() {
+                override fun visitFile(
+                    file: Path,
+                    attributes: BasicFileAttributes,
+                ): FileVisitResult = FileVisitResult.CONTINUE.also { Files.delete(file) }
+
+                override fun postVisitDirectory(
+                    directory: Path,
+                    error: IOException?,
+                ): FileVisitResult {
+                    error?.let { throw it }
+                    Files.delete(directory)
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
+    }
 
     override suspend fun open(
         path: String,

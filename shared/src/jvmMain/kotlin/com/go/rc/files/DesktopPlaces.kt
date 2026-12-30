@@ -12,7 +12,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** 桌面端的 [DiskFiles]。 */
-fun desktopFiles(platform: DevicePlatform = desktopPlatform()): DiskFiles = DiskFiles(platform, findPlaces = { desktopPlaces(platform) })
+fun desktopFiles(platform: DevicePlatform = desktopPlatform()): DiskFiles =
+    DiskFiles(platform, findTrash = { desktopTrash(platform) }, findPlaces = { desktopPlaces(platform) })
 
 internal fun desktopPlatform(): DevicePlatform {
     val os = System.getProperty("os.name").orEmpty().lowercase()

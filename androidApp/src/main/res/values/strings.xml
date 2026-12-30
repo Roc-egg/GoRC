@@ -5,6 +5,8 @@
     <string name="session_channel">远程控制</string>
     <string name="session_banner">正在被 %1$s 控制</string>
     <string name="session_notification_text">对方可以看到你的屏幕</string>
+    <string name="session_banner_files">%1$s 正在和本机传输文件</string>
+    <string name="session_notification_files">对方看不到你的屏幕，也不能操作</string>
     <string name="session_disconnect">断开</string>
     <string name="session_files_taking">正在取走 %1$s · %2$d%%</string>
     <string name="session_files_putting">正在放入 %1$s · %2$d%%</string>

@@ -141,10 +141,21 @@ sealed interface ConnectTarget {
     }
 }
 
-/** 从首页发起的一次连接请求；[password] 是粘贴的连接信息里的临时密码，有它时不再询问。 */
+/** 连上以后做什么（ADR-042）。 */
+enum class ConnectPurpose {
+    CONTROL,
+
+    /** 只看画面，不操作。 */
+    VIEW,
+
+    /** 只传文件，没有画面。 */
+    FILES,
+}
+
+/** 发起的一次连接请求；[password] 是粘贴的连接信息里的临时密码，有它时不再询问。 */
 data class ConnectRequest(
     val target: ConnectTarget,
-    val viewOnly: Boolean,
+    val purpose: ConnectPurpose = ConnectPurpose.CONTROL,
     val password: String? = null,
     /** 已经知道对方是什么平台时；局域网直连会以对方自己报的为准。 */
     val peerPlatform: DevicePlatform? = null,
@@ -155,11 +166,12 @@ data class ConnectRequest(
  * 文件照样要能传（ADR-041）。
  */
 internal fun requestedPermissions(
-    viewOnly: Boolean,
+    purpose: ConnectPurpose,
     peerPlatform: DevicePlatform?,
 ): Set<SessionPermission> =
     when {
-        !viewOnly -> SessionPermission.ATTENDED_DEFAULT
+        purpose == ConnectPurpose.FILES -> SessionPermission.FILES_ONLY
+        purpose == ConnectPurpose.CONTROL -> SessionPermission.ATTENDED_DEFAULT
         peerPlatform?.capabilities?.canAcceptInput == false -> setOf(SessionPermission.VIEW_SCREEN, SessionPermission.FILE_TRANSFER)
         else -> setOf(SessionPermission.VIEW_SCREEN)
     }

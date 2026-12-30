@@ -29,6 +29,8 @@ class FileProtocolTest {
                 FileMessage.More(2) to """{"type":"more","id":2}""",
                 FileMessage.CreateFolder(2, "/a", "b") to """{"type":"mkdir","id":2,"path":"/a","name":"b"}""",
                 FileMessage.Created(2, "b") to """{"type":"created","id":2,"name":"b"}""",
+                FileMessage.Delete(2, "/a", listOf("b")) to """{"type":"delete","id":2,"path":"/a","names":["b"]}""",
+                FileMessage.Deleted(2) to """{"type":"deleted","id":2}""",
                 FileMessage.Failed(2, "no-access") to """{"type":"failed","id":2,"reason":"no-access"}""",
                 FileMessage.Fetch(2, "/a", listOf("b")) to """{"type":"fetch","id":2,"path":"/a","names":["b"]}""",
                 FileMessage.Offer(2, "b", 1, 3, 90, 40, "/x") to

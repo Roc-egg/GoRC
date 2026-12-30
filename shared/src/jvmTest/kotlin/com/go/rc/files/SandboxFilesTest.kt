@@ -1,5 +1,6 @@
 package com.go.rc.files
 
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileProblem
 import com.go.rc.core.session.link.FileStoreException
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +117,23 @@ class SandboxFilesTest {
             files.adopt(File(outside, "a.txt").apply { writeText("2") }.path, "/")
             files.adopt(File(outside, "b.txt").apply { writeText("3") }.path, "/资料")
             assertEquals("2" to "3", File(root, "a (1).txt").readText() to File(root, "资料/b.txt").readText())
+        }
+
+    /** 手机上没有废纸篓，删了就没了；链接只删它自己，不进到它指向的地方。 */
+    @Test
+    fun deletingStaysInsideTheFolder() =
+        runBlocking {
+            File(root, "相册/子目录").mkdirs()
+            File(root, "相册/子目录/a.jpg").writeText("a")
+            File(outside, "重要.txt").writeText("不能删")
+            val linked = runCatching { Files.createSymbolicLink(File(root, "相册/链接").toPath(), outside.toPath()) }.isSuccess
+            File(root, "留下.txt").writeText("留")
+            assertEquals(DeleteKind.FOREVER, files.list("/").deletes)
+            files.delete("/", listOf("相册"))
+            assertEquals(listOf("留下.txt"), files.list("/").entries.map { it.name }, "链接：$linked")
+            assertEquals("不能删", File(outside, "重要.txt").readText())
+            assertEquals(FileProblem.NOT_FOUND, problem { files.delete("/", listOf("没有")) })
+            assertEquals(FileProblem.INVALID, problem { files.delete("/", listOf("..")) })
         }
 
     private suspend fun problem(block: suspend () -> Unit): FileProblem = assertFailsWith<FileStoreException> { block() }.problem

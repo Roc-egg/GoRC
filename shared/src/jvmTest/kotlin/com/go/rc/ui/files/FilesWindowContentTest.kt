@@ -143,14 +143,6 @@ class FilesWindowContentTest {
                 override val controlsWidth = 62
 
                 @Composable
-                override fun Show(
-                    title: String,
-                    requests: Int,
-                    onClose: () -> Unit,
-                    content: @Composable () -> Unit,
-                ) = Unit
-
-                @Composable
                 override fun dropTarget(
                     onHover: (Boolean) -> Unit,
                     onDrop: (folder: String, names: List<String>) -> Unit,

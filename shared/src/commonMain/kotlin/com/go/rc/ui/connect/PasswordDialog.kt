@@ -26,6 +26,7 @@ import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.AppDialog
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.LabeledField
+import com.go.rc.ui.session.PasswordPrompt
 import com.go.rc.ui.theme.FieldGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.common_cancel
@@ -42,6 +43,13 @@ import org.jetbrains.compose.resources.stringResource
  */
 @Composable
 internal fun PasswordDialog(
+    prompt: PasswordPrompt,
+    onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit,
+) = PasswordDialog(prompt.request.target.label, prompt.trustRefused, onSubmit, onDismiss)
+
+@Composable
+private fun PasswordDialog(
     deviceIdText: String,
     trustRefused: Boolean,
     onSubmit: (String) -> Unit,

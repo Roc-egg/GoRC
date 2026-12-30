@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -57,6 +58,7 @@ import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.files_access_needed
 import gorc.shared.generated.resources.files_access_open
 import gorc.shared.generated.resources.files_close
+import gorc.shared.generated.resources.files_delete
 import gorc.shared.generated.resources.files_drop_here
 import gorc.shared.generated.resources.files_fetch
 import gorc.shared.generated.resources.files_fetch_to
@@ -72,6 +74,7 @@ import gorc.shared.generated.resources.ic_add
 import gorc.shared.generated.resources.ic_arrow_left
 import gorc.shared.generated.resources.ic_arrow_right
 import gorc.shared.generated.resources.ic_close
+import gorc.shared.generated.resources.ic_trash
 import org.jetbrains.compose.resources.stringResource
 
 /** 两台设备的名字与平台，显示在各自那一栏上。 */
@@ -143,11 +146,18 @@ internal fun FilesPage(
         focus.clearFocus()
         keyboard?.hide()
     }
+    // 传着的时候不能自动锁屏：锁了以后手机系统很快就会暂停应用，文件就断了。
+    val transferring =
+        state.transfers.transfers
+            .collectAsState()
+            .value
+            .current() != null
     // 接住漏过来的触摸，不能点到下面的远程画面。
     BoxWithConstraints(
         modifier =
             Modifier
                 .fillMaxSize()
+                .then(if (transferring) Modifier.keepScreenOn() else Modifier)
                 .background(MaterialTheme.colorScheme.background)
                 .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.safeDrawing),
@@ -265,8 +275,14 @@ private fun DualPanes(
                                     if (receiving) stringResource(Res.string.files_drop_here, pane.folderLabel()) else pane.summary(),
                                     Modifier.weight(1f),
                                 )
+                                DeleteButton(pane)
                                 MoveButton(state, fromLocal = local, modifier = Modifier)
                             }
+                            DeleteDialog(
+                                pane,
+                                if (local) devices.localName else devices.peerName,
+                                if (local) devices.localPlatform else devices.peerPlatform,
+                            )
                         }
                     }
                 }
@@ -326,6 +342,21 @@ private fun MoveButton(
         enabled = enabled,
         height = if (large) 48.dp else 36.dp,
         icon = if (fromLocal) Res.drawable.ic_arrow_right else Res.drawable.ic_arrow_left,
+    )
+}
+
+@Composable
+private fun DeleteButton(
+    pane: FilePaneState,
+    large: Boolean = false,
+) {
+    if (pane.deletes == null) return
+    IconAction(
+        Res.drawable.ic_trash,
+        stringResource(Res.string.files_delete),
+        pane::askToDelete,
+        size = if (large) 48.dp else 36.dp,
+        enabled = pane.selected.isNotEmpty(),
     )
 }
 
@@ -428,6 +459,12 @@ private fun SinglePane(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HintText(pane.summary(), if (short) Modifier.weight(1f) else Modifier)
+                DeleteButton(pane, large = !short)
+                DeleteDialog(
+                    pane,
+                    if (local) devices.localName else devices.peerName,
+                    if (local) devices.localPlatform else devices.peerPlatform,
+                )
                 MoveButton(state, fromLocal = local, modifier = if (short) Modifier else Modifier.weight(1f), large = !short)
             }
         } else if (!local) {

@@ -74,6 +74,9 @@ internal sealed interface ConnectStatus {
         val retryAfterSeconds: Int? = null,
     ) : ConnectStatus
 
+    /** 想传文件，但对方没有这个功能（多半是旧版本），或没有给这项权限。 */
+    data object FilesUnavailable : ConnectStatus
+
     /** 对方不在线，或服务器在 10 秒内没有回复。 */
     data object PeerOffline : ConnectStatus
 

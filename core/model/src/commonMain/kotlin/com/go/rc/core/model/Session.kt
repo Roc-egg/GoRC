@@ -34,6 +34,9 @@ enum class SessionPermission {
     companion object {
         /** 默认请求的权限：查看、操控、剪贴板、文件（ADR-041）。被控端的确认窗口里全都勾上，用户可以取消。 */
         val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD, FILE_TRANSFER)
+
+        /** 只传文件（ADR-042）：没有画面，也不能操作。 */
+        val FILES_ONLY: Set<SessionPermission> = setOf(FILE_TRANSFER)
     }
 }
 
@@ -52,3 +55,7 @@ enum class ConnectionPath {
     @SerialName("relay")
     RELAY,
 }
+
+/** 只传文件的会话：对方看不到屏幕，本机不采集、不弹共享窗口（docs/03 §8）。 */
+val Set<SessionPermission>.filesOnly: Boolean
+    get() = SessionPermission.FILE_TRANSFER in this && SessionPermission.VIEW_SCREEN !in this

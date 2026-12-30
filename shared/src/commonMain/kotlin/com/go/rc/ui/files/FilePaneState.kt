@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
@@ -19,6 +20,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal enum class FileColumn { NAME, MODIFIED, SIZE }
+
+/** 一次删除：[problem] 为上一次没有删掉的原因。 */
+internal data class Deletion(
+    val names: List<String>,
+    val hasFolders: Boolean,
+    val kind: DeleteKind,
+    val running: Boolean = false,
+    val problem: FileProblem? = null,
+)
 
 internal data class FileSort(
     val column: FileColumn = FileColumn.NAME,
@@ -73,6 +83,13 @@ internal class FilePaneState(
 
     /** 能往这里放东西。 */
     val canReceive: Boolean get() = listing?.readOnly == false
+
+    /** 这里的东西删掉后去哪里；不能删时为 null，不显示按钮。 */
+    val deletes: DeleteKind? get() = listing?.deletes
+
+    /** 正等着用户确认，或正在删的；窗口据此显示。 */
+    var deletion by mutableStateOf<Deletion?>(null)
+        private set
     val canCreateFolder: Boolean get() = canReceive && listing?.photos == false
 
     /** 显示的各行：文件夹在前。 */
@@ -167,6 +184,36 @@ internal class FilePaneState(
             show(browser.list(here))
             selected = setOf(created)
         }
+    }
+
+    /** 先问一句再删。 */
+    fun askToDelete() {
+        val kind = deletes ?: return
+        val chosen = rows.filter { it.name in selected }
+        if (chosen.isNotEmpty()) deletion = Deletion(chosen.map { it.name }, chosen.any { it.folder }, kind)
+    }
+
+    /** 问的时候勾选、文件夹可能都变了，删的是问过的那几项。 */
+    fun confirmDeletion() {
+        val asked = deletion?.takeIf { !it.running } ?: return
+        val here = path ?: return
+        deletion = asked.copy(running = true, problem = null)
+        scope.launch {
+            val problem =
+                try {
+                    browser.delete(here, asked.names)
+                    null
+                } catch (e: FileStoreException) {
+                    e.problem
+                }
+            deletion = problem?.let { asked.copy(running = false, problem = it) }
+            // 中途失败时前面的已经删了，列表也要更新。
+            if (path == here) refresh()
+        }
+    }
+
+    fun dismissDeletion() {
+        if (deletion?.running != true) deletion = null
     }
 
     fun toggle(name: String) {

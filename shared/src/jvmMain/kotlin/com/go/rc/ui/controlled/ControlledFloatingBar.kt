@@ -50,9 +50,11 @@ import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.GoRcTheme
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.controlled_banner
+import gorc.shared.generated.resources.controlled_banner_files
 import gorc.shared.generated.resources.controlled_collapse
 import gorc.shared.generated.resources.controlled_collapsed
 import gorc.shared.generated.resources.controlled_collapsed_files
+import gorc.shared.generated.resources.controlled_collapsed_files_only
 import gorc.shared.generated.resources.controlled_disconnect
 import gorc.shared.generated.resources.ic_chevron_right
 import kotlinx.coroutines.delay
@@ -67,8 +69,14 @@ import kotlin.math.ceil
 
 /** 桌面的会话浮条（docs/01 §7.4）：会话状态由共享代码写入，窗口由 [ControlledFloatingBar] 显示。 */
 class DesktopControlledIndicator : ControlledIndicator {
-    private val mutablePeerName = MutableStateFlow<String?>(null)
-    internal val peerName: StateFlow<String?> = mutablePeerName.asStateFlow()
+    /** [filesOnly]：对方只传文件，看不到屏幕（ADR-042）。 */
+    internal data class Peer(
+        val name: String,
+        val filesOnly: Boolean,
+    )
+
+    private val mutablePeer = MutableStateFlow<Peer?>(null)
+    internal val peer: StateFlow<Peer?> = mutablePeer.asStateFlow()
 
     private val mutableTransfer = MutableStateFlow<FileTransfer?>(null)
     internal val transfer: StateFlow<FileTransfer?> = mutableTransfer.asStateFlow()
@@ -76,8 +84,11 @@ class DesktopControlledIndicator : ControlledIndicator {
     private val mutableDisconnects = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     override val disconnectRequests: Flow<Unit> = mutableDisconnects.asSharedFlow()
 
-    override fun onSessionChanged(peerName: String?) {
-        mutablePeerName.value = peerName
+    override fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean,
+    ) {
+        mutablePeer.value = peerName?.let { Peer(it, filesOnly) }
     }
 
     override fun onFileTransfer(transfer: FileTransfer?) {
@@ -98,10 +109,10 @@ class DesktopControlledIndicator : ControlledIndicator {
  */
 @Composable
 fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
-    val peerName by indicator.peerName.collectAsState()
-    val name = peerName ?: return
+    val current by indicator.peer.collectAsState()
+    val peer = current ?: return
     GoRcTheme {
-        val title = stringResource(Res.string.controlled_banner, name)
+        val title = stringResource(if (peer.filesOnly) Res.string.controlled_banner_files else Res.string.controlled_banner, peer.name)
         Window(
             onCloseRequest = {},
             state = rememberWindowState(position = WindowPosition(Alignment.TopCenter), size = DpSize.Unspecified),
@@ -113,7 +124,7 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
             alwaysOnTop = true,
         ) {
             val transfer by indicator.transfer.collectAsState()
-            var expanded by remember(name) { mutableStateOf(true) }
+            var expanded by remember(peer) { mutableStateOf(true) }
             // 对方开始传文件时也展开一次，让坐在电脑前的人看到传的是什么。
             LaunchedEffect(transfer != null) { if (transfer != null) expanded = true }
             val interactions = remember { MutableInteractionSource() }
@@ -143,7 +154,13 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
                             onDisconnect = indicator::requestDisconnect,
                         )
                     } else {
-                        CollapsedBar(title, transferring = transfer != null, onExpand = { expanded = true })
+                        val label =
+                            when {
+                                peer.filesOnly -> Res.string.controlled_collapsed_files_only
+                                transfer != null -> Res.string.controlled_collapsed_files
+                                else -> Res.string.controlled_collapsed
+                            }
+                        CollapsedBar(title, stringResource(label), onExpand = { expanded = true })
                     }
                 }
             }
@@ -213,7 +230,7 @@ internal fun ExpandedBar(
 @Composable
 internal fun CollapsedBar(
     title: String,
-    transferring: Boolean,
+    label: String,
     onExpand: () -> Unit,
 ) {
     Row(
@@ -228,7 +245,7 @@ internal fun CollapsedBar(
     ) {
         Box(Modifier.size(7.dp).background(GoRcColors.HudDanger, CircleShape))
         Text(
-            stringResource(if (transferring) Res.string.controlled_collapsed_files else Res.string.controlled_collapsed),
+            label,
             color = GoRcColors.OnHud,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,

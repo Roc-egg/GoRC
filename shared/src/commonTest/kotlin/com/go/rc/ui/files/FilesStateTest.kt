@@ -1,6 +1,7 @@
 package com.go.rc.ui.files
 
 import com.go.rc.FilesHost
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
@@ -194,6 +195,37 @@ class FilesStateTest {
             assertEquals(listOf("a.jpg", "b.jpg"), pane.rows.map { it.name }, "自己选过的算数")
         }
 
+    /** 删的是问过的那几项；没删掉时窗口留着说明原因，删掉后列表更新。 */
+    @Test
+    fun deletingAsksFirst() =
+        files { state, fake ->
+            state.start()
+            runCurrent()
+            val pane = state.remote
+            assertNull(pane.deletes)
+            pane.toggle("a.txt")
+            pane.askToDelete()
+            assertNull(pane.deletion, "对方不支持删除")
+            fake.remote.deletes = DeleteKind.TRASH
+            pane.refresh()
+            runCurrent()
+            pane.askToDelete()
+            assertEquals(Deletion(listOf("a.txt"), hasFolders = false, DeleteKind.TRASH), pane.deletion)
+            assertEquals(2, pane.rows.size, "还没有确认")
+            pane.toggle("照片")
+            fake.remote.problems["删除"] = FileProblem.NO_ACCESS
+            pane.confirmDeletion()
+            runCurrent()
+            assertEquals(FileProblem.NO_ACCESS, pane.deletion?.problem)
+            fake.remote.problems.clear()
+            pane.confirmDeletion()
+            pane.dismissDeletion()
+            assertEquals(true, pane.deletion?.running, "正在删时关不掉")
+            runCurrent()
+            assertNull(pane.deletion)
+            assertEquals(listOf("照片"), pane.rows.map { it.name })
+        }
+
     /** iPhone 作主控端：在系统窗口里允许后，本机的相册自己打开。 */
     @Test
     fun theAlbumOpensOnceAllowed() =
@@ -273,6 +305,16 @@ class FilesStateTest {
     private class MemoryBrowser : FileStore {
         var reads = 0
         var album: String? = null
+        var deletes: DeleteKind? = null
+
+        override suspend fun delete(
+            path: String,
+            names: List<String>,
+        ) {
+            problems["删除"]?.let { throw FileStoreException(it) }
+            folders[path] = folders.getValue(path).filter { it.name !in names }
+        }
+
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val problems = mutableMapOf<String, FileProblem>()
         val folders =
@@ -298,8 +340,8 @@ class FilesStateTest {
                 full.substringBeforeLast('/').ifEmpty { null },
                 entries,
                 photos = full == album,
-                readOnly =
-                    full == album,
+                readOnly = full == album,
+                deletes = deletes,
             )
         }
 

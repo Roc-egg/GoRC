@@ -1,9 +1,5 @@
 package com.go.rc.android
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,7 +7,6 @@ import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
 import com.go.rc.R
@@ -38,7 +33,9 @@ class ScreenCaptureService : Service() {
         }
         val data = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_DATA, Intent::class.java) }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(intent?.getStringExtra(EXTRA_PEER).orEmpty()), type)
+        val peer = intent?.getStringExtra(EXTRA_PEER).orEmpty()
+        val notification = sessionNotification(getString(R.string.session_banner, peer), getString(R.string.session_notification_text))
+        ServiceCompat.startForeground(this, SESSION_NOTIFICATION_ID, notification, type)
         if (host == null || data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -55,35 +52,7 @@ class ScreenCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification(peerName: String): Notification {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, getString(R.string.session_channel), NotificationManager.IMPORTANCE_LOW),
-        )
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val disconnect =
-            PendingIntent.getService(
-                this,
-                1,
-                Intent(this, ScreenCaptureService::class.java).setAction(ACTION_DISCONNECT),
-                PendingIntent.FLAG_IMMUTABLE,
-            )
-        return NotificationCompat
-            .Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.session_banner, peerName))
-            .setContentText(getString(R.string.session_notification_text))
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, getString(R.string.session_disconnect), disconnect)
-            .build()
-    }
-
     companion object {
-        private const val CHANNEL_ID = "session"
-        private const val NOTIFICATION_ID = 1
-        private const val ACTION_DISCONNECT = "com.go.rc.action.DISCONNECT"
         private const val EXTRA_RESULT = "result"
         private const val EXTRA_DATA = "data"
         private const val EXTRA_PEER = "peer"

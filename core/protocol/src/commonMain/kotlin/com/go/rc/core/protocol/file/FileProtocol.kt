@@ -59,6 +59,8 @@ sealed interface FileMessage {
         val photos: Boolean = false,
         /** 什么也放不进来。 */
         val readOnly: Boolean = false,
+        /** 这里的东西删掉后去哪里（[DeleteKind.code]）；不能删、或旧版本为 null。 */
+        val deletes: String? = null,
     ) : FileMessage
 
     @Serializable
@@ -82,7 +84,22 @@ sealed interface FileMessage {
         val name: String,
     ) : FileMessage
 
-    /** 浏览、新建没有成功。 */
+    /** 主控端：删除 [path] 里的 [names]，文件夹连同里面的一起。 */
+    @Serializable
+    @SerialName("delete")
+    data class Delete(
+        override val id: Long,
+        val path: String,
+        val names: List<String>,
+    ) : FileMessage
+
+    @Serializable
+    @SerialName("deleted")
+    data class Deleted(
+        override val id: Long,
+    ) : FileMessage
+
+    /** 浏览、新建、删除没有成功。 */
     @Serializable
     @SerialName("failed")
     data class Failed(
@@ -210,6 +227,23 @@ enum class PlaceKind(
 
     companion object {
         fun of(code: String): PlaceKind = entries.firstOrNull { it.code == code } ?: FOLDER
+    }
+}
+
+/** 删掉的东西去哪里：确认时要说清楚找不找得回来。 */
+enum class DeleteKind(
+    val code: String,
+) {
+    /** 移到废纸篓、回收站。 */
+    TRASH("trash"),
+
+    /** 直接删掉，找不回来。 */
+    FOREVER("forever"),
+    ;
+
+    companion object {
+        /** 不认识的按找不回来处理，宁可多提醒一句。 */
+        fun of(code: String?): DeleteKind? = code?.let { given -> entries.firstOrNull { it.code == given } ?: FOREVER }
     }
 }
 

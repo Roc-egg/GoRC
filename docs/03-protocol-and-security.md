@@ -334,10 +334,11 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 
 ## 8. 权限模型与被控端确认
 
-- 权限（`SessionPermission`）：`view`（必选）、`control`、`clipboard`、`file`、`audio`、`system`。主控端在 `connect.requested` 中申请，被控端在确认窗口中勾选，最终结果在 `accepted.granted` 中返回；会话中可经 `permissions` 控制消息收回。
+- 权限（`SessionPermission`）：`view`（除只传文件的会话外必选）、`control`、`clipboard`、`file`、`audio`、`system`。主控端在 `connect.requested` 中申请，被控端在确认窗口中勾选，最终结果在 `accepted.granted` 中返回；会话中可经 `permissions` 控制消息收回。
 - **确认**：默认每次连接都要被控端用户点击接受。设置“被控时需要我确认”关闭后，通过认证（临时密码或信任的设备，§6.2、§6.4）与 `identity-proof` 的连接直接接受，授予申请的权限，信任的设备除去用户当时没有同意的（ADR-027）。此时临时密码是唯一的门槛，靠 §7 的长度、每次会话后更换与限速保证猜不中，但防不住用户把它告诉骗子，所以默认开启，设置页写明后果。跳过确认不影响被控浮条与一键断开。
 - **授权只在被控端执行**：被控端收到未授权的输入帧、剪贴板或文件数据时直接丢弃，不依赖主控端自觉。
 - 平台能力不支持的权限（如 iOS 被控的 `control`）在 `accepted` 中自动剔除，主控端据此显示“仅查看”。
+- **只传文件**（ADR-042）：只申请 `file`、不带 `view`。被控端不采集屏幕、不接受键鼠与剪贴板，也不弹系统的共享窗口、不盖隐私屏、断开后不锁屏；确认窗口写明只是传文件。被控端不支持文件时拒绝。旧版本会补上 `view`，主控端照样只用文件。
 - 主控端选“仅查看”时只申请 `view`；对方的平台本来就不接受操作（iOS、鸿蒙）时申请 `view` 与 `file`。局域网里按 `lan-hello` 报的平台判断：它未经认证，但只影响本机申请什么，给不给仍由对方决定。
 - 同一时间只允许一个主控端控制（V1）；第二个请求收到 `reject {busy}`。
 
@@ -462,12 +463,15 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 | `places` | C→S | id：要常用位置与磁盘 |
 | `place-list` | S→C | id, places[{kind, name, path, free?}]；kind 为 home / desktop / downloads / documents / pictures / photos（手机的系统相册）/ disk，不认识的按普通文件夹显示 |
 | `list` | C→S | id, path, name?：列出 `path`，有 `name` 时列出其中的这个子文件夹 |
-| `listing` | S→C | id, path, parent?, entries[{name, folder?, size?, modified?, hidden?}], more?, truncated?, photos?, readOnly?：path 为规整后的路径；photos 表示这是系统相册里的位置，只放得下照片与视频、不能新建文件夹，默认新的在前；readOnly 表示什么也放不进来；parent 没有时表示已经到顶；modified 为 Unix 毫秒；hidden 为系统里隐藏的，由主控端决定显不显示 |
+| `listing` | S→C | id, path, parent?, entries[{name, folder?, size?, modified?, hidden?}], more?, truncated?, photos?, readOnly?, deletes?：path 为规整后的路径；photos 表示这是系统相册里的位置，只放得下照片与视频、不能新建文件夹，默认新的在前；readOnly 表示什么也放不进来；deletes 为这里能不能删除：`trash` 移到废纸篓（回收站），`forever` 直接删掉，没有时不能删；parent 没有时表示已经到顶；modified 为 Unix 毫秒；hidden 为系统里隐藏的，由主控端决定显不显示 |
 | `more` | C→S | id：要这次列表的下一页 |
 | `mkdir` | C→S | id, path, name |
 | `created` | S→C | id, name：清洗后的名字 |
+| `delete` | C→S | id, path, names[]：删除 `path` 里的这几项，文件夹连同里面的一起 |
+| `deleted` | S→C | id |
 | `failed` | S→C | id, reason |
 
+- 删除不跟着符号链接走，只删链接本身。中途有删不掉的就停下，回 `failed`；前面的已经删了。
 - 路径是被控端自己的写法（`D:\资料`、`/Users/…`），主控端只原样送回，不自己拼接。
 - 一页最多 256 项，收到 `more` 才发下一页：一次发完几千项会让键鼠排在后面等。一个文件夹最多列 20000 项，超出时 `truncated`。
 - 被控端同时最多处理 8 个请求，再多回 `failed{busy}`。主控端不再等结果时（去看别的文件夹、超时）用同一个 id 发 `cancel`，被控端停下，不再占名额。

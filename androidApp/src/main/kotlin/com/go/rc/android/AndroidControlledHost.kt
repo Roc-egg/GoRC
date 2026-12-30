@@ -30,7 +30,8 @@ import kotlinx.coroutines.flow.asSharedFlow
  *
  * 一次会话的顺序：用户点“接受” → [onSessionChanged] 显示浮条 → 引擎要采集、还没有授权 → [requestCapture] 弹出系统的共享屏幕
  * 授权 → 允许后启动 [ScreenCaptureService]（系统要求先有前台服务才能拿到 MediaProjection）→ [onProjectionStarted] →
- * 引擎建好编码器后经 [attach] 接上画面。会话结束、用户在系统里停止共享时全部收回。
+ * 引擎建好编码器后经 [attach] 接上画面。会话结束、用户在系统里停止共享时全部收回。对方只传文件时（ADR-042）不申请共享屏幕，
+ * 改由 [FileSessionService] 让会话在后台存活。
  *
  * 系统创建的两个服务经 [current] 找到它；界面重建后由新的实例接替。
  */
@@ -47,6 +48,7 @@ internal class AndroidControlledHost(
 
     /** 以下只在主线程上访问。 */
     private var peerName: String? = null
+    private var filesOnly = false
     private var consentPending = false
     private var fileText: String? = null
 
@@ -64,16 +66,37 @@ internal class AndroidControlledHost(
 
     override fun requestScreenCapture() = requestCapture()
 
-    override fun onSessionChanged(peerName: String?) {
+    override fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean,
+    ) {
         main.post {
             this.peerName = peerName
+            this.filesOnly = filesOnly
             if (peerName != null) {
-                ControlAccessibilityService.instance?.showBanner(peerName, ::requestDisconnect)
+                showBanner(peerName)
+                // 不共享屏幕就没有采集的前台服务，切到别的应用后会话要另靠一个存活。
+                if (filesOnly) startFileService(peerName)
             } else {
                 ControlAccessibilityService.instance?.hideBanner()
                 screen.stop()
                 context.stopService(Intent(context, ScreenCaptureService::class.java))
+                context.stopService(Intent(context, FileSessionService::class.java))
             }
+        }
+    }
+
+    private fun showBanner(peerName: String) {
+        val title = context.getString(if (filesOnly) R.string.session_banner_files else R.string.session_banner, peerName)
+        ControlAccessibilityService.instance?.showBanner(title, ::requestDisconnect)
+    }
+
+    private fun startFileService(peerName: String) {
+        try {
+            ContextCompat.startForegroundService(context, FileSessionService.startIntent(context, peerName))
+        } catch (e: IllegalStateException) {
+            // 应用在后台时系统不让启动前台服务（Android 12 起）；会话照常，只是可能很快被系统暂停。
+            log.w(e) { "应用在后台，没能启动传文件的前台服务" }
         }
     }
 
@@ -96,7 +119,7 @@ internal class AndroidControlledHost(
 
     /** 用户在会话中途才开启无障碍服务：补上浮条。 */
     fun onInputServiceConnected() {
-        peerName?.let { ControlAccessibilityService.instance?.showBanner(it, ::requestDisconnect) }
+        peerName?.let(::showBanner)
         fileText?.let { ControlAccessibilityService.instance?.showBannerDetail(it) }
     }
 

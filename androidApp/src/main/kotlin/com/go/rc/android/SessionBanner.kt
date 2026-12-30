@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
  */
 internal class SessionBanner(
     private val service: AccessibilityService,
-    private val peerName: String,
+    private val title: String,
     private val onDisconnect: () -> Unit,
 ) {
     private val windows = service.getSystemService(WindowManager::class.java)
@@ -122,7 +122,7 @@ internal class SessionBanner(
     private fun bar(): View {
         val label =
             TextView(service).apply {
-                text = service.getString(R.string.session_banner, peerName)
+                text = title
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 maxWidth = dp(220)
@@ -182,7 +182,7 @@ internal class SessionBanner(
                     }
             }
         return FrameLayout(service).apply {
-            contentDescription = service.getString(R.string.session_banner, peerName)
+            contentDescription = title
             isClickable = true
             setOnClickListener { setExpanded(true) }
             addView(dot, FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER))

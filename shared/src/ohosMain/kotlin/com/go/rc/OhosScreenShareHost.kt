@@ -34,9 +34,14 @@ internal class OhosScreenShareHost(
 
     override val disconnectRequests: Flow<Unit> = mutableDisconnects.asSharedFlow()
 
-    override fun onSessionChanged(peerName: String?) {
+    override fun onSessionChanged(
+        peerName: String?,
+        filesOnly: Boolean,
+    ) {
         watch?.cancel()
         watch = null
+        // 只传文件（ADR-042）：没有共享屏幕，也就没有“共享停了”可等。
+        if (filesOnly) return
         if (peerName == null) {
             bridge.post { call("stopScreenShareTask") }
             return

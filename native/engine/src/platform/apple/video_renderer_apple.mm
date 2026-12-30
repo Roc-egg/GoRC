@@ -31,10 +31,16 @@ constexpr double kKeyframeRequestInterval = 0.3;
 
 using Nal = NalUnit;
 
-/** 显示图层与其父图层；只在主线程上读写，块里按值捕获 shared_ptr，渲染器释放后块仍可安全执行。 */
+/** 显示图层与最近一帧；块里按值捕获 shared_ptr，渲染器释放后块仍可安全执行。 */
 struct LayerState {
     std::mutex mutex;
     AVSampleBufferDisplayLayer *displayLayer = nil;  // 解码队列读取，主线程写入
+    /** 换图层后先补上它：对方画面静止时不会再来新的帧，切回标签（ADR-042）就会一直黑着。解码队列写入，主线程读取。 */
+    CMSampleBufferRef last = nullptr;
+
+    ~LayerState() {
+        if (last != nullptr) CFRelease(last);
+    }
 };
 
 }  // namespace
@@ -109,7 +115,9 @@ private:
             displayLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
 #endif
             [parent addSublayer:displayLayer];
+            // 在锁里补：否则解码队列刚送进去的新帧会被这张旧的盖掉。
             std::lock_guard<std::mutex> lock(layers->mutex);
+            if (layers->last != nullptr) [displayLayer enqueueSampleBuffer:layers->last];
             layers->displayLayer = displayLayer;
         }
         [CATransaction commit];
@@ -302,31 +310,44 @@ private:
         counters_->framesDecoded.fetch_add(1, std::memory_order_relaxed);
         counters_->width.store(static_cast<int>(CVPixelBufferGetWidth(image)));
         counters_->height.store(static_cast<int>(CVPixelBufferGetHeight(image)));
+        CMSampleBufferRef sample = makeSample(image);
+        if (sample == nullptr) return;
         AVSampleBufferDisplayLayer *displayLayer = nil;
         {
             std::lock_guard<std::mutex> lock(layers_->mutex);
+            if (layers_->last != nullptr) CFRelease(layers_->last);
+            layers_->last = sample;
+            CFRetain(sample);
             displayLayer = layers_->displayLayer;
         }
-        if (displayLayer != nil) present(displayLayer, image);
+        if (displayLayer != nil) present(displayLayer, sample);
+        CFRelease(sample);
     }
 
-    void present(AVSampleBufferDisplayLayer *displayLayer, CVImageBufferRef image) {
+    /** 调用方负责释放；失败时返回 null。 */
+    CMSampleBufferRef makeSample(CVImageBufferRef image) {
         if (imageFormat_ == nullptr || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat_, image)) {
             if (imageFormat_ != nullptr) CFRelease(imageFormat_);
             imageFormat_ = nullptr;
-            if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, image, &imageFormat_) != noErr) return;
+            if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, image, &imageFormat_) != noErr) {
+                return nullptr;
+            }
         }
         CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
         CMSampleBufferRef sample = nullptr;
         if (CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, image, imageFormat_, &timing, &sample) !=
             noErr) {
-            return;
+            return nullptr;
         }
         CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
         if (attachments != nullptr && CFArrayGetCount(attachments) > 0) {
             auto dictionary = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
             CFDictionarySetValue(dictionary, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
         }
+        return sample;
+    }
+
+    void present(AVSampleBufferDisplayLayer *displayLayer, CMSampleBufferRef sample) {
         // 图层进入失败状态（如显卡重置）后必须 flush 才能继续显示。
         if (displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
             log::warn(kTag, "显示图层进入失败状态（" + std::to_string(static_cast<long>(displayLayer.error.code)) + "），重置后继续");
@@ -337,7 +358,6 @@ private:
             log::info(kTag, "首帧已送显示图层");
         }
         [displayLayer enqueueSampleBuffer:sample];
-        CFRelease(sample);
     }
 
     std::function<void()> requestKeyframe_;

@@ -49,12 +49,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.go.rc.FilesHost
 import com.go.rc.FullscreenHost
 import com.go.rc.PictureOverlay
 import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.InputObstacle
@@ -73,11 +73,11 @@ import com.go.rc.ui.components.SafetyDigits
 import com.go.rc.ui.components.Segmented
 import com.go.rc.ui.components.Tag
 import com.go.rc.ui.components.label
-import com.go.rc.ui.files.FilesDevices
 import com.go.rc.ui.files.FilesPage
-import com.go.rc.ui.files.FilesState
-import com.go.rc.ui.files.FilesWindowContent
 import com.go.rc.ui.files.current
+import com.go.rc.ui.session.FilesEffects
+import com.go.rc.ui.session.RemoteSession
+import com.go.rc.ui.session.filesDevices
 import com.go.rc.ui.theme.AccentGradient
 import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.GoRcTheme
@@ -85,7 +85,6 @@ import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.files_title
-import gorc.shared.generated.resources.files_window_title
 import gorc.shared.generated.resources.ic_folder
 import gorc.shared.generated.resources.ic_fullscreen
 import gorc.shared.generated.resources.ic_fullscreen_exit
@@ -126,25 +125,21 @@ import kotlin.time.TimeSource
 /**
  * 远程会话页（docs/01-product-design.md §8.2）。
  *
- * 进入本页时端到端加密握手已经完成（[safetyNumber] 为双方身份的安全码）；[link] 在加密会话上建立 WebRTC 连接，
+ * 进入本页时 [session] 的端到端加密握手已经完成；它的媒体连接在加密会话上建立，
  * 核对 DTLS 指纹后画面由原生引擎直接渲染到平台图层（[RemoteVideoSurface]），视频帧不经过 Kotlin。
  *
  * 桌面与浏览器：工具栏在画面上方，统计浮在画面右上角，全屏时工具栏也浮着（[FullscreenBar]）。画面盖在界面之上，
  * 叠放的 Compose 内容看不见（Spike S3），要经 [PictureOverlay] 与 [FullscreenHost]。触屏：画面铺满，工具栏放在画面旁边的黑边里，放不下时才浮在画面上（[TouchToolbar]）。
  *
  * 被控端有多块显示器时可以选“显示器 1 2 …”（1 为主显示器，其余按桌面上从左到右，docs/04 §7），画面与键鼠一起切换。
- * [remotePlatform] 为 Android 时多出“返回 / 主页 / 最近任务”（全面屏手机没有这几个键，用鼠标很难划出系统手势）。
- * [viewOnly] 以被控端实际授予的权限为准（没有操控权限即为仅查看）。[link] 为 null 表示本机没有传输实现。
+ * 对方是 Android 时多出“返回 / 主页 / 最近任务”（全面屏手机没有这几个键，用鼠标很难划出系统手势）。
+ * 是不是“仅查看”以被控端实际授予的权限为准（没有操控权限即为仅查看）。
  * [windowControlsWidth] 为左上角被系统窗口按钮占用的宽度（macOS）。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun RemoteScreen(
-    peerName: String,
-    safetyNumber: String,
-    remotePlatform: DevicePlatform,
-    viewOnly: Boolean,
-    link: PeerLink?,
+    session: RemoteSession,
     qualityMode: QualityMode,
     onQualityModeChange: (QualityMode) -> Unit,
     onDisconnect: () -> Unit,
@@ -153,13 +148,15 @@ internal fun RemoteScreen(
     fullscreen: FullscreenHost?,
     overlay: PictureOverlay?,
     windowControlsWidth: Dp,
-    /** 本机的文件能力（ADR-041）；没有时不显示文件传输。 */
-    filesHost: FilesHost?,
     localName: String,
     localPlatform: DevicePlatform,
-    /** 触屏上文件页盖住或露出画面：系统栏图标的颜色要跟着变。 */
-    onFilesPageShown: (Boolean) -> Unit,
+    /** 在控制窗口的标签里（桌面，ADR-042）：设备名写在标签上，工具栏不再重复；文件在单独的窗口里。 */
+    inTab: Boolean = false,
 ) {
+    val link = session.link
+    val remotePlatform = session.secure.peer.platform
+    val safetyNumber = session.secure.safetyNumber
+    val viewOnly = SessionPermission.CONTROL_INPUT !in session.secure.granted
     val state by (link?.state ?: NoLink).collectAsState()
     val connected = state as? LinkState.Connected
     val reconnecting = state as? LinkState.Reconnecting
@@ -210,26 +207,11 @@ internal fun RemoteScreen(
             InputObstacle.UNRESPONSIVE -> Res.string.remote_input_unresponsive
         }?.takeIf { explainObstacle && connected != null }
     val privacy by (link?.remotePrivacy ?: NoPrivacy).collectAsState()
-    var showStats by remember { mutableStateOf(false) }
-    // 文件传输：对方授予了、两边都支持时才有入口。窗口关掉后照样在传，再打开时还在原来的文件夹。
-    val scope = rememberCoroutineScope()
-    val files =
-        remember(link, filesHost) {
-            val transfers = link?.files
-            if (transfers == null || filesHost == null) null else FilesState(transfers, filesHost, scope)
-        }
+    // 文件传输：对方授予了、两边都支持时才有入口。界面关掉后照样在传，再打开时还在原来的文件夹。
+    val files = session.files
     val filesAvailable by (files?.transfers?.available ?: NoFiles).collectAsState()
     val transferring by remember(files) { files?.transfers?.transfers?.map { it.current() != null } ?: flowOf(false) }.collectAsState(false)
-    var showFiles by remember(files) { mutableStateOf(false) }
-    var fileRequests by remember { mutableIntStateOf(0) }
-    val filesPage = showFiles && files != null && filesHost?.window == null
-    LaunchedEffect(filesPage) { onFilesPageShown(filesPage) }
-    DisposableEffect(Unit) { onDispose { onFilesPageShown(false) } }
-    if (files != null) {
-        LaunchedEffect(files, showFiles) { if (showFiles) files.start() }
-        LaunchedEffect(files, connected != null) { if (connected != null) files.onConnected() }
-    }
-    val devices = FilesDevices(localName, localPlatform, peerName, remotePlatform)
+    val showStats = session.showStats
     // 触屏主控（B8）：输入方式与软键盘。
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
     var keyboardRequests by remember { mutableIntStateOf(0) }
@@ -255,7 +237,7 @@ internal fun RemoteScreen(
             obstacle != InputObstacle.NONE -> stringResource(Res.string.remote_input_blocked)
             else -> null
         }
-    val status = SessionStatus(peerName, remotePlatform, viewOnly, problem, connected?.path, stats.latency?.roundTripMillis)
+    val status = SessionStatus(session.name, remotePlatform, viewOnly, problem, connected?.path, stats.latency?.roundTripMillis)
     // 全屏（docs/01 §8.2）。手机的方向跟着对方的画面：控制电脑横过来，控制竖着的手机保持竖屏，对方转屏时跟着转。
     val inFullscreen = fullscreen?.active?.collectAsState()?.value == true
     val portrait = viewport.video.height > viewport.video.width
@@ -281,30 +263,17 @@ internal fun RemoteScreen(
             qualityMode = qualityMode,
             onQualityModeChange = onQualityModeChange,
             showStats = showStats,
-            onToggleStats = { showStats = !showStats },
+            onToggleStats = { session.showStats = !showStats },
             privacyOn = privacy?.takeIf { it.available && !viewOnly }?.active,
             onPrivacyChange = { link?.setPrivacyScreen(it) },
             androidInput = current?.input?.takeIf { remotePlatform == DevicePlatform.ANDROID },
             onDisconnect = onDisconnect,
             fullscreen = inFullscreen,
             onToggleFullscreen = fullscreen?.let { { toggleFullscreen(it) } },
-            showFiles = showFiles,
+            showFiles = session.showFiles,
             transferring = transferring,
-            onOpenFiles =
-                if (filesAvailable) {
-                    {
-                        showFiles = true
-                        fileRequests += 1
-                    }
-                } else {
-                    null
-                },
+            onOpenFiles = if (filesAvailable) session::openFiles else null,
         )
-    if (showFiles && files != null) {
-        filesHost?.window?.Show(stringResource(Res.string.files_window_title, peerName), fileRequests, onClose = { showFiles = false }) {
-            FilesWindowContent(files, devices, connected?.path)
-        }
-    }
 
     // 系统的返回：控制 Android 时替对方按“返回”；其余情况连按两次才断开——在触控板上滑动时很容易从屏幕边缘误触返回手势。
     var leaving by remember { mutableStateOf(false) }
@@ -395,13 +364,22 @@ internal fun RemoteScreen(
             } else if (obstacleNotice != null) {
                 PictureNotice(stringResource(obstacleNotice), toast.padding(horizontal = 16.dp))
             }
-            if (filesPage) FilesPage(files, devices, hasSystemBack, onClose = { showFiles = false })
+            if (session.showFiles && files != null) {
+                FilesEffects(session)
+                FilesPage(files, session.filesDevices(localName, localPlatform), hasSystemBack, onClose = session::closeFiles)
+            }
         }
     } else {
         Column(modifier = Modifier.fillMaxSize().background(GoRcColors.RemoteCanvas)) {
             // 全屏时工具栏悬浮在画面上，出来与收回都不改变画面的大小：鼠标指着的东西不会挪位置。
             val host = fullscreen?.takeIf { inFullscreen }
-            if (host != null) FullscreenBar(host, status, controls) else SessionBar(status, controls, windowControlsWidth)
+            if (host !=
+                null
+            ) {
+                FullscreenBar(host, status, controls)
+            } else {
+                SessionBar(status, controls, windowControlsWidth, showPeer = !inTab)
+            }
             // 统计同样悬浮：打开、关掉都不能让画面忽大忽小。
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 picture(Modifier.fillMaxSize())
@@ -539,6 +517,8 @@ private fun SessionBar(
     status: SessionStatus,
     controls: SessionControls,
     windowControlsWidth: Dp,
+    /** 设备名不在标签上时写在这里。 */
+    showPeer: Boolean,
 ) {
     BoxWithConstraints(
         modifier =
@@ -558,8 +538,8 @@ private fun SessionBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DeviceTile(status.platform, status.peerName, lit = true, size = 32.dp)
-            StatusItems(status, nameWidth = if (roomy) 260.dp else 140.dp)
+            if (showPeer) DeviceTile(status.platform, status.peerName, lit = true, size = 32.dp)
+            StatusItems(status, nameWidth = if (roomy) 260.dp else 140.dp, showName = showPeer)
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -578,14 +558,17 @@ private fun SessionBar(
 private fun StatusItems(
     status: SessionStatus,
     nameWidth: Dp,
+    showName: Boolean = true,
 ) {
-    Text(
-        status.peerName,
-        style = MaterialTheme.typography.titleSmall,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.widthIn(max = nameWidth),
-    )
+    if (showName) {
+        Text(
+            status.peerName,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = nameWidth),
+        )
+    }
     if (status.viewOnly) Tag(stringResource(Res.string.remote_view_only_badge))
     if (status.problem != null) {
         HintText(status.problem)

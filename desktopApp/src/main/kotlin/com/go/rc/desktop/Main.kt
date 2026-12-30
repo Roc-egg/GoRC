@@ -8,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -24,8 +23,10 @@ import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.AwtClipboard
 import com.go.rc.background.DesktopBackground
-import com.go.rc.background.DesktopFullscreen
+import com.go.rc.background.DesktopWindows
 import com.go.rc.background.SingleInstance
+import com.go.rc.background.applyAppearance
+import com.go.rc.background.unifyTitleBar
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
@@ -41,6 +42,10 @@ import com.go.rc.update.TAKE_OVER_ARGUMENT
 import com.go.rc.update.desktopUpdateInstaller
 import com.go.rc.update.takeOverSecrets
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.PictureRecorder
@@ -71,7 +76,10 @@ fun main(args: Array<String>) {
     val indicator = DesktopControlledIndicator()
     val background = DesktopBackground.create(autostarted, base.directories?.dataDir, iconImage(), quit = ::quit)
     instance?.onRequest { background?.bringToFront() }
-    val fullscreen = DesktopFullscreen()
+    val controlsWidth = if (base.platform == DevicePlatform.MACOS) MAC_WINDOW_CONTROLS_WIDTH else 0
+    // 不能收起的桌面用它把主窗口叫到前面；能收起的由 [background] 负责。
+    val mainRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val windows = DesktopWindows(controlsWidth, ::windowIcon) { background?.bringToFront() ?: mainRequests.tryEmit(Unit) }
     // Wayland 不许应用自己截屏和模拟输入，要用户在系统弹窗里允许（ADR-036）。
     val portal = if (base.platform == DevicePlatform.LINUX && isWaylandSession()) PortalScreenShareHost(indicator) else null
     val environment =
@@ -86,12 +94,7 @@ fun main(args: Array<String>) {
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
             clipboard = AwtClipboard(),
-            files =
-                DesktopFilesHost(
-                    base.platform,
-                    controlsWidth = if (base.platform == DevicePlatform.MACOS) MAC_WINDOW_CONTROLS_WIDTH else 0,
-                    icon = ::windowIcon,
-                ),
+            files = DesktopFilesHost(base.platform, controlsWidth),
             screenShareHost = portal,
             controlledIndicator = portal ?: indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },
@@ -99,8 +102,7 @@ fun main(args: Array<String>) {
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
             autostart = if (base.profile == null) desktopAutostart() else null,
             background = background,
-            fullscreen = fullscreen,
-            pictureOverlay = fullscreen,
+            windows = windows,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。
             developmentLaunch = System.getProperty("jpackage.app-path") == null,
         )
@@ -116,10 +118,29 @@ fun main(args: Array<String>) {
                 height = 720.dp,
             )
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
-        BackgroundWindowEffects(background, shown, state, mainWindow)
-        LaunchedEffect(state) { snapshotFlow { state.placement }.collect(fullscreen::onPlacementChanged) }
+        MainWindowEffects(merge(background?.frontRequests ?: emptyFlow(), mainRequests), shown, state, mainWindow)
+        // 关掉主窗口不影响正在控制的设备（ADR-042）：该退出时先收起来，等最后一个控制窗口也关掉再退出。
+        var leaving by remember { mutableStateOf(false) }
+        val visible = shown && !state.isMinimized
+        LaunchedEffect(visible) { if (visible) leaving = false }
+        LaunchedEffect(leaving, windows.anyOpen) { if (leaving && !windows.anyOpen) exitApplication() }
         Window(
-            onCloseRequest = { if (background?.closeWindow() != true) exitApplication() },
+            onCloseRequest = {
+                when {
+                    background?.closeWindow() == true -> {
+                        Unit
+                    }
+
+                    windows.anyOpen -> {
+                        leaving = true
+                        background?.hide() ?: run { state.isMinimized = true }
+                    }
+
+                    else -> {
+                        exitApplication()
+                    }
+                }
+            },
             visible = shown,
             title = environment.profile?.let { "Go远程（$it）" } ?: "Go远程",
             state = state,
@@ -127,7 +148,7 @@ fun main(args: Array<String>) {
         ) {
             SideEffect {
                 mainWindow = window
-                fullscreen.attach(state, window)
+                windows.mainWindow = window
             }
             val hosted =
                 remember {
@@ -137,6 +158,7 @@ fun main(args: Array<String>) {
                 }
             App(hosted)
         }
+        windows.Show()
         ControlledFloatingBar(indicator)
     }
 }
@@ -147,15 +169,15 @@ fun main(args: Array<String>) {
  * 界面里不只有画面，还有连接服务器、弹出确认这些事，隐藏时也得照常进行，所以由 [advanceHidden] 代替屏幕刷新来推进。
  */
 @Composable
-private fun BackgroundWindowEffects(
-    background: DesktopBackground?,
+private fun MainWindowEffects(
+    frontRequests: Flow<Unit>,
     shown: Boolean,
     state: WindowState,
     window: ComposeWindow?,
 ) {
-    if (background == null || window == null) return
-    LaunchedEffect(background, window) {
-        background.frontRequests.collect {
+    if (window == null) return
+    LaunchedEffect(window) {
+        frontRequests.collect {
             state.isMinimized = false
             window.comeToFront()
         }
@@ -193,21 +215,12 @@ private fun findSkiaLayer(component: Component): SkiaLayer? =
 /** 隐藏时隔多久推进一次：别人等着确认时，四分之一秒内就能弹出来，平时也不占处理器。 */
 private const val HIDDEN_FRAME_MILLIS = 250L
 
-/**
- * macOS：界面铺到标题栏下面，标题栏透明、不显示标题文字，只留左上角三个按钮（docs/01 §8）；标题栏仍可以拖动窗口。
- * 深浅色由应用自己的设置决定，窗口外观要跟着变，否则按钮与系统菜单仍按系统的颜色显示。
- * 这几个是 AWT 的公开客户端属性，不支持的系统会忽略。Windows 保留系统标题栏。
- */
+/** macOS：界面铺到标题栏下面，顶部要让开左上角的按钮；深浅色跟着应用的设置。 */
 private fun AppEnvironment.inUnifiedWindow(window: ComposeWindow): AppEnvironment {
-    val root = window.rootPane
-    root.putClientProperty("apple.awt.fullWindowContent", true)
-    root.putClientProperty("apple.awt.transparentTitleBar", true)
-    root.putClientProperty("apple.awt.windowTitleVisible", false)
+    window.unifyTitleBar()
     return copy(
         windowControlsWidth = MAC_WINDOW_CONTROLS_WIDTH,
-        onAppearanceChange = { dark, _ ->
-            root.putClientProperty("apple.awt.windowAppearance", if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")
-        },
+        onAppearanceChange = { dark, _ -> window.applyAppearance(dark) },
     )
 }
 

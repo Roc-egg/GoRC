@@ -1,5 +1,6 @@
 package com.go.rc.core.session.link
 
+import com.go.rc.core.protocol.file.DeleteKind
 import com.go.rc.core.protocol.file.FileInfo
 import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
@@ -25,6 +26,15 @@ interface FileBrowser {
         path: String,
         name: String,
     ): String
+
+    /**
+     * 删除 [path] 里的 [names]，文件夹连同里面的一起；去哪里见 [FolderListing.deletes]。不跟着符号链接走。
+     * 有删不掉的就停下，抛出 [FileStoreException]；在它前面的已经删了。
+     */
+    suspend fun delete(
+        path: String,
+        names: List<String>,
+    ): Unit = throw FileStoreException(FileProblem.INVALID)
 }
 
 data class FolderListing(
@@ -38,6 +48,8 @@ data class FolderListing(
     val photos: Boolean = false,
     /** 什么也放不进来。 */
     val readOnly: Boolean = false,
+    /** 这里的东西能不能删、删掉后去哪里；不能删时为 null。 */
+    val deletes: DeleteKind? = null,
 )
 
 /** 宿主提供的文件读写（ADR-041）。[open]、[receive] 与它们返回的对象都在 [context] 上使用，可以阻塞。 */
