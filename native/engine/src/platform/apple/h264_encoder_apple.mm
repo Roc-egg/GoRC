@@ -31,8 +31,16 @@ void setProperty(VTCompressionSessionRef session, CFStringRef key, CFTypeRef val
     }
 }
 
-VTCompressionSessionRef createSession(int width, int height, bool lowLatency, VTCompressionOutputCallback callback,
-                                      void *refcon) {
+/** 这些错误说明会话已经不能用了，换一个新的才有画面；其余的只影响这一帧。 */
+bool sessionGone(OSStatus status) {
+    return status == kVTInvalidSessionErr || status == kVTVideoEncoderMalfunctionErr ||
+           status == kVTVideoEncoderNotAvailableNowErr;
+}
+
+constexpr auto kReopenInterval = std::chrono::milliseconds(100);
+
+VTCompressionSessionRef createSession(int width, int height, bool lowLatency, bool quiet,
+                                      VTCompressionOutputCallback callback, void *refcon) {
     NSMutableDictionary *specification = [NSMutableDictionary dictionary];
 #if TARGET_OS_OSX
     // iOS 上总是硬件编码，这个键 17.4 才有。
@@ -48,6 +56,7 @@ VTCompressionSessionRef createSession(int width, int height, bool lowLatency, VT
                                    (__bridge CFDictionaryRef)specification, nullptr, kCFAllocatorDefault, callback,
                                    refcon, &session);
     if (status != noErr) {
+        if (quiet) return nullptr;
         log::warn(kTag, std::string("创建 H.264 编码会话失败（") + (lowLatency ? "低延迟" : "普通") + "模式，" +
                             std::to_string(status) + "）");
         return nullptr;
@@ -84,43 +93,84 @@ H264Encoder::~H264Encoder() { stop(); }
 std::unique_ptr<H264Encoder> H264Encoder::create(int width, int height, int fps, int bitrateKbps,
                                                  EncodedFrameSink sink) {
     auto encoder = std::make_unique<H264Encoder>(std::move(sink));
-    VTCompressionSessionRef session = createSession(width, height, true, &H264Encoder::outputCallback, encoder.get());
-    // 没有硬件编码器的环境（虚拟机、部分 CI）退回普通模式，保证至少能出画面。
-    const bool lowLatency = session != nullptr;
-    if (session == nullptr) session = createSession(width, height, false, &H264Encoder::outputCallback, encoder.get());
-    if (session == nullptr) return nullptr;
-    encoder->session_ = session;
     encoder->width_ = width;
     encoder->height_ = height;
-
-    setProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-    // B 帧至少增加一帧延迟（docs/04 §5）。
-    setProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-    setProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
-    encoder->setFrameRate(fps);
-    encoder->setBitrate(bitrateKbps);
-    // GOP 无限长：只在开始、PLI 与显式请求时出 IDR，避免周期性码率尖峰。
-    setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef) @(fps * 3600));
-    setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef) @3600);
-    VTCompressionSessionPrepareToEncodeFrames(session);
-    encoder->info_ = describeEncoder(session, lowLatency);
+    encoder->fps_ = fps;
+    encoder->bitrateKbps_ = bitrateKbps;
+    if (!encoder->open(false)) return nullptr;
     log::info(kTag, "H.264 编码器已创建（" + std::to_string(width) + "×" + std::to_string(height) + "，" +
                         std::to_string(fps) + " fps，" + std::to_string(bitrateKbps) + " kbps）");
     return encoder;
 }
 
-void H264Encoder::encode(CVPixelBufferRef buffer, double timestampSeconds, bool forceKeyframe) {
-    if (stopped_.load() || session_ == nullptr || buffer == nullptr) return;
+bool H264Encoder::open(bool quiet) {
+    VTCompressionSessionRef session = createSession(width_, height_, true, quiet, &H264Encoder::outputCallback, this);
+    // 没有硬件编码器的环境（虚拟机、部分 CI）退回普通模式，保证至少能出画面。
+    const bool lowLatency = session != nullptr;
+    if (session == nullptr) session = createSession(width_, height_, false, quiet, &H264Encoder::outputCallback, this);
+    if (session == nullptr) return false;
+    session_ = session;
+
+    setProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    // B 帧至少增加一帧延迟（docs/04 §5）。
+    setProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    setProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+    setFrameRate(fps_);
+    setBitrate(bitrateKbps_);
+    // GOP 无限长：只在开始、PLI 与显式请求时出 IDR，避免周期性码率尖峰。
+    setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef) @(fps_ * 3600));
+    setProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef) @3600);
+    VTCompressionSessionPrepareToEncodeFrames(session);
+    info_ = describeEncoder(session, lowLatency);
+    return true;
+}
+
+void H264Encoder::onLost(OSStatus status) {
+    if (!interrupted_.exchange(true)) {
+        log::warn(kTag, "编码会话已被系统收回（" + std::to_string(status) + "），重新创建");
+    }
+    // 先作废再放掉，之后不会再有它的回调；它已经失效，没有要等的帧。
+    VTCompressionSessionInvalidate(session_);
+    CFRelease(session_);
+    session_ = nullptr;
+    lost_.store(false);
+}
+
+void H264Encoder::invalidateForTest() {
+    if (session_ != nullptr) VTCompressionSessionInvalidate(session_);
+}
+
+bool H264Encoder::encode(CVPixelBufferRef buffer, double timestampSeconds, bool forceKeyframe) {
+    if (stopped_.load() || buffer == nullptr) return false;
+    if (session_ != nullptr && lost_.load()) onLost(kVTInvalidSessionErr);
+    if (session_ == nullptr) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextOpen_) return false;
+        nextOpen_ = now + kReopenInterval;
+        if (!open(true)) return false;
+    }
     NSDictionary *options = forceKeyframe ? @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
     const CMTime pts = CMTimeMakeWithSeconds(timestampSeconds, 1000000);
-    const OSStatus status = VTCompressionSessionEncodeFrame(session_, buffer, pts, kCMTimeInvalid,
-                                                            (__bridge CFDictionaryRef)options, nullptr, nullptr);
+    OSStatus status = VTCompressionSessionEncodeFrame(session_, buffer, pts, kCMTimeInvalid,
+                                                      (__bridge CFDictionaryRef)options, nullptr, nullptr);
+    if (sessionGone(status)) {
+        onLost(status);
+        nextOpen_ = std::chrono::steady_clock::now() + kReopenInterval;
+        if (!open(true)) return false;
+        status = VTCompressionSessionEncodeFrame(session_, buffer, pts, kCMTimeInvalid, nullptr, nullptr, nullptr);
+        if (sessionGone(status)) {
+            onLost(status);
+            return false;
+        }
+    }
     if (status != noErr && !loggedFailure_.exchange(true)) {
         log::warn(kTag, "提交编码失败（" + std::to_string(status) + "），后续同类错误不再记录");
     }
+    return status == noErr;
 }
 
 void H264Encoder::setBitrate(int bitrateKbps) {
+    bitrateKbps_ = bitrateKbps;  // 会话正断着也要记下，重建时用
     if (stopped_.load() || session_ == nullptr) return;
     const int bitsPerSecond = bitrateKbps * 1000;
     setProperty(session_, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef) @(bitsPerSecond));
@@ -134,6 +184,7 @@ void H264Encoder::flush() {
 }
 
 void H264Encoder::setFrameRate(int fps) {
+    fps_ = fps;
     if (stopped_.load() || session_ == nullptr) return;
     setProperty(session_, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef) @(fps));
 }
@@ -154,6 +205,7 @@ void H264Encoder::outputCallback(void *refcon, void *, OSStatus status, VTEncode
 
 void H264Encoder::handleOutput(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
     if (stopped_.load()) return;
+    if (sessionGone(status)) lost_.store(true);
     if (status != noErr || sample == nullptr || (flags & kVTEncodeInfo_FrameDropped) != 0) return;
     if (!CMSampleBufferDataIsReady(sample)) return;
 
@@ -211,6 +263,7 @@ void H264Encoder::handleOutput(OSStatus status, VTEncodeInfoFlags flags, CMSampl
         offset += naluLength;
     }
     if (frame.empty()) return;
+    if (interrupted_.exchange(false)) log::info(kTag, "编码已恢复");
     const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
     sink_(std::move(frame), CMTimeGetSeconds(pts), keyframe);
 }

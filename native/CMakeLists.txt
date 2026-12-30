@@ -344,6 +344,19 @@ if(GORC_BUILD_TESTS)
         add_test(NAME relay COMMAND gorc_relay_test)
     endif()
 
+    # 系统收回编码会话后要能接着出画面（iOS 切到后台就会收回）；不在导出表里，直接把源文件编进测试程序。
+    if(APPLE)
+        add_executable(gorc_encoder_test engine/test/encoder_test.mm engine/src/platform/apple/h264_encoder_apple.mm
+            engine/src/util/log.cpp)
+        target_include_directories(gorc_encoder_test PRIVATE engine/include engine/src)
+        target_compile_options(gorc_encoder_test PRIVATE -fobjc-arc)
+        target_link_libraries(gorc_encoder_test PRIVATE "-framework Foundation" "-framework CoreMedia"
+            "-framework CoreVideo" "-framework VideoToolbox")
+        add_test(NAME encoder COMMAND gorc_encoder_test)
+        # 没有编码器的虚拟机上返回 77，记为跳过。
+        set_tests_properties(encoder PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     # X11 上真实的屏幕采集、呈现与键鼠（ADR-036）：会占用整个屏幕，只在 GORC_TEST_DISPLAY 指明的专用 X 服务器上跑。
     if(GORC_LINUX_DESKTOP)
         add_executable(gorc_x11_test engine/test/x11_test.cpp)

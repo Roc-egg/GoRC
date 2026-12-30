@@ -29,6 +29,9 @@ interface IosScreenCaptureListener {
 
     /** 用户从系统里停止了共享，或系统中止了它。 */
     fun onStopped()
+
+    /** 画面的方向或尺寸变了，[description] 只有数字，记进日志：各机型标注得不一样，方向不对时要靠它查。 */
+    fun onLayout(description: String)
 }
 
 /**
@@ -56,6 +59,8 @@ internal class IosScreenShareHost(
         log.i { "屏幕共享已被停止，结束会话" }
         mutableDisconnects.tryEmit(Unit)
     }
+
+    override fun onLayout(description: String) = log.i { description }
 
     private fun onMain(block: () -> Unit) = dispatch_async(dispatch_get_main_queue(), block)
 }

@@ -36,6 +36,8 @@ constexpr OSType kPixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 /** 画面停下后再重复最后一帧几次：最后一个包丢了时接收端才有后续包可以发现并请求重传。 */
 constexpr auto kIdleInterval = std::chrono::milliseconds(100);
 constexpr int kMaxRepeats = 3;
+/** 换了尺寸却建不起编码器时多久再试：每次失败都会记日志，不能太密。 */
+constexpr auto kCreateRetryInterval = std::chrono::seconds(1);
 
 /** Core Foundation 对象的持有者（CFRetain / CFRelease 配对）。 */
 template <typename T>
@@ -152,10 +154,7 @@ private:
 class FrameTransformer {
 public:
     ~FrameTransformer() {
-        if (@available(iOS 16.0, *)) {
-            if (transfer_) VTPixelTransferSessionInvalidate((VTPixelTransferSessionRef)transfer_.get());
-            if (rotate_) VTPixelRotationSessionInvalidate((VTPixelRotationSessionRef)rotate_.get());
-        }
+        if (@available(iOS 16.0, *)) closeSessions();
     }
 
     bool configure(int width, int height) {
@@ -172,6 +171,11 @@ public:
         bool done = false;
         if (@available(iOS 16.0, *)) {
             done = transformWithVideoToolbox(source, rotation, output.get());
+            if (!done) {
+                // 与编码会话一样，切到后台时可能被系统收回：换新的再试一次。
+                closeSessions();
+                done = transformWithVideoToolbox(source, rotation, output.get());
+            }
         } else {
             done = transformWithCoreImage(source, rotation, output.get());
         }
@@ -180,6 +184,13 @@ public:
     }
 
 private:
+    void closeSessions() API_AVAILABLE(ios(16.0)) {
+        if (transfer_) VTPixelTransferSessionInvalidate((VTPixelTransferSessionRef)transfer_.get());
+        if (rotate_) VTPixelRotationSessionInvalidate((VTPixelRotationSessionRef)rotate_.get());
+        transfer_.reset();
+        rotate_.reset();
+    }
+
     static Ref<CVPixelBufferPoolRef> createPool(int width, int height) {
         NSDictionary *attributes = @{
             (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kPixelFormat),
@@ -311,6 +322,10 @@ private:
                 if (frame.buffer) {
                     source_ = std::move(frame);
                     encodeSource(keyframe);
+                } else if (source_.buffer && retryDue()) {
+                    // 上一帧没有编成，屏幕又没有变化：不会再有新的帧，用留着的原始画面补上。
+                    source_.captureMicros = clock::nowMicros();
+                    encodeSource(true);
                 } else if (last_ && (keyframe || (repeats_ < kMaxRepeats && sinceLastEncode() >= kIdleInterval))) {
                     if (!keyframe) repeats_++;
                     submit(last_.get(), clock::nowMicros(), keyframe);
@@ -320,6 +335,10 @@ private:
         }
     }
 
+    bool retryDue() const {
+        if (encoder_ == nullptr) return retry_ && sinceLastEncode() >= kCreateRetryInterval;
+        return (retry_ || encoder_->lost()) && sinceLastEncode() >= kIdleInterval;
+    }
     std::chrono::microseconds sinceLastEncode() const { return std::chrono::microseconds(clock::nowMicros() - lastEncode_); }
     /** 高刷屏送帧比目标帧率快：没到时间的先不取，到时取到的就是最新的。 */
     bool frameDue() const { return sinceLastEncode() >= std::chrono::microseconds(800000 / std::max(1, options_.fps)); }
@@ -354,7 +373,9 @@ private:
             encoder_ = H264Encoder::create(width, height, options_.fps, options_.bitrateKbps, sink_);
             if (encoder_ == nullptr || !transformer_.configure(width, height)) {
                 encoder_.reset();
-                log::warn(kTag, "无法创建 H.264 编码器，等下一帧再试");
+                retry_ = true;
+                lastEncode_ = clock::nowMicros();
+                log::warn(kTag, "无法创建 H.264 编码器，稍后再试");
                 return;
             }
             keyframe = true;
@@ -362,7 +383,12 @@ private:
             publishState();
         }
         auto output = transformer_.transform(frame.buffer.get(), frame.rotation);
-        if (!output) return;
+        if (!output) {
+            if (!retry_) log::warn(kTag, "缩放屏幕画面失败，稍后再试");
+            retry_ = true;
+            lastEncode_ = clock::nowMicros();
+            return;
+        }
         last_ = std::move(output);
         repeats_ = 0;
         submit(last_.get(), frame.captureMicros, keyframe);
@@ -373,7 +399,7 @@ private:
         lastEncode_ = clock::nowMicros();
         // 编码器要求时间戳递增：重复的帧用当前时刻，之后到的新帧可能更早一点。
         lastStamp_ = std::max(captureMicros, lastStamp_ + 1);
-        encoder_->encode(buffer, static_cast<double>(lastStamp_) / 1e6, keyframe);
+        retry_ = !encoder_->encode(buffer, static_cast<double>(lastStamp_) / 1e6, keyframe);
     }
 
     void publishState() {
@@ -396,6 +422,7 @@ private:
     ScreenFrame source_;            // 最近一帧原始画面
     Ref<CVPixelBufferRef> last_;  // 它缩放转正后的结果，要关键帧时直接再编一次
     int repeats_ = 0;
+    bool retry_ = false;  // 上一次没有编成，要再来一次
     int64_t lastEncode_ = 0;
     int64_t lastStamp_ = 0;
 
