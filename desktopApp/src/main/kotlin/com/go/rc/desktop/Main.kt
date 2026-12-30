@@ -8,17 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
-import androidx.compose.ui.window.rememberWindowState
 import com.go.rc.App
 import com.go.rc.AppEnvironment
 import com.go.rc.AwtClipboard
@@ -26,6 +22,8 @@ import com.go.rc.background.DesktopBackground
 import com.go.rc.background.DesktopWindows
 import com.go.rc.background.SingleInstance
 import com.go.rc.background.applyAppearance
+import com.go.rc.background.centeredWindowState
+import com.go.rc.background.limitSize
 import com.go.rc.background.unifyTitleBar
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
@@ -53,7 +51,6 @@ import org.jetbrains.skia.Rect
 import org.jetbrains.skiko.SkiaLayer
 import java.awt.Component
 import java.awt.Container
-import java.awt.Dimension
 import java.awt.DisplayMode
 import java.awt.GraphicsEnvironment
 import java.awt.image.BufferedImage
@@ -109,14 +106,7 @@ fun main(args: Array<String>) {
     application {
         val shown = background?.windowShown?.collectAsState()?.value ?: true
         // 不能收起的桌面，登录后自动启动时最小化。
-        val state =
-            rememberWindowState(
-                isMinimized = autostarted && background == null,
-                // 不指定的话由系统摆放，多半贴着左上角。
-                position = WindowPosition(Alignment.Center),
-                width = 1120.dp,
-                height = 720.dp,
-            )
+        val state = remember { centeredWindowState(1120, 720).apply { isMinimized = autostarted && background == null } }
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
         MainWindowEffects(merge(background?.frontRequests ?: emptyFlow(), mainRequests), shown, state, mainWindow)
         // 关掉主窗口不影响正在控制的设备（ADR-042）：该退出时先收起来，等最后一个控制窗口也关掉再退出。
@@ -152,7 +142,7 @@ fun main(args: Array<String>) {
             }
             val hosted =
                 remember {
-                    window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    window.limitSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
                     portal?.window = window
                     if (environment.platform == DevicePlatform.MACOS) environment.inUnifiedWindow(window) else environment
                 }

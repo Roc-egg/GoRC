@@ -10,18 +10,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
-import androidx.compose.ui.window.rememberWindowState
 import com.go.rc.AppWindow
 import com.go.rc.AppWindowScope
 import com.go.rc.AppWindows
-import java.awt.Dimension
-import java.awt.Rectangle
 
 /**
  * 桌面的控制窗口与文件窗口（ADR-042）。共享代码给出现在该开着哪些，[Show] 放在应用这一层，与主窗口并列。
@@ -51,11 +45,15 @@ class DesktopWindows(
     private fun ShowWindow(app: AppWindow) {
         val session = app.kind == AppWindow.Kind.SESSION
         val state =
-            rememberWindowState(
-                position = remember { cascade() } ?: WindowPosition(Alignment.Center),
-                width = if (session) 1180.dp else 1040.dp,
-                height = if (session) 780.dp else 700.dp,
-            )
+            remember {
+                val open =
+                    java.awt.Window
+                        .getWindows()
+                        .filter { it.isShowing }
+                        .map { it.location }
+                val screen = mainWindow?.graphicsConfiguration
+                if (session) centeredWindowState(1180, 780, screen, open.toSet()) else centeredWindowState(1040, 700, screen, open.toSet())
+            }
         val fullscreen = remember { if (session) DesktopFullscreen() else null }
         if (fullscreen != null) {
             DisposableEffect(fullscreen) { onDispose { fullscreen.close() } }
@@ -69,8 +67,14 @@ class DesktopWindows(
         ) {
             SideEffect { fullscreen?.attach(state, window) }
             remember {
-                window.minimumSize =
-                    if (session) Dimension(SESSION_MIN_WIDTH, SESSION_MIN_HEIGHT) else Dimension(FILES_MIN_WIDTH, FILES_MIN_HEIGHT)
+                if (session) {
+                    window.limitSize(
+                        SESSION_MIN_WIDTH,
+                        SESSION_MIN_HEIGHT,
+                    )
+                } else {
+                    window.limitSize(FILES_MIN_WIDTH, FILES_MIN_HEIGHT)
+                }
                 if (controlsWidth > 0) window.unifyTitleBar()
             }
             if (controlsWidth > 0) remember(app.dark) { window.applyAppearance(app.dark) }
@@ -84,24 +88,10 @@ class DesktopWindows(
         }
     }
 
-    /** 主窗口不参与错开。 */
+    /** 别的窗口开在它所在的屏幕上。 */
     var mainWindow: ComposeWindow? = null
 
-    /** 第一个窗口居中（返回 null）；已经开着别的时往右下错开一点，不会正好盖住、看不出有几个。 */
-    private fun cascade(): WindowPosition? {
-        val open =
-            java.awt.Window
-                .getWindows()
-                .filterIsInstance<ComposeWindow>()
-        val last = open.lastOrNull { it.isShowing && !it.isUndecorated && it !== mainWindow } ?: return null
-        val moved = Rectangle(last.x + CASCADE, last.y + CASCADE, last.width, last.height)
-        // 错开以后会有一截到屏幕外面时，重新从中间开始。
-        val screen = last.graphicsConfiguration?.bounds ?: return null
-        return if (screen.contains(moved)) WindowPosition(moved.x.dp, moved.y.dp) else null
-    }
-
     private companion object {
-        const val CASCADE = 28
         const val SESSION_MIN_WIDTH = 560
         const val SESSION_MIN_HEIGHT = 420
         const val FILES_MIN_WIDTH = 760
