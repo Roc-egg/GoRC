@@ -111,7 +111,7 @@ GoRC/
 - 主控（B8，已实现）：`AndroidView(SurfaceView)` 嵌入 Compose，`SurfaceHolder` 回调里经 JNI（`AndroidVideoSurface`，`ANativeWindow_fromSurface`）把 Surface 交给引擎；引擎用 `AMediaCodec` 解码直接输出到它（`video_renderer_android.cpp`）：解码器按关键帧前的 SPS 建立（宽高取自 SPS，csd-0/csd-1 为参数集），设 `low-latency=1` 与厂商低延迟键，不攒帧；Surface 销毁时同步摘下目标。画面的等比放置、缩放与平移由共享的 `TouchRemoteView` 改 SurfaceView 的布局位置完成（SurfaceView 对图层变换支持不可靠）。
 - 局域网发现：系统 `NsdManager` 浏览 `_gorc._tcp`（`AndroidLanNetwork`，由宿主创建后经 `AppEnvironment` 交给共享代码），不需要组播锁；出站直连与桌面相同。
 - 局域网权限：Android 17 起（targetSdk 37）访问局域网要 `ACCESS_LOCAL_NETWORK` 运行时授权，`MainActivity` 在第一次启动时申请，局域网发现等用户答复后才开始。没有授权时系统只放行用户在“选择要连接的设备”窗口里选过的设备，手动输入或粘贴的其他局域网地址、WebRTC 的局域网候选都会超时；拒绝后不再浏览局域网设备，要到系统设置里重新允许（2026-12-22 荣耀 Magic8 真机验证）。
-- 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。
+- 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。图片在剪贴板里只能是一个地址：收到的写进缓存文件夹，经 `FileProvider` 交给粘贴的应用（系统只临时允许它读这一个文件）；本机复制的图片不是 PNG、JPEG 时转成 PNG。
 - 文件（ADR-041）：与桌面共用 `DiskFiles`（java.nio），直接按路径读写共享存储。Android 11 起要用户打开“所有文件访问权限”（`MANAGE_EXTERNAL_STORAGE`，只能去系统设置里开，回到应用时重新检查），更早的系统是读写存储的运行时授权。收到的经 `MediaScannerConnection` 登记，相册里才看得到。主控端切到后台约十秒后被系统冻结，传输随连接中断，回来后重连续传；超过重连时限会话就结束了。
 - 对方只传文件时（ADR-042）没有共享屏幕，由 `dataSync` 类型的前台服务 `FileSessionService` 让会话在后台存活；Android 15 起系统限制它一天最多 6 小时，到时停掉服务，会话还在。应用在后台时系统不让启动前台服务，这时照常传，只是可能很快被暂停。
 - 被控的权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`FOREGROUND_SERVICE_DATA_SYNC`；`POST_NOTIFICATIONS` 只在没有开启无障碍服务（没有浮条）的会话里申请；无障碍服务受 `BIND_ACCESSIBILITY_SERVICE` 保护。
@@ -121,7 +121,7 @@ GoRC/
 
 - 主控（B8，已实现）：`UIKitView` 承载一个不参与交互的 `UIView`（触摸交给上层 Compose 的手势层），它自己的 `CALayer` 交给引擎；引擎与 macOS 共用 `video_renderer_apple.mm`——VideoToolbox 解码后以 `DisplayImmediately` 送进挂在该图层里的 `AVSampleBufferDisplayLayer`。iOS 的 `CALayer` 没有 `autoresizingMask`，子图层在视图的 `layoutSubviews` 里跟随尺寸。引擎的对象文件以 `-fmodules` 编译，自动链接 VideoToolbox 等框架，Xcode 工程不用改链接设置。
 - 主控的局域网发现：`NSNetServiceBrowser` 浏览并解析出 IPv4 与 TXT（NWBrowser 拿不到地址）；Info.plist 已声明 `NSBonjourServices` 与本地网络用途，`NSAllowsLocalNetworking` 允许明文 `ws://` 连局域网。
-- 剪贴板：iOS 14 起每读一次别的应用复制的内容都会提示“已粘贴”，所以先比较 `changeCount`（读它不提示），变了才读文字。
+- 剪贴板：iOS 14 起每读一次别的应用复制的内容都会提示“已粘贴”，所以先比较 `changeCount`（读它不提示），变了才读文字或图片；HEIC 等格式转成 JPEG。
 - 文件（ADR-041）：应用只能读写自己的 Documents，`SandboxFiles` 以它为根；`UIFileSharingEnabled` 与 `LSSupportsOpeningDocumentsInPlace` 让它出现在“文件”应用里。别处的文件经 `UIDocumentPickerViewController` 复制进来（`IosFilesHost`）。
 - 相册（ADR-041）：路径以 `photos:/` 开头，规则（相簿、按月份、重名编号）在共用的 `PhotoFiles`，问系统的部分在 `IosPhotoLibrary`（PhotoKit，要完整的读写权限）。文件名在 iOS 27 上随照片批量取来（`prefetchAssetExtendedMetadata`），更早的系统只能从 `PHAssetResource` 逐张问，到 20 秒为止；大小没有批量的接口，从最新的问起，只花 1.5 秒，剩下的不显示。一次最多列最新的 3000 张。系统不给照片的路径，要发的先整批导出到临时文件夹，传完或取消就删；原件只在 iCloud 上时，导出时会先下载。
 - 画面方向：`SCStream` 总是按屏幕出厂的方向给画面。只照帧上标的方向转不行（iPhone Duo 展开后，照它转出来的画面仍是横躺的），所以 GoRC 在前台时按界面的坐标系（`coordinateSpace` 与 `fixedCoordinateSpace`）算要转多少，切到别的应用后按之前记住的对应关系换算。方向或尺寸变化时日志记一行。
@@ -140,7 +140,7 @@ GoRC/
 - 主控渲染（B8，已实现，Spike S3 的鸿蒙部分已验证）：`harmonyApp` 注册一个 ArkTS 构建器 `gorc_remote_video`（`entry/src/main/ets/interop/RemoteVideo.ets`，SURFACE 类型的 `XComponent`，不响应触摸），共享界面经 Compose 的 `ArkUIView` 放置它（与组件库自带的相机预览同一做法）。XComponent 加载后经 `parameter` 里的 JS 回调把 surfaceId 交给 Kotlin，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 换成 `OHNativeWindow` 交给引擎；引擎用 `OH_VideoDecoder` 异步回调模式解码，`OH_VideoDecoder_SetSurface` 直接输出（`video_renderer_ohos.cpp`，开 `OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY`）。融合渲染下原生组件按 Compose 的绘制顺序叠放，光标与手势层画在它上面。
   - 不能用 C 接口建的原生节点（`ArkUINodeHandle`）：融合渲染没有提供它需要的 BACK 容器，组合时直接抛异常。
 - 局域网发现（B8）：`@ohos.net.mdns` 浏览 `_gorc._tcp`，ArkTS 解析出地址、端口与 TXT 后以 JSON 交回，Kotlin 的 `OhosLanNetwork` 按 docs/03 §10 校验；发布也用系统 mDNS，监听用与桌面、Android 共用的 `LanSignalServer`。
-- 剪贴板（B8）：只写不读（docs/03 §9.4）——读系统剪贴板要受限权限 `ohos.permission.READ_PASTEBOARD`（system_basic，需单独申请并经上架审核）或用户点系统的“粘贴”安全控件 `PasteButton`。对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方（经输入通道打字），首页的连接信息也用输入框的系统粘贴。`PasteButton` 放进会话工具栏（经 ArkUIView）待后续评估。
+- 剪贴板（B8）：只写不读（docs/03 §9.4），图片由 ArkTS 解码成 PixelMap 再写——读系统剪贴板要受限权限 `ohos.permission.READ_PASTEBOARD`（system_basic，需单独申请并经上架审核）或用户点系统的“粘贴”安全控件 `PasteButton`。对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方（经输入通道打字），首页的连接信息也用输入框的系统粘贴。`PasteButton` 放进会话工具栏（经 ArkUIView）待后续评估。
 - 文件（ADR-041）：`DocumentViewPicker` 的 DOWNLOAD 模式让用户允许一次，之后应用能一直读写“下载”里以包名命名的文件夹，`SandboxFiles` 以它为根；重装后要重新允许。别处的文件经同一个选择器选中、复制进来（`OhosFilesHost` 与 `PlatformBridge.ets`）。
 - 被控（只共享画面，ADR-031）：`screen_share_ohos` 用 `OH_AVScreenCapture` 采集、GPU 缩放，`video_source_ohos` 用 `OH_VideoEncoder` 编码；`OhosScreenShareHost` 在用户允许后申请长时任务，用户从系统胶囊停止时结束会话。远程触控与按键（ADR-013）的注入 API、受限权限申请与上架要求由 Spike S4 落实。
 - 权限：局域网发现只需已有的 `ohos.permission.INTERNET`（2026-12-18 真机验证，不需要 `GET_WIFI_INFO`）；屏幕采集与输入注入权限随被控端一起申请。
@@ -157,7 +157,7 @@ GoRC/
   - Windows 的全屏不用 Compose 的 `WindowPlacement.Fullscreen`：它是 AWT 的独占全屏，标题栏还在、要独占显卡，失去焦点就最小化，与画面自己的交换链、远程软件的屏幕采集冲突，窗口会退回原来的大小而内容仍按整个屏幕排版。改由引擎去掉边框、铺满所在的显示器（`borderless_window.cpp`），与浏览器的全屏一样；这时 Compose 仍以为是普通窗口，是否全屏以 `DesktopFullscreen.active` 为准。
   - AWT 在 macOS 上总是先把按键交给系统输入法，`enableInputMethods(false)` 只是不理会结果，中文输入法照样弹出候选条；画面取得焦点时，引擎让 AWT 视图的 `inputContext` 返回 nil（`input_method_macos.mm`）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
-- 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本，会话层每 500 ms 轮询，经 `gorc-aux` 同步（docs/03 §9.4）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
+- 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本与图片，会话层每 500 ms 问一次引擎的 `gorc_clipboard_change_count`，变了才读，经 `gorc-aux` 同步（docs/03 §9.4、ADR-043）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
 - 文件（ADR-041）：`DiskFiles` 读写磁盘，`DesktopPlaces` 找常用文件夹与磁盘——Windows 的桌面、文档常被 OneDrive 挪走，经 PowerShell 问系统（只问一次）；Linux 读 `user-dirs.dirs`；断开的网络磁盘问容量会卡很久，两秒没有答复就不显示容量。从系统文件管理器拖入在 `DesktopFilesHost`。
 - 控制窗口与文件窗口（ADR-042）：共享代码的 `OpenSessions` 记着开了哪些会话、在哪个窗口的哪个标签，`sessionWindows()` 每次给出现在该开着的窗口，经 `AppWindows` 交给宿主的 `DesktopWindows`。
   - 窗口在 `application {}` 这一层打开，与主窗口并列，不放在主窗口的界面里：主窗口收起后它里面的界面每秒只推进约 4 次（ADR-038）。
@@ -210,7 +210,7 @@ GoRC/
 - 安全上下文：浏览器只在 https 与本机 localhost 页面提供 WebCrypto（设备身份的加密保存要用）。经 `http://<局域网 IP>` 打开时首页直接说明不能连接，不改用明文或内存保存来绕过：明文网页可被同网段的人篡改，临时密码与会话都保不住。开发时要从别的电脑打开开发服务器，可在那台电脑的 Chrome 里把该地址加进 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`，只用于调试。
 - 防 WebRTC 泄漏的扩展会去掉页面里的 `RTCPeerConnection`，此时 `platformRtcEngine()` 为 null、无法连接，首页提示用户关闭相应的扩展或设置。
 - 画面：远端视频轨的 MediaStream 交给 `<video>` 元素（静音自动播放、`object-fit: contain`），经 Compose 的 `HtmlElementView` 放进画面区域，帧不经过 Kotlin；`jitterBufferTarget = 0`。HTML 元素盖在 Compose 画布之上，键鼠监听直接挂在元素上（`KeyboardEvent.code` → HID，换算与桌面相同）；要悬浮在画面上的统计照常画在画布上，用 `clip-path` 在元素上留出同样形状的洞露出来（`BrowserPictureOverlay`）；远端光标形状换成元素的 CSS `cursor`（PNG data URL，上限 128 像素）。延迟统计（`requestVideoFrameCallback` 的 captureTime）未接入，统计里不显示延迟。
-- 剪贴板只写（`BrowserClipboard`）：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认，不能用于轮询。
+- 剪贴板只写（`BrowserClipboard`），图片只能写 PNG，JPEG 经画布转一次：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认，不能用于轮询。
 - 信令：经服务器 relay（`wss://`）。“局域网地址”只在页面经 `http://`（如本机开发时的 localhost）打开时可用——https 页面不能连 `ws://` 的局域网地址（混合内容），浏览器也不能做 mDNS 发现。
 - 密码学：全部用 `@noble`（`@noble/curves` P-256 与 Ed25519、`@noble/hashes` SHA-256 / HMAC / HKDF / Argon2id、`@noble/ciphers` AES-GCM），以 npm 依赖引入。`CryptoProvider` 是同步接口，WebCrypto 只有 Promise，Kotlin/Wasm 在主线程上不能等待，所以不用 WebCrypto（ADR-017）。Argon2id 在主线程同步计算，连接时界面约停顿一秒。
 - 浏览器要求：支持 WasmGC（ADR-012）；H.265 是否可用取决于浏览器与硬件，协商不到时用 H.264。

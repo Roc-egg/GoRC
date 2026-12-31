@@ -213,6 +213,9 @@ internal object EngineRtcJni {
     @JvmStatic external fun inputReset(): Int
 
     @JvmStatic external fun inputObstacle(): Int
+
+    /** 不支持的平台为 -1。 */
+    @JvmStatic external fun clipboardChangeCount(): Long
 }
 
 /**
@@ -326,6 +329,8 @@ private object JniEngineRtc : EngineRtc {
     }
 
     override fun clockMicros(): Long = EngineRtcJni.clockNowMicros()
+
+    override fun clipboardChangeCount(): Long? = EngineRtcJni.clipboardChangeCount().takeIf { it >= 0 }
 
     override val cursor: EngineCursor? by lazy {
         if (EngineRtcJni.cursorState(0L, IntArray(CURSOR_INTS)) == GORC_ERR_NOT_SUPPORTED) null else JniEngineCursor

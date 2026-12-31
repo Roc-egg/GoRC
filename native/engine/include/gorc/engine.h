@@ -726,6 +726,16 @@ GORC_API int gorc_session_check_password(const char *password_utf8);
  */
 GORC_API int gorc_session_unlock(const char *password_utf8);
 
+/* ==================================================================================================
+ * 剪贴板（桌面，ADR-043）
+ * ================================================================================================== */
+
+/**
+ * 系统剪贴板变过多少次，写入 *out；只用来与上一次比较是否相同，不读取内容。可从任意线程调用，开销很小。
+ * 手机上（由上层直接用系统接口）与没有图形会话时返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_clipboard_change_count(int64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

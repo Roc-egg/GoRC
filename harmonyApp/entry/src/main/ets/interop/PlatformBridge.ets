@@ -2,7 +2,7 @@
 // 设备名、屏幕刷新率、状态栏颜色与共享屏幕时的长时任务。Index.ets 创建一个实例交给 MainArkUIViewController，Kotlin 侧（shared 的 ohosMain）在 ArkTS
 // 主线程上调用这些方法；回调也都在主线程上。
 //
-// 读剪贴板需要受限权限 READ_PASTEBOARD（或用户点系统的“粘贴”安全控件），这里不读：主控端只把对方复制的文本写进本机，
+// 读剪贴板需要受限权限 READ_PASTEBOARD（或用户点系统的“粘贴”安全控件），这里不读：主控端只把对方复制的内容写进本机，
 // 本机的文本经软键盘自带的粘贴输入给对方（docs/03 §9.4）。
 import { connection, mdns } from '@kit.NetworkKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
@@ -11,6 +11,7 @@ import { common, wantAgent } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0000;
@@ -259,6 +260,22 @@ export class PlatformBridge {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
     pasteboard.getSystemPasteboard().setData(data).catch((e: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'clipboard write failed: %{public}d', e.code);
+    });
+  }
+
+  /** 把对方复制的图片（PNG 或 JPEG 文件）写进本机剪贴板，随后删掉文件。 */
+  writeClipboardImage(path: string): void {
+    const source = image.createImageSource(path);
+    source.createPixelMap().then((picture: image.PixelMap) => {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, picture);
+      return pasteboard.getSystemPasteboard().setData(data).finally(() => picture.release());
+    }).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'clipboard image write failed: %{public}d', e.code);
+    }).finally(() => {
+      source.release();
+      fileIo.unlink(path).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'clipboard image cleanup failed: %{public}d', e.code);
+      });
     });
   }
 }

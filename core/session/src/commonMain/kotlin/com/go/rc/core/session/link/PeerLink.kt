@@ -120,7 +120,7 @@ class LinkConnection(
  *    没有授予时被控端根本不接收输入通道上的数据（docs/03 §8）。
  * 5. `gorc-control` 打开后双方各发一次 `caps`；主控端发 `quality`（档位、帧率上限、编码偏好，切换时再发），
  *    被控端按档位、链路类型与推流状态算出编码目标（docs/04 §3）下发给引擎，并回 `video-state`（[remoteVideo]）。
- * 6. 会话授予 clipboard 权限且宿主提供了剪贴板时，经 `gorc-aux` 双向同步文本剪贴板（[ClipboardSync]）。
+ * 6. 会话授予 clipboard 权限且宿主提供了剪贴板时，经 `gorc-aux` 双向同步剪贴板的文字与图片（[ClipboardSync]）。
  * 7. 多显示器（docs/04 §7）：被控端发 `displays`（显示器变化时再发），主控端 [selectDisplay] 后被控端改采集的显示器，
  *    输入坐标映射到同一块，再按新显示器的尺寸重算编码目标。
  * 8. 光标分离（docs/04 §7）：主控端在 `caps.drawsCursor` 里声明自己绘制光标后，被控端不再把光标画进画面，改为约 60 次/秒
@@ -230,10 +230,10 @@ class PeerLink(
     private val clipboardGranted = clipboard != null && SessionPermission.CLIPBOARD in secure.granted
 
     /** 剪贴板同步：只有会话授予 clipboard 且宿主提供了剪贴板时才存在（授权在被控端执行：没授予就不接收）。跨连接保留。 */
-    private val clipboardSync: ClipboardSync? = clipboard?.takeIf { clipboardGranted }?.let(::ClipboardSync)
+    private val clipboardSync: ClipboardSync? = clipboard?.takeIf { clipboardGranted }?.let { ClipboardSync(it, engine::clockMicros) }
 
-    /** `gorc-aux` 的对象上限：按会不会收剪贴板定。 */
-    private val auxLimit = if (clipboardGranted) ClipboardSync.MAX_TEXT_BYTES else CURSOR_SHAPE_MAX_BYTES
+    /** 告诉对方本机收不收剪贴板图片（ADR-043）。 */
+    private val clipboardImages = clipboardSync != null && clipboard?.acceptsImages == true
 
     /** 文件收发；没有授予 file 权限或宿主不支持时为 null，此时根本不收这条通道（授权在被控端执行）。跨连接保留。 */
     val files: FileTransfers? =
@@ -389,7 +389,7 @@ class PeerLink(
             ControlChannel(peer, engine::clockMicros, answersClockPing = role == SessionRole.CONTROLLED) { event ->
                 events.trySend(Event.Control(generation, event))
             }
-        val aux = AuxLink(peer, auxLimit)
+        val aux = AuxLink(peer.openChannel(DataChannelSpec.AUX))
         val fileChannel: RtcDataChannel get() = peer.openChannel(DataChannelSpec.FILE)
         val input: InputSender? = if (role == SessionRole.CONTROLLER && controlGranted) InputSender(peer) else null
         val cursorReceiver: CursorReceiver? =
@@ -453,8 +453,7 @@ class PeerLink(
                     secure.incoming.collect { events.send(Event.Remote(it)) }
                     events.send(Event.SessionEnded)
                 }
-                // 只能写的剪贴板（鸿蒙）不轮询：对方的文本照常写进本机。
-                if (clipboard != null && clipboardSync != null && clipboard.canRead) launch { pollClipboard(clipboard) }
+                clipboardSync?.let { launch { it.watch(clipboardActive::load) { copied -> events.send(Event.LocalClipboard(copied)) } } }
                 files?.start(this)
                 files?.bind(connection.fileChannel, connection.generation)
                 when (role) {
@@ -589,12 +588,8 @@ class PeerLink(
                 if (connection.controlOpen) privacy?.let { connection.control.send(it.state.value) }
             }
 
-            is Event.ClipboardBaseline -> {
-                clipboardSync?.remember(event.text)
-            }
-
             is Event.LocalClipboard -> {
-                if (clipboardSync?.onLocalText(event.text, connection.aux) == true) log.d { "已发送剪贴板文本" }
+                clipboardSync?.onLocal(event.content, connection.aux)
             }
 
             is Event.AuxChunk -> {
@@ -744,6 +739,7 @@ class PeerLink(
         connection.close()
         val next = Connection(generation).also { it.attach() }
         connection = next
+        clipboardSync?.bind()
         files?.bind(next.fileChannel, next.generation)
         mutableConnection.value = next.exposed()
         return next
@@ -984,7 +980,8 @@ class PeerLink(
     /** 主控端：直连已经可用，等操作停顿一下再换；中继已经断了就不用等。 */
     private suspend fun switchWhenQuiet(attempt: Connection) {
         val current = connection
-        val quiet = current.peerState != PeerState.CONNECTED || (current.input?.quiet != false && current.aux.idle)
+        val quiet =
+            current.peerState != PeerState.CONNECTED || (current.input?.quiet != false && current.aux.idle && clipboardSync?.idle != false)
         // 链路类型可能晚一点才报告（浏览器每秒查一次）。
         if (!attempt.verified || attempt.path == null || !quiet) {
             after(SWITCH_CHECK_MILLIS, Event.SwitchCheck(attempt.generation))
@@ -1029,6 +1026,7 @@ class PeerLink(
 
     private fun makeCurrent(next: Connection) {
         connection = next
+        clipboardSync?.bind()
         files?.bind(next.fileChannel, next.generation)
         everConnected = true
         reconnectAttempts = 0
@@ -1093,6 +1091,7 @@ class PeerLink(
                         displayRefreshRate = local.displayRefreshRate,
                         drawsCursor = drawsCursor,
                         files = files != null,
+                        clipboardImages = clipboardImages,
                     ),
                 )
                 current.control.send(ControlMessage.ClockPing(engine.clockMicros()))
@@ -1108,6 +1107,7 @@ class PeerLink(
                         displays = list.displays,
                         switchesLink = !relayOnly,
                         files = files != null,
+                        clipboardImages = clipboardImages,
                     ),
                 )
                 if (!viewGranted) return
@@ -1149,6 +1149,7 @@ class PeerLink(
     }
 
     private fun onControl(message: ControlMessage) {
+        if (message is ControlMessage.Capabilities) clipboardSync?.onPeer(message.clipboardImages, connection.aux)
         when {
             role == SessionRole.CONTROLLED && message is ControlMessage.Capabilities -> {
                 viewerRefreshRate = message.displayRefreshRate
@@ -1240,15 +1241,13 @@ class PeerLink(
                 if (role == SessionRole.CONTROLLER && connection.cursorTracker.onShape(obj.transferId, obj.data)) publishCursor()
             }
 
-            AuxKind.CLIPBOARD_TEXT.code -> {
-                clipboardSync?.let {
-                    it.onRemoteText(obj.data)
-                    log.d { "已写入对方的剪贴板文本" }
-                }
+            AuxKind.CLIPBOARD_TEXT.code, AuxKind.CLIPBOARD_IMAGE.code -> {
+                clipboardSync?.onRemote(obj)
             }
 
-            // 剪贴板图片在 V1.x 支持；未知类型忽略（docs/03 §2 只追加）。
-            else -> {}
+            AuxKind.CLIPBOARD_RECEIVED.code -> {
+                clipboardSync?.onReceipt(obj.data, connection.aux)
+            }
         }
     }
 
@@ -1337,24 +1336,6 @@ class PeerLink(
         b: Int,
         tolerance: Double,
     ): Boolean = abs(a - b) > maxOf(a, b) * tolerance
-
-    /**
-     * 轮询本机剪贴板（桌面系统没有跨平台的变化通知）：读到与上次不同的文本就交给事件循环，由 [ClipboardSync] 判断是否发送。
-     * 开始时的内容只记下不发送。读剪贴板可能被别的程序短暂占用而阻塞，放在后台线程。
-     */
-    private suspend fun pollClipboard(access: ClipboardAccess) {
-        var lastRead = withContext(Dispatchers.Default) { access.readText() }
-        events.send(Event.ClipboardBaseline(lastRead))
-        while (true) {
-            delay(CLIPBOARD_POLL_MILLIS)
-            // 不动 lastRead：切回这台设备时，期间复制的照样发过去。
-            if (!clipboardActive.load()) continue
-            val text = withContext(Dispatchers.Default) { access.readText() } ?: continue
-            if (text == lastRead) continue
-            lastRead = text
-            events.send(Event.LocalClipboard(text))
-        }
-    }
 
     /** docs/03 §6.6 第 3 条：实际出示的证书指纹必须与已认证 SDP 中声明的一致（每一代连接都核对）。 */
     private fun fingerprintMatches(target: Connection): Boolean {
@@ -1558,12 +1539,8 @@ class PeerLink(
 
         data object NetworkTick : Event
 
-        class ClipboardBaseline(
-            val text: String?,
-        ) : Event
-
         class LocalClipboard(
-            val text: String,
+            val content: ClipboardContent,
         ) : Event
 
         data object CursorTick : Event
@@ -1634,12 +1611,6 @@ private const val QUALITY_RECHECK_MILLIS = 2_000L
 
 /** 时钟对齐的间隔（docs/03 §9.2）。 */
 private const val CLOCK_PING_INTERVAL_MILLIS = 2_000L
-
-/** 光标形状对象的上限（docs/03 §9.4）：8 字节头 + 256 × 256 × 4。 */
-private const val CURSOR_SHAPE_MAX_BYTES = 8 + CursorShape.MAX_SIDE * CursorShape.MAX_SIDE * 4
-
-/** 剪贴板轮询间隔：复制后半秒内到达对方，读一次剪贴板的开销可以忽略。 */
-private const val CLIPBOARD_POLL_MILLIS = 500L
 
 /** 连接断开（ICE 同意检查失败）后等它自己恢复的时间，超过才重连（docs/01 §7.7）。 */
 private const val DISCONNECT_GRACE_MILLIS = 3_000L

@@ -71,6 +71,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     debugImplementation(libs.compose.uiTooling)
     androidTestImplementation(project(":core:storage"))
+    androidTestImplementation(project(":core:session"))
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.kotlin.test)

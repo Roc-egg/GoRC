@@ -41,7 +41,7 @@ fun MainArkUIViewController(
             directories = AppDirectories(dataDir = filesDirectory, cacheDir = cacheDirectory),
             displayRefreshRate = platform.displayRefreshRate(),
             deviceName = platform.deviceName(),
-            clipboard = OhosClipboard(platform),
+            clipboard = OhosClipboard(platform, cacheDirectory),
             files = OhosFilesHost(platform, cacheDirectory),
             lanNetwork = OhosLanNetwork(platform),
             screenShareHost = OhosScreenShareHost(platform),

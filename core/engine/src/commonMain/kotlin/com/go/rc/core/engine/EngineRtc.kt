@@ -45,6 +45,9 @@ interface EngineRtc {
 
     /** 自动解锁（engine.h 的 `gorc_session_*`，ADR-035）；只有 macOS 能做到，其他平台为 null。 */
     val sessionUnlock: EngineSessionUnlock? get() = null
+
+    /** 系统剪贴板变过多少次（engine.h 的 `gorc_clipboard_change_count`，ADR-043），不读取内容；只有桌面说得出来。 */
+    fun clipboardChangeCount(): Long? = null
 }
 
 /** 自动解锁；失败抛 [EngineException]。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，引擎不保存。 */

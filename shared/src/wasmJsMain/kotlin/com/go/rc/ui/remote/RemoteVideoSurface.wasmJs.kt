@@ -449,7 +449,7 @@ private fun jsCursorDataUrl(
     }""",
     )
 
-private fun ByteArray.toUint8Array(): JsAny {
+internal fun ByteArray.toUint8Array(): JsAny {
     val array = jsNewUint8Array(size)
     for (index in indices) jsSetByte(array, index, this[index].toInt() and 0xff)
     return array

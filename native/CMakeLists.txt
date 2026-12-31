@@ -215,6 +215,19 @@ else()
     target_sources(gorc_engine PRIVATE engine/src/platform/session_unlock_unsupported.cpp)
 endif()
 
+# 剪贴板变化计数（engine.h：gorc_clipboard_change_count，ADR-043），只有桌面用。
+target_sources(gorc_engine PRIVATE engine/src/api/clipboard.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/clipboard_macos.mm)
+    set_source_files_properties(engine/src/platform/apple/clipboard_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/clipboard_windows.cpp)
+elseif(GORC_LINUX_DESKTOP)
+    target_sources(gorc_engine PRIVATE engine/src/platform/linux/clipboard_linux.cpp)
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/clipboard_unsupported.cpp)
+endif()
+
 target_include_directories(gorc_engine PUBLIC engine/include PRIVATE engine/src)
 target_compile_definitions(gorc_engine PRIVATE GORC_ENGINE_BUILDING=1
                            GORC_ENGINE_VERSION_STRING="${PROJECT_VERSION}")

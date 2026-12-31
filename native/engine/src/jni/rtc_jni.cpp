@@ -525,6 +525,12 @@ jint inputReset(JNIEnv *, jclass) { return gorc_input_reset(); }
 
 jint inputObstacle(JNIEnv *, jclass) { return gorc_input_obstacle(); }
 
+// 剪贴板变化计数；不支持时返回 -1（计数本身不为负）。
+jlong clipboardChangeCount(JNIEnv *, jclass) {
+    int64_t count = 0;
+    return gorc_clipboard_change_count(&count) == GORC_OK ? static_cast<jlong>(count) : -1;
+}
+
 #define GORC_NATIVE(name, signature) \
     { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
 
@@ -577,6 +583,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(inputText, "([B)I"),
     GORC_NATIVE(inputReset, "()I"),
     GORC_NATIVE(inputObstacle, "()I"),
+    GORC_NATIVE(clipboardChangeCount, "()J"),
 };
 
 #undef GORC_NATIVE

@@ -89,8 +89,11 @@ jobs:
       # host 同时运行引擎的 ctest：脱敏规则、数据通道回环、钥匙串往返（runner 钥匙串不可用时记为跳过）。
       - name: 编译原生引擎并运行引擎单元测试
         run: tools/native/build.sh host iossim-arm64
+      # GORC_TEST_CLIPBOARD：剪贴板测试会改写系统剪贴板，只在这些机器上打开。
       - name: 引擎 JVM 测试（必须运行）与 iOS 模拟器测试
-        run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest :shared:jvmTest --tests '*TopOverlayWindowTest' iosSimulatorArm64Test
+        env:
+          GORC_TEST_CLIPBOARD: 1
+        run: ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest :shared:jvmTest --tests '*TopOverlayWindowTest' --tests '*AwtClipboardTest' iosSimulatorArm64Test
       # 用一张当场生成的证书走一遍发布时的打包与签名（ADR-039）：平时就能发现打不出来，不用等到发布。发布证书不在这里用。
       - name: 打包并签名 macOS 安装包
         run: |
@@ -146,9 +149,11 @@ jobs:
         # PowerShell 会在 "." 处拆开未加引号的 -P 参数，必须整体加引号。
         run: ./gradlew.bat "-Pgorc.engine.tests=required" :core:engine:jvmTest :core:storage:jvmTest
       # 真的开窗口进出全屏；runner 有桌面。截图留着，出错时看得到是什么样子。
-      - name: 全屏测试（必须运行）
+      - name: 全屏与剪贴板测试（必须运行）
         shell: pwsh
-        run: ./gradlew.bat "-Pgorc.engine.tests=required" :shared:jvmTest --tests "*WindowsFullscreenTest" --tests "*TopOverlayWindowTest"
+        env:
+          GORC_TEST_CLIPBOARD: 1
+        run: ./gradlew.bat "-Pgorc.engine.tests=required" :shared:jvmTest --tests "*WindowsFullscreenTest" --tests "*TopOverlayWindowTest" --tests "*AwtClipboardTest"
       - name: 上传全屏测试的截图
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -232,7 +237,8 @@ jobs:
           dbus-run-session -- bash -euo pipefail -c '
             printf test | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             tools/native/build.sh host
-            ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest'
+            ./gradlew -Pgorc.engine.tests=required :core:engine:jvmTest :core:storage:jvmTest
+            GORC_TEST_CLIPBOARD=1 xvfb-run -a ./gradlew -Pgorc.engine.tests=required :shared:jvmTest --tests "*AwtClipboardTest"'
       - name: 打包 .deb
         run: tools/linux/package-deb.sh
       # 装一遍，确认依赖在官方源里都找得到、引擎能加载。

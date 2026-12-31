@@ -65,6 +65,17 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 收到的剪贴板图片（ADR-043）：别的应用粘贴时，系统临时允许它读这一个文件。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_paths" />
+        </provider>
+
         <!-- 只有系统持有 BIND_ACCESSIBILITY_SERVICE，别的应用绑不上；要用户在系统设置里手动开启。 -->
         <service
             android:name=".android.ControlAccessibilityService"

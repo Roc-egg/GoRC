@@ -363,7 +363,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink, files（能收发文件，§9.5） |
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink, files（能收发文件，§9.5）, clipboardImages（能收剪贴板图片，§9.4） |
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
@@ -421,7 +421,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 ### 9.4 `gorc-aux` 分块格式
 
 ```text
-u8  kind        1 = 光标形状，2 = 剪贴板文本，3 = 剪贴板图片（PNG）
+u8  kind        1 = 光标形状，2 = 剪贴板文本，3 = 剪贴板图片（PNG 或 JPEG），4 = 剪贴板收到多少
 u8  flags       bit0 = 最后一块
 u16 保留
 u32 transferId  同一次传输的各块相同
@@ -430,7 +430,8 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 ```
 
 - 包名与目录：Kotlin 实现在 `core:protocol` 的 `chunked/`（`AuxCodec`、`AuxAssembler`）。不能叫 `aux`：它是 Windows 的保留设备名，带这个目录的仓库在 Windows 上无法检出。
-- 接收：通道可靠有序，同一时间只有一个对象在传；transferId 变化即丢弃未完成的旧对象。总长前后不一致、累计超过总长、超过接收方上限或最后一块到达时长度不对，整个对象丢弃。
+- 接收：通道可靠有序，同一时间每个槽只有一个对象在传；transferId 变化即丢弃这个槽里未完成的旧对象。总长前后不一致、累计超过总长、超过接收方上限或最后一块到达时长度不对，整个对象丢弃。
+- 槽：光标形状一个，剪贴板的文本与图片共用一个，两者的块可以交错——发一张大图片时光标照样要变。旧版本只有一个槽，所以对方没有声明 `clipboardImages` 时，一个对象的块要连续发完。
 
 剪贴板文本（kind 2，UTF-8）：
 
@@ -438,9 +439,17 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 - 只同步会话期间新复制的内容：会话开始时剪贴板里已有的文本不发送（可能是会话前复制的密码）。
 - 收到的文本写入本机剪贴板并记为已知，本机轮询读到它时不再发回，两端不会来回弹。
 - 单个文本上限 1 MiB（发送端不发、接收端丢弃更大的）；内容不写日志（docs/05 §6）。
-- 桌面端用 AWT 系统剪贴板，每 500 ms 轮询一次（系统没有跨平台的变化通知）；Android 用系统的变化通知，iOS 先比较 `changeCount` 再读（避免反复弹出“已粘贴”提示）。
+- 桌面端用 AWT 系统剪贴板，每 500 ms 问一次引擎剪贴板变了没有，变了才读（问不出来时每次都读，只同步文本）；Android 用系统的变化通知，iOS 先比较 `changeCount` 再读（避免反复弹出“已粘贴”提示）。
 - Web 主控端只写不读：`navigator.clipboard.readText()` 要授权，Firefox、Safari 每读一次都弹确认。
-- 鸿蒙主控端只写不读：读剪贴板要受限权限或用户点系统“粘贴”控件（docs/02 §3.3），所以只把对方的文本写进本机，不轮询、不发送；本机的文本用软键盘的粘贴经输入通道打给对方。
+- 鸿蒙主控端只写不读：读剪贴板要受限权限或用户点系统“粘贴”控件（docs/02 §3.3），所以只把对方的文本与图片写进本机，不轮询、不发送；本机的文本用软键盘的粘贴经输入通道打给对方。
+
+剪贴板图片（kind 3，ADR-043）：
+
+- 内容是 PNG 或 JPEG 文件的原始字节，由开头几个字节区分，最大 16 MiB。只发给在 `caps` 里声明了 `clipboardImages` 的一方；同步的规则与文本相同（只同步会话期间新复制的、不弹回、不写日志）。
+- 剪贴板里同时有文字与图片时只发文字。
+- 收到后先读文件头里的宽高，不是这两种格式、读不出宽高或超过 1 亿像素的丢弃，不解码。
+- 双方都声明了 `clipboardImages` 时，文本与图片都按窗口发送：每收到一块就回一条 kind 4，内容是 `u32 transferId, u32 收到的字节数`；发送方据此算往返，把在途的量控制在排队延迟的目标以内（与 §9.5 的文件相同）。
+- 又复制了别的，没发完的就不再发，新对象的第一块会让对方丢掉它。换了连接后从头重发。
 
 光标形状对象（kind 1，被控端 → 主控端）：
 

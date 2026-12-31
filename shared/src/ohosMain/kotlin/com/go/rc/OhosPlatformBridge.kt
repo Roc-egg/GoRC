@@ -10,6 +10,7 @@ import androidx.compose.ui.napi.jsFunction
 import androidx.compose.ui.napi.nApiValue
 import com.go.rc.core.log.Logger
 import com.go.rc.core.session.link.ClipboardAccess
+import com.go.rc.core.session.link.ClipboardContent
 import com.go.rc.core.signal.LanAdvertisement
 import com.go.rc.core.signal.LanDevice
 import com.go.rc.core.signal.LanInbound
@@ -28,6 +29,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.io.IOException
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -85,17 +90,40 @@ internal class OhosPlatformBridge(
 
 /**
  * 鸿蒙主控端的剪贴板（docs/03 §9.4）：只写。读剪贴板要受限权限 READ_PASTEBOARD 或用户点系统的“粘贴”安全控件，
- * 所以只把对方复制的文本写进本机；本机的文本用软键盘自带的粘贴输入给对方。
+ * 所以只把对方复制的内容写进本机；本机的文本用软键盘自带的粘贴输入给对方。
+ * 图片先写进缓存文件夹，由 ArkTS 解码后放进剪贴板，再删掉文件。
  */
 internal class OhosClipboard(
     private val bridge: OhosPlatformBridge,
+    cacheDirectory: String,
 ) : ClipboardAccess {
+    private val image = Path(cacheDirectory, "clipboard-image")
+
     override val canRead: Boolean = false
+
+    override val acceptsImages: Boolean = true
 
     override fun readText(): String? = null
 
     override fun writeText(text: String) {
         bridge.post { call("writeClipboard", text.nApiValue()) }
+    }
+
+    override fun write(content: ClipboardContent) {
+        when (content) {
+            is ClipboardContent.Text -> {
+                writeText(content.text)
+            }
+
+            is ClipboardContent.Image -> {
+                try {
+                    SystemFileSystem.sink(image).buffered().use { it.write(content.bytes) }
+                } catch (_: IOException) {
+                    return
+                }
+                bridge.post { call("writeClipboardImage", image.toString().nApiValue()) }
+            }
+        }
     }
 }
 

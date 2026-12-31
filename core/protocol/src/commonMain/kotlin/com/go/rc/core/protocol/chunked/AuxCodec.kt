@@ -10,7 +10,12 @@ enum class AuxKind(
 ) {
     CURSOR_SHAPE(1),
     CLIPBOARD_TEXT(2),
+
+    /** PNG 或 JPEG 文件的原始字节（ADR-043）；只发给声明了 `clipboardImages` 的一方。 */
     CLIPBOARD_IMAGE(3),
+
+    /** 剪贴板对象收到了多少（[AuxReceipt]），发送方据此限速。 */
+    CLIPBOARD_RECEIVED(4),
     ;
 
     companion object {
@@ -45,24 +50,34 @@ object AuxCodec {
         transferId: Long,
         payload: ByteArray,
     ): List<ByteArray> {
-        require(payload.size <= MAX_OBJECT_SIZE) { "对象超过 ${MAX_OBJECT_SIZE} 字节" }
-        require(transferId in 0..0xFFFF_FFFFL) { "transferId 超出 u32" }
         val chunks = mutableListOf<ByteArray>()
         var offset = 0
         do {
-            val end = minOf(payload.size, offset + MAX_CHUNK_DATA)
-            val part = payload.copyOfRange(offset, end)
-            val writer = LittleEndianWriter(HEADER_SIZE + part.size)
-            writer.u8(kind.code)
-            writer.u8(if (end == payload.size) FLAG_LAST else 0)
-            writer.u16(0)
-            writer.u32(transferId)
-            writer.u32(payload.size.toLong())
-            writer.bytes(part)
-            chunks += writer.toByteArray()
-            offset = end
+            chunks += chunk(kind, transferId, payload, offset)
+            offset += MAX_CHUNK_DATA
         } while (offset < payload.size)
         return chunks
+    }
+
+    /** 从 [offset] 起的一块，最多 [MAX_CHUNK_DATA] 字节。大对象边发边切，不必先全部切好。 */
+    fun chunk(
+        kind: AuxKind,
+        transferId: Long,
+        payload: ByteArray,
+        offset: Int,
+    ): ByteArray {
+        require(payload.size <= MAX_OBJECT_SIZE) { "对象超过 ${MAX_OBJECT_SIZE} 字节" }
+        require(transferId in 0..0xFFFF_FFFFL) { "transferId 超出 u32" }
+        val end = minOf(payload.size, offset + MAX_CHUNK_DATA)
+        val part = payload.copyOfRange(offset, end)
+        val writer = LittleEndianWriter(HEADER_SIZE + part.size)
+        writer.u8(kind.code)
+        writer.u8(if (end == payload.size) FLAG_LAST else 0)
+        writer.u16(0)
+        writer.u32(transferId)
+        writer.u32(payload.size.toLong())
+        writer.bytes(part)
+        return writer.toByteArray()
     }
 
     /** 解码一块；头不完整、数据超过块上限或总长超过对象上限时返回 null。 */
@@ -83,6 +98,29 @@ object AuxCodec {
     }
 }
 
+/** 剪贴板对象 [transferId] 到现在收到了 [received] 字节：`u32 transferId, u32 received`。 */
+class AuxReceipt(
+    val transferId: Long,
+    val received: Long,
+) {
+    fun encode(): ByteArray =
+        LittleEndianWriter(SIZE)
+            .apply {
+                u32(transferId)
+                u32(received)
+            }.toByteArray()
+
+    companion object {
+        private const val SIZE = 8
+
+        fun decode(bytes: ByteArray): AuxReceipt? {
+            if (bytes.size < SIZE) return null
+            val reader = LittleEndianReader(bytes)
+            return AuxReceipt(reader.u32(), reader.u32())
+        }
+    }
+}
+
 /** 拼好的一个对象：[kind] 保留原始数值；光标形状的 [transferId] 就是它的 shapeId（docs/03 §9.4）。 */
 class AuxObject(
     val kind: Int,
@@ -91,7 +129,7 @@ class AuxObject(
 )
 
 /**
- * 把块拼回对象。通道可靠有序，同一时间只有一个对象在传：transferId 变了就丢弃未完成的旧对象重新开始；
+ * 把一个槽里的块拼回对象。通道可靠有序，同一个槽同一时间只有一个对象在传：transferId 变了就丢弃未完成的旧对象重新开始；
  * 总长前后不一致、累计超过总长或超过 [maxObjectSize]、最后一块到达时长度不对，整个对象丢弃。
  * 不是线程安全的：在一个线程（或一个协程）里使用。
  */

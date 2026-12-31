@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.util.Collections
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -214,6 +215,63 @@ class PeerLinkTest {
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
             // 会话结束时抬起仍按着的按钮（左键还按着）。
             assertTrue("releaseAll" in injector.events)
+        }
+
+    /** 图片剪贴板（ADR-043）在真实的连接上走一遍：双向、内容一字不差、不弹回，发图片时键盘照常。 */
+    @Test
+    fun clipboardImagesCrossTheRealLink() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            val requested = setOf(SessionPermission.CONTROL_INPUT, SessionPermission.CLIPBOARD)
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, requested)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val injector = RecordingInjector()
+            val here = PictureClipboard()
+            val there = PictureClipboard()
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    injector,
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                    clipboard = there,
+                    cursorReader = FakeCursorReader(),
+                )
+            val controllerLink =
+                PeerLink(
+                    session,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    local = LocalCapabilities(DevicePlatform.WINDOWS, cursor = CursorDrawing.ALWAYS),
+                    clipboard = here,
+                )
+            withTimeout(15_000) { controllerLink.state.first { it is LinkState.Connected } }
+            withTimeout(15_000) { controllerLink.remoteCursor.first { it?.shape != null } }
+
+            val sent = PictureClipboard.picture(6_000_000, seed = 1)
+            here.copy(sent)
+            withTimeout(10_000) { while (!here.wasRead) delay(5) }
+            val input = assertNotNull(controllerLink.input)
+            input.key(usage = 0x04, pressed = true, repeat = false, modifiers = 0)
+            input.key(usage = 0x04, pressed = false, repeat = false, modifiers = 0)
+            withTimeout(2_000) { while (injector.events.count { it.startsWith("key") } < 2) delay(5) }
+            withTimeout(20_000) { while (there.written.isEmpty()) delay(20) }
+            assertTrue(there.written.single() == sent, "图片一字不差")
+
+            val back = PictureClipboard.picture(900_000, seed = 2)
+            there.copy(back)
+            withTimeout(20_000) { while (here.written.isEmpty()) delay(20) }
+            assertTrue(here.written.single() == back)
+            delay(1_200) // 再等两轮轮询，确认没有回弹
+            assertEquals(1 to 1, here.written.size to there.written.size)
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
     @Test
@@ -483,6 +541,50 @@ class PeerLinkTest {
         override fun writeText(text: String) {
             written += text
             current = text
+        }
+    }
+
+    /** 放得下图片的内存剪贴板。 */
+    private class PictureClipboard : ClipboardAccess {
+        val written: MutableList<ClipboardContent> = Collections.synchronizedList(mutableListOf())
+
+        @Volatile var wasRead = false
+
+        @Volatile private var current: ClipboardContent? = null
+
+        @Volatile private var changes = 1L
+
+        override val acceptsImages get() = true
+
+        override fun changeCount() = changes
+
+        override fun readText(): String? = null
+
+        override fun writeText(text: String) = Unit
+
+        override fun read() = current?.also { wasRead = true }
+
+        override fun write(content: ClipboardContent) {
+            written += content
+            copy(content)
+        }
+
+        fun copy(content: ClipboardContent) {
+            current = content
+            changes += 1
+        }
+
+        companion object {
+            /** 只有文件头是真的，其余是噪点。 */
+            fun picture(
+                size: Int,
+                seed: Int,
+            ): ClipboardContent {
+                val head =
+                    byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52) +
+                        byteArrayOf(0, 0, 0x0F, 0, 0, 0, 0x08, 0x70) // 3840 × 2160
+                return ClipboardContent.ofImage(head + Random(seed).nextBytes(size - head.size))!!
+            }
         }
     }
 

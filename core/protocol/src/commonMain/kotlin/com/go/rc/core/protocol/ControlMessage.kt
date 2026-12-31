@@ -31,6 +31,11 @@ sealed interface ControlMessage {
         val switchesLink: Boolean = false,
         /** 能经 `gorc-file` 收发文件（ADR-041）：会话授予了 file 权限，本机也支持。旧版本没有这个字段。 */
         val files: Boolean = false,
+        /**
+         * 能把对方复制的图片写进本机剪贴板（ADR-043），也表示会逐块确认收到的剪贴板内容、接受光标形状插在中间（docs/03 §9.4）。
+         * 会话授予了 clipboard 才会是 true；旧版本没有这个字段。
+         */
+        val clipboardImages: Boolean = false,
     ) : ControlMessage
 
     /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */

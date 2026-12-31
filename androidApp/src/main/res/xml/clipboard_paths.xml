@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只开放收到的剪贴板图片（AndroidClipboard），别的缓存不在内。 -->
+<paths>
+    <cache-path name="clipboard" path="clipboard/" />
+</paths>
