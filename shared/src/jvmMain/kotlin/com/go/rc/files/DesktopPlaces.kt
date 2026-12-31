@@ -11,9 +11,17 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-/** 桌面端的 [DiskFiles]。 */
-fun desktopFiles(platform: DevicePlatform = desktopPlatform()): DiskFiles =
-    DiskFiles(platform, findTrash = { desktopTrash(platform) }, findPlaces = { desktopPlaces(platform) })
+/** 桌面端的 [DiskFiles]；经剪贴板收到的放在 [clipboard] 里，为 null 时不能复制粘贴文件。 */
+fun desktopFiles(
+    platform: DevicePlatform = desktopPlatform(),
+    clipboard: ClipboardStaging? = null,
+): DiskFiles =
+    DiskFiles(
+        platform,
+        findTrash = { desktopTrash(platform) },
+        newClipboardFolder = clipboard?.let { { it.newFolder() } },
+        findPlaces = { desktopPlaces(platform) },
+    )
 
 internal fun desktopPlatform(): DevicePlatform {
     val os = System.getProperty("os.name").orEmpty().lowercase()

@@ -109,8 +109,13 @@ internal class OhosClipboard(
         bridge.post { call("writeClipboard", text.nApiValue()) }
     }
 
-    override fun write(content: ClipboardContent) {
+    override fun write(content: ClipboardContent): Boolean {
         when (content) {
+            // 只有桌面系统之间才复制粘贴文件（ADR-044）。
+            is ClipboardContent.Files -> {
+                return false
+            }
+
             is ClipboardContent.Text -> {
                 writeText(content.text)
             }
@@ -119,11 +124,12 @@ internal class OhosClipboard(
                 try {
                     SystemFileSystem.sink(image).buffered().use { it.write(content.bytes) }
                 } catch (_: IOException) {
-                    return
+                    return false
                 }
                 bridge.post { call("writeClipboardImage", image.toString().nApiValue()) }
             }
         }
+        return true
     }
 }
 

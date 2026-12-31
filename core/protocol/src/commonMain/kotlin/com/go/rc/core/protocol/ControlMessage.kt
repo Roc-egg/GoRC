@@ -36,6 +36,24 @@ sealed interface ControlMessage {
          * 会话授予了 clipboard 才会是 true；旧版本没有这个字段。
          */
         val clipboardImages: Boolean = false,
+        /** 能经剪贴板收发文件（ADR-044）：会话同时授予了 clipboard 与 file，本机也支持。旧版本没有这个字段。 */
+        val clipboardFiles: Boolean = false,
+    ) : ControlMessage
+
+    /**
+     * 被控端：剪贴板变成了不经 `gorc-aux` 同步的内容（docs/03 §9.2）。[items] 为 0 表示不是文件：主控端只用知道对方的剪贴板
+     * 比本机的新。只发给声明了 `clipboardFiles` 的主控端。
+     */
+    @Serializable
+    @SerialName("clipboard-files")
+    data class ClipboardFiles(
+        /** 这次复制的编号，取的时候带上（`fetch` 的 clipboard）。 */
+        val copy: Long,
+        val items: Int,
+        /** 第一项的名字，只供显示。 */
+        val name: String = "",
+        /** 总大小；文件太多、来不及算时为 null。 */
+        val bytes: Long? = null,
     ) : ControlMessage
 
     /** 主控端切换画质档位、帧率上限或编码偏好；[maxFps] 为 0 表示跟随被控端屏幕。 */

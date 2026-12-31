@@ -151,6 +151,7 @@ internal fun FilesPage(
         state.transfers.transfers
             .collectAsState()
             .value
+            .listed()
             .current() != null
     // 接住漏过来的触摸，不能点到下面的远程画面。
     BoxWithConstraints(
@@ -221,7 +222,8 @@ private fun DualPanes(
     modifier: Modifier,
 ) {
     val drag = remember(state) { FileDrag() }
-    val rows by state.transfers.transfers.collectAsState()
+    val transfers by state.transfers.transfers.collectAsState()
+    val rows = transfers.listed()
     val granted by state.host.granted.collectAsState()
     val onDropped: (FilePaneState, List<String>) -> Unit = { from, names ->
         if (from === state.local) {
@@ -389,7 +391,8 @@ private fun SinglePane(
 ) {
     var local by remember { mutableStateOf(false) }
     var showTransfers by remember { mutableStateOf(false) }
-    val rows by state.transfers.transfers.collectAsState()
+    val transfers by state.transfers.transfers.collectAsState()
+    val rows = transfers.listed()
     val granted by state.host.granted.collectAsState()
     val pane = if (local) state.local else state.remote
     // 传输列表清空了就回到文件。

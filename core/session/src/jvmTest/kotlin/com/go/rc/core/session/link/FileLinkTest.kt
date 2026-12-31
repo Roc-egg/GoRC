@@ -26,7 +26,7 @@ class FileLinkTest {
     fun largeFileSurvivesAReconnectWithoutStarvingTheSession() =
         realTimeHandshakeTest { env ->
             val engine = rtcEngine() ?: return@realTimeHandshakeTest
-            val requested = setOf(SessionPermission.CONTROL_INPUT, SessionPermission.FILE_TRANSFER)
+            val requested = setOf(SessionPermission.VIEW_SCREEN, SessionPermission.CONTROL_INPUT, SessionPermission.FILE_TRANSFER)
             val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, requested)).session
             val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
             val sink = HashingStore()

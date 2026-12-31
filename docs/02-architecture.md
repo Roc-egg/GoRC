@@ -158,6 +158,7 @@ GoRC/
   - AWT 在 macOS 上总是先把按键交给系统输入法，`enableInputMethods(false)` 只是不理会结果，中文输入法照样弹出候选条；画面取得焦点时，引擎让 AWT 视图的 `inputContext` 返回 nil（`input_method_macos.mm`）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本与图片，会话层每 500 ms 问一次引擎的 `gorc_clipboard_change_count`，变了才读，经 `gorc-aux` 同步（docs/03 §9.4、ADR-043）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
+- 剪贴板里的文件（ADR-044）：会话层的 `ClipboardFiles` 决定粘贴的按键要不要拦下、什么时候替用户按；传输借用 `FileTransfers`，收到的放在缓存目录的 `clipboard-files/` 里，由 `ClipboardStaging` 清理。读用 AWT；写在 macOS 上由引擎的 `gorc_clipboard_set_files` 完成——AWT 写的是以 0 分隔的路径，访达不认。
 - 文件（ADR-041）：`DiskFiles` 读写磁盘，`DesktopPlaces` 找常用文件夹与磁盘——Windows 的桌面、文档常被 OneDrive 挪走，经 PowerShell 问系统（只问一次）；Linux 读 `user-dirs.dirs`；断开的网络磁盘问容量会卡很久，两秒没有答复就不显示容量。从系统文件管理器拖入在 `DesktopFilesHost`。
 - 控制窗口与文件窗口（ADR-042）：共享代码的 `OpenSessions` 记着开了哪些会话、在哪个窗口的哪个标签，`sessionWindows()` 每次给出现在该开着的窗口，经 `AppWindows` 交给宿主的 `DesktopWindows`。
   - 窗口在 `application {}` 这一层打开，与主窗口并列，不放在主窗口的界面里：主窗口收起后它里面的界面每秒只推进约 4 次（ADR-038）。

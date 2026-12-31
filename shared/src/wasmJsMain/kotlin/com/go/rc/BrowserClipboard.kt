@@ -19,11 +19,22 @@ class BrowserClipboard : ClipboardAccess {
 
     override fun writeText(text: String) = jsWriteClipboard(text)
 
-    override fun write(content: ClipboardContent) {
+    override fun write(content: ClipboardContent): Boolean {
         when (content) {
-            is ClipboardContent.Text -> writeText(content.text)
-            is ClipboardContent.Image -> jsWriteImage(content.bytes.toUint8Array(), content.header.format == ImageFormat.PNG)
+            // 只有桌面系统之间才复制粘贴文件（ADR-044）。
+            is ClipboardContent.Files -> {
+                return false
+            }
+
+            is ClipboardContent.Text -> {
+                writeText(content.text)
+            }
+
+            is ClipboardContent.Image -> {
+                jsWriteImage(content.bytes.toUint8Array(), content.header.format == ImageFormat.PNG)
+            }
         }
+        return true
     }
 }
 

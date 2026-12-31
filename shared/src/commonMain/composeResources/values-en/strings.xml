@@ -457,4 +457,17 @@
     <string name="files_problem_interrupted">Connection lost, or the other device didn’t answer</string>
     <string name="files_peer_taking">Taking %1$s · %2$s</string>
     <string name="files_peer_putting">Adding %1$s · %2$s</string>
+    <string name="clipboard_sending">Copying to their clipboard</string>
+    <string name="clipboard_pasted">Pasted on their computer</string>
+    <string name="clipboard_placed">Ready. Press paste again</string>
+    <string name="clipboard_placed_hint">Not pasted automatically: you clicked elsewhere meanwhile</string>
+    <string name="clipboard_count">%1$s files</string>
+    <string name="clipboard_offered">They copied a file</string>
+    <string name="clipboard_offered_many">They copied %1$s files</string>
+    <string name="clipboard_fetch">Get it here</string>
+    <string name="clipboard_fetching">Copying to this computer</string>
+    <string name="clipboard_fetched">On this computer’s clipboard</string>
+    <string name="clipboard_fetched_hint">Paste it in any folder here</string>
+    <string name="clipboard_send_failed">Couldn’t copy to their clipboard</string>
+    <string name="clipboard_fetch_failed">Couldn’t copy to this computer</string>
 </resources>

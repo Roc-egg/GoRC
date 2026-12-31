@@ -736,6 +736,12 @@ GORC_API int gorc_session_unlock(const char *password_utf8);
  */
 GORC_API int gorc_clipboard_change_count(int64_t *out);
 
+/**
+ * 把 count 个文件或文件夹（UTF-8 的完整路径）放进剪贴板，替换原来的内容；系统的文件管理器可以直接粘贴（ADR-044）。
+ * 只有 macOS 需要由引擎来写，其他平台返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_clipboard_set_files(const char *const *paths, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

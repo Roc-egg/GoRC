@@ -70,6 +70,21 @@ interface FileStore : FileBrowser {
         into: String,
         totalBytes: Long,
     ): FileInbox
+
+    /** 经剪贴板收发时的读写（ADR-044）；不是桌面系统时为 null。 */
+    val clipboard: ClipboardStore? get() = null
+}
+
+/** 剪贴板里的文件不在同一个文件夹里也能一起发，收到的放在应用自己的临时文件夹。 */
+interface ClipboardStore {
+    /** 与 [FileStore.open] 相同，[paths] 为完整路径。 */
+    suspend fun open(paths: List<String>): List<OutgoingFile>
+
+    /** 与 [FileStore.receive] 相同，放在哪里由实现决定、以后由它清理。 */
+    suspend fun receive(totalBytes: Long): FileInbox
+
+    /** 这些一共多大，只供显示；文件太多、一时算不完时为 null。 */
+    suspend fun measure(paths: List<String>): Long?
 }
 
 /** 正在接收的一批文件：先写进临时位置，收齐一项才放到用户看得见的地方。 */

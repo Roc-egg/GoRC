@@ -39,6 +39,7 @@ enum class InputStatus {
 @OptIn(ExperimentalAtomicApi::class)
 class InputSender internal constructor(
     peer: RtcPeer,
+    private val guard: PasteGuard? = null,
 ) {
     private val input: RtcDataChannel = peer.openChannel(DataChannelSpec.INPUT)
     private val pointer: RtcDataChannel = peer.openChannel(DataChannelSpec.POINTER)
@@ -79,6 +80,7 @@ class InputSender internal constructor(
         y: Int,
     ) {
         noteHeld(-button.mask, pressed)
+        if (pressed) guard?.onOtherAction()
         input.send(encode(inputSequence, RealtimeEvent.PointerButtonChange(button, pressed, x, y)))
     }
 
@@ -99,13 +101,37 @@ class InputSender internal constructor(
         repeat: Boolean,
         modifiers: Int,
     ) {
+        // 粘贴本机复制的文件（ADR-044）：先传过去，传完再替用户按。
+        if (guard?.onKey(usage, pressed, modifiers) == true) return
+        sendKey(usage, pressed, repeat, modifiers)
+    }
+
+    private fun sendKey(
+        usage: Int,
+        pressed: Boolean,
+        repeat: Boolean,
+        modifiers: Int,
+    ) {
         noteHeld(usage, pressed)
         input.send(encode(inputSequence, RealtimeEvent.Key(usage, pressed, repeat, modifiers)))
+    }
+
+    /** 替用户按一次粘贴。用户可能还按着那个修饰键；按着别的键时意思就变了，不按，返回 false。 */
+    internal fun paste(shortcut: PasteShortcut): Boolean {
+        val held = PasteShortcut.modifiersOf(held.load())
+        if (held != 0 && !shortcut.isHeldAlone(held)) return false
+        val modifiers = if (held == 0) shortcut.mask else held
+        if (held == 0) sendKey(shortcut.modifier, pressed = true, repeat = false, modifiers)
+        sendKey(PasteShortcut.KEY_V, pressed = true, repeat = false, modifiers)
+        sendKey(PasteShortcut.KEY_V, pressed = false, repeat = false, modifiers)
+        if (held == 0) sendKey(shortcut.modifier, pressed = false, repeat = false, modifiers = 0)
+        return true
     }
 
     /** 输入法上屏的文字；超过单帧上限时按字符边界拆成多帧。 */
     fun text(text: String) {
         noteInput()
+        guard?.onOtherAction()
         for (part in splitUtf8(text, RealtimeEvent.MAX_TEXT_BYTES)) {
             input.send(encode(inputSequence, RealtimeEvent.Text(part)))
         }

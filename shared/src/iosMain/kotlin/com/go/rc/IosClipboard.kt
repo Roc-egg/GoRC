@@ -45,8 +45,13 @@ class IosClipboard(
         pasteboard.string = text
     }
 
-    override fun write(content: ClipboardContent) {
+    override fun write(content: ClipboardContent): Boolean {
         when (content) {
+            // 只有桌面系统之间才复制粘贴文件（ADR-044）。
+            is ClipboardContent.Files -> {
+                return false
+            }
+
             is ClipboardContent.Text -> {
                 writeText(content.text)
             }
@@ -59,6 +64,7 @@ class IosClipboard(
                 )
             }
         }
+        return true
     }
 
     private fun data(type: String): ClipboardContent.Image? =

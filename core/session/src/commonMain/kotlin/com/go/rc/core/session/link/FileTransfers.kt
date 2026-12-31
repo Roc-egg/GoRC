@@ -64,6 +64,8 @@ data class FileTransfer(
     val reason: FileProblem? = null,
     /** 收到的第一项放在了哪里，供界面打开。 */
     val location: String? = null,
+    /** 经剪贴板传的（ADR-044）：主控端自己的编号，认得出是哪一次；被控端总是 0。不是经剪贴板传的为 null。 */
+    val clipboard: Long? = null,
 ) {
     val finished: Boolean get() = state == FileTransferState.DONE || state == FileTransferState.STOPPED
 }
@@ -122,6 +124,9 @@ class FileTransfers internal constructor(
     private val store: FileStore,
     private val controller: Boolean,
 ) : RemoteFiles {
+    /** 与剪贴板的衔接（ADR-044）；没有授予剪贴板、或不是桌面系统时为 null，此时不收放进剪贴板的，也不给取。 */
+    internal var clipboard: ClipboardLink? = null
+
     private val log = Logger("file")
     private val events = Channel<Event>(Channel.UNLIMITED)
     private val queuedBytes = AtomicLong(0)
@@ -181,6 +186,20 @@ class FileTransfers internal constructor(
         names: List<String>,
         into: String,
     ) = begin(Request(incoming = true, path, names, into))
+
+    /** 把本机的 [paths] 放进对方的剪贴板；[tag] 记在 [FileTransfer.clipboard] 里。 */
+    internal fun sendToClipboard(
+        paths: List<String>,
+        tag: Long,
+    ) = begin(Request(incoming = false, path = "", paths.map(::baseName), into = null, clipboard = ClipboardRequest(tag, paths = paths)))
+
+    /** 把对方第 [copy] 次复制的文件放进本机的剪贴板；[name]、[items] 是对方说的，只供显示。 */
+    internal fun fetchCopied(
+        copy: Long,
+        name: String,
+        items: Int,
+        tag: Long,
+    ) = begin(Request(incoming = true, path = "", listOf(name), into = null, clipboard = ClipboardRequest(tag, copy = copy, items = items)))
 
     private fun begin(request: Request) {
         check(controller) { "只有主控端能发起" }
@@ -386,8 +405,7 @@ class FileTransfers internal constructor(
         if (controller) {
             for ((id, problem) in ended) post(ending(id, problem))
             for (id in fetching) {
-                val request = requests.getValue(id)
-                post(FileMessage.Fetch(id, request.path, request.names))
+                post(requests.getValue(id).toFetch(id))
             }
             // 断线期间可能暂停过，也可能又继续了，两种都要说。
             for (row in mutableTransfers.value) if (!row.finished) post(FileMessage.Pause(row.id, row.id in paused))
@@ -409,12 +427,16 @@ class FileTransfers internal constructor(
         val id = allocateId()
         requests[id] = request
         val name = SafePath.segments(request.names.first()).first()
-        mutableTransfers.update { it + FileTransfer(id, request.incoming, name, request.names.size, request.into) }
+        val items = request.clipboard?.items ?: request.names.size
+        mutableTransfers.update { it + FileTransfer(id, request.incoming, name, items, request.into, clipboard = request.clipboard?.tag) }
         if (!request.incoming) {
-            prepare(id, request.path, request.names, request.into)
+            val paths = request.clipboard?.paths
+            prepare(id, request.names.size, request.into, toClipboard = paths != null) {
+                if (paths == null) store.open(request.path, request.names) else clipboardStore().open(paths)
+            }
             return
         }
-        val message = FileMessage.Fetch(id, request.path, request.names)
+        val message = request.toFetch(id)
         if (FileProtocol.encode(message).encodeToByteArray().size > FileProtocol.MAX_TEXT_BYTES) {
             finish(id, FileProblem.TOO_MANY)
             return
@@ -424,20 +446,27 @@ class FileTransfers internal constructor(
         post(message)
     }
 
-    /** 展开清单要走遍整个文件夹，另开协程做。 */
+    private fun Request.toFetch(id: Long) =
+        if (clipboard == null) FileMessage.Fetch(id, path, names) else FileMessage.Fetch(id, path = "", emptyList(), clipboard.copy)
+
+    private fun clipboardStore() = store.clipboard ?: throw FileStoreException(FileProblem.INVALID)
+
+    /** [open] 展开清单要走遍整个文件夹，另开协程做。 */
     private fun prepare(
         id: Long,
-        path: String,
-        names: List<String>,
+        items: Int,
         into: String?,
+        toClipboard: Boolean = false,
+        urgent: Boolean = toClipboard,
+        open: suspend () -> List<OutgoingFile>,
     ) {
         preparing[id] =
             tasks.launch {
                 val result =
                     attempt(FileProblem.READ_FAILED) {
-                        val files = store.open(path, names)
+                        val files = open()
                         if (files.isEmpty()) throw FileStoreException(FileProblem.NOT_FOUND)
-                        val batch = OutgoingBatch(id, files, names.size, into)
+                        val batch = OutgoingBatch(id, files, items, into, toClipboard)
                         if (!FileProtocol.isAcceptable(batch.offer)) {
                             batch.close()
                             throw FileStoreException(FileProblem.TOO_MANY)
@@ -445,7 +474,7 @@ class FileTransfers internal constructor(
                         batch
                     }
                 // 会话已经结束、没有人来取时也要清掉。
-                if (events.trySend(Event.Prepared(id, result)).isFailure) withContext(NonCancellable) { result.value?.close() }
+                if (events.trySend(Event.Prepared(id, result, urgent)).isFailure) withContext(NonCancellable) { result.value?.close() }
             }
     }
 
@@ -462,7 +491,13 @@ class FileTransfers internal constructor(
             }
 
             else -> {
-                outgoing.addLast(batch)
+                if (event.urgent) {
+                    // 用户正等着粘贴：先传这一批，正在传的让一让。
+                    current()?.let { waiting -> show(waiting.id) { copy(state = FileTransferState.WAITING, bytesPerSecond = 0) } }
+                    outgoing.addFirst(batch)
+                } else {
+                    outgoing.addLast(batch)
+                }
                 show(event.id) { copy(fileCount = batch.offer.files, totalBytes = batch.offer.bytes - batch.offer.manifest) }
                 log.i { "发送 ${batch.offer.files} 个文件，共 ${batch.offer.bytes} 字节" }
                 advance()
@@ -493,7 +528,7 @@ class FileTransfers internal constructor(
                 doneBytes = if (problem == null) totalBytes else doneBytes,
                 bytesPerSecond = 0,
                 reason = problem,
-                location = received?.location,
+                location = received?.published?.firstOrNull(),
             )
         }
     }
@@ -545,7 +580,13 @@ class FileTransfers internal constructor(
     private fun advance() {
         val batch = current() ?: return
         if (!batch.offered) batch.offered = post(batch.offer)
-        if (batch.accepted) show(batch.id) { copy(state = FileTransferState.ACTIVE) }
+        if (batch.accepted) {
+            // 被插队过的接着传：等的那段时间不算进速度。
+            show(batch.id) {
+                if (state != FileTransferState.ACTIVE) batch.meter.restart(batch.acked, nowMicros())
+                copy(state = FileTransferState.ACTIVE)
+            }
+        }
     }
 
     /** 能发就发一块，返回是否发了。 */
@@ -601,7 +642,7 @@ class FileTransfers internal constructor(
                 post(ending(id, ended[id]))
             }
 
-            message.names.isEmpty() -> {
+            message.clipboard == null && message.names.isEmpty() -> {
                 post(FileMessage.Cancel(id, FileProblem.INVALID.code))
             }
 
@@ -609,10 +650,22 @@ class FileTransfers internal constructor(
                 post(FileMessage.Cancel(id, FileProblem.BUSY.code))
             }
 
+            message.clipboard != null -> {
+                // 只给自己公布过的那一次；之后又复制了别的就不给了。
+                val paths = message.clipboard?.let { clipboard?.copied(it) }
+                if (paths == null) {
+                    post(FileMessage.Cancel(id, FileProblem.NOT_FOUND.code))
+                    return
+                }
+                val row = FileTransfer(id, incoming = false, baseName(paths.first()), paths.size, into = null, clipboard = 0)
+                mutableTransfers.update { it + row }
+                prepare(id, paths.size, into = null, urgent = true) { clipboardStore().open(paths) }
+            }
+
             else -> {
                 val name = SafePath.segments(message.names.first()).first()
                 mutableTransfers.update { it + FileTransfer(id, incoming = false, name, message.names.size, into = null) }
-                prepare(id, message.path, message.names, into = null)
+                prepare(id, message.names.size, into = null) { store.open(message.path, message.names) }
             }
         }
     }
@@ -652,19 +705,26 @@ class FileTransfers internal constructor(
     private suspend fun startReceiving(offer: FileMessage.Offer) {
         val request = requests[offer.id]
         val into = if (controller) request?.into else offer.into
-        if (into == null) {
+        val toClipboard = if (controller) request?.clipboard != null else offer.clipboard
+        if (if (toClipboard) store.clipboard == null || clipboard == null else into == null) {
             refuse(offer.id, FileProblem.INVALID)
             return
         }
         val content = offer.bytes - offer.manifest
         if (!controller) {
             val name = SafePath.segments(offer.name).first()
-            mutableTransfers.update { it + FileTransfer(offer.id, incoming = true, name, offer.items, into) }
+            val row = FileTransfer(offer.id, incoming = true, name, offer.items, into, clipboard = if (toClipboard) 0 else null)
+            mutableTransfers.update { it + row }
         }
         show(offer.id) { copy(fileCount = offer.files, totalBytes = content) }
         log.i { "接收 ${offer.files} 个文件，共 $content 字节" }
-        val inbox = guarded(offer.id, FileProblem.WRITE_FAILED) { store.receive(into, content) } ?: return
-        val batch = IncomingBatch(offer, inbox, request?.names?.mapTo(mutableSetOf()) { SafePath.segments(it).first() })
+        val inbox =
+            guarded(offer.id, FileProblem.WRITE_FAILED) {
+                if (toClipboard) clipboardStore().receive(content) else store.receive(into.orEmpty(), content)
+            } ?: return
+        // 从对方剪贴板取的不知道会有哪些名字；放在单独的临时文件夹里，也混不到用户的文件中间去。
+        val wanted = request?.takeIf { !toClipboard }?.names?.mapTo(mutableSetOf()) { SafePath.segments(it).first() }
+        val batch = IncomingBatch(offer, inbox, wanted, toClipboard)
         incoming[offer.id] = batch
         accept(batch)
     }
@@ -692,6 +752,12 @@ class FileTransfers internal constructor(
         }
         guarded(offer.id, FileProblem.WRITE_FAILED) { batch.write(chunk.data) } ?: return
         if (batch.complete) {
+            if (batch.toClipboard) {
+                // 写进剪贴板以后才算完：主控端一收到就会替用户按粘贴。
+                guarded(offer.id, FileProblem.WRITE_FAILED) {
+                    if (clipboard?.place(batch.published) != true) throw FileStoreException(FileProblem.BUSY)
+                } ?: return
+            }
             post(FileMessage.Done(offer.id))
             finish(offer.id, null)
             return
@@ -997,7 +1063,16 @@ class FileTransfers internal constructor(
         val incoming: Boolean,
         val path: String,
         val names: List<String>,
-        val into: String,
+        val into: String?,
+        val clipboard: ClipboardRequest? = null,
+    )
+
+    /** 经剪贴板传的（ADR-044）：发送时为 [paths]，取回时为对方的第 [copy] 次复制。 */
+    private class ClipboardRequest(
+        val tag: Long,
+        val paths: List<String>? = null,
+        val copy: Long? = null,
+        val items: Int = paths?.size ?: 1,
     )
 
     /** 一次浏览请求；[entries] 攒着已经收到的各页。 */
@@ -1046,6 +1121,8 @@ class FileTransfers internal constructor(
         class Prepared(
             val id: Long,
             val result: Attempt<OutgoingBatch>,
+            /** 排在别的前面。 */
+            val urgent: Boolean,
         ) : Event
 
         class SetPaused(

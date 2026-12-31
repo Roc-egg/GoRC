@@ -114,6 +114,8 @@ sealed interface FileMessage {
         override val id: Long,
         val path: String,
         val names: List<String>,
+        /** 不为 null 时取被控端那一次复制的文件（ADR-044），不看 [path] 与 [names]。 */
+        val clipboard: Long? = null,
     ) : FileMessage
 
     /** 发送方：清单与内容都准备好了。换了连接后用同一个 [id] 再发一次表示续传。 */
@@ -132,6 +134,8 @@ sealed interface FileMessage {
         val manifest: Int,
         /** 放进接收方的哪个文件夹；只有主控端能指定。 */
         val into: String? = null,
+        /** 放进被控端的剪贴板（ADR-044），不看 [into]；写进剪贴板以后才算收完。 */
+        val clipboard: Boolean = false,
     ) : FileMessage
 
     /** 接收方：准备好了，从 [offset] 开始发。 */

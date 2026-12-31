@@ -16,6 +16,7 @@ internal class OutgoingBatch(
     private val files: List<OutgoingFile>,
     items: Int,
     into: String?,
+    clipboard: Boolean = false,
 ) {
     private val manifest = FileProtocol.encodeManifest(files.map { FileEntry(it.path, it.size, it.modified, it.isFolder) })
     val offer =
@@ -27,6 +28,7 @@ internal class OutgoingBatch(
             bytes = manifest.size + files.sumOf { it.size },
             manifest = manifest.size,
             into = into,
+            clipboard = clipboard,
         )
 
     /** 已经把清单告诉对方；换了连接要再说一次。 */
@@ -112,6 +114,8 @@ internal class IncomingBatch(
     val offer: FileMessage.Offer,
     private val inbox: FileInbox,
     private val wanted: Set<String>?,
+    /** 收齐后放进剪贴板（ADR-044）。 */
+    val toClipboard: Boolean = false,
 ) {
     var received = 0L
         private set
@@ -120,9 +124,8 @@ internal class IncomingBatch(
     /** 这条连接上已经在收；界面据此从“等待”变成“正在传”。 */
     var active = false
 
-    /** 收到的第一项放在了哪里。 */
-    var location: String? = null
-        private set
+    /** 收到的各项放在了哪里。 */
+    val published = mutableListOf<String>()
     val meter = SpeedMeter()
 
     private val manifest = mutableListOf<ByteArray>()
@@ -189,7 +192,7 @@ internal class IncomingBatch(
         inFile = 0
         val rest = pending.getValue(root) - 1
         pending[root] = rest
-        if (rest == 0) inbox.publish(root).let { if (location == null) location = it }
+        if (rest == 0) published += inbox.publish(root)
     }
 
     suspend fun close() {

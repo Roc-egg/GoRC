@@ -58,6 +58,7 @@ import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.InputObstacle
+import com.go.rc.core.session.link.ClipboardCard
 import com.go.rc.core.session.link.InputSender
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.core.session.link.PeerLink
@@ -75,6 +76,7 @@ import com.go.rc.ui.components.Tag
 import com.go.rc.ui.components.label
 import com.go.rc.ui.files.FilesPage
 import com.go.rc.ui.files.current
+import com.go.rc.ui.files.listed
 import com.go.rc.ui.session.FilesEffects
 import com.go.rc.ui.session.RemoteSession
 import com.go.rc.ui.session.filesDevices
@@ -210,7 +212,12 @@ internal fun RemoteScreen(
     // 文件传输：对方授予了、两边都支持时才有入口。界面关掉后照样在传，再打开时还在原来的文件夹。
     val files = session.files
     val filesAvailable by (files?.transfers?.available ?: NoFiles).collectAsState()
-    val transferring by remember(files) { files?.transfers?.transfers?.map { it.current() != null } ?: flowOf(false) }.collectAsState(false)
+    val transferring by remember(files) {
+        files?.transfers?.transfers?.map { it.listed().current() != null } ?: flowOf(false)
+    }.collectAsState(false)
+    // 复制粘贴文件（ADR-044）进行到哪一步，只有电脑之间有。
+    val clipboardFiles = link?.clipboardFiles
+    val clipboardCard by (clipboardFiles?.card ?: NoClipboardCard).collectAsState()
     val showStats = session.showStats
     // 触屏主控（B8）：输入方式与软键盘。
     var touchMode by remember { mutableStateOf(TouchInputMode.TRACKPAD) }
@@ -394,6 +401,11 @@ internal fun RemoteScreen(
                             obstacleNotice?.let { PictureNotice(stringResource(it)) }
                             if (showStats) StatsOverlay(stats, remoteVideo, remoteStats, safetyNumber)
                         }
+                    }
+                }
+                clipboardCard?.let { card ->
+                    overlay?.Show(modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp), fullscreen = inFullscreen) {
+                        ClipboardCardView(card, onFetch = { clipboardFiles?.fetch() }, onCancel = { clipboardFiles?.cancel() })
                     }
                 }
             }
@@ -704,6 +716,7 @@ private val NoLink: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting
 private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(null)
 private val NoStreamStats: StateFlow<ControlMessage.StreamStats?> = MutableStateFlow(null)
 private val NoFiles: StateFlow<Boolean> = MutableStateFlow(false)
+private val NoClipboardCard: StateFlow<ClipboardCard?> = MutableStateFlow(null)
 private val NoObstacle: StateFlow<InputObstacle> = MutableStateFlow(InputObstacle.NONE)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)

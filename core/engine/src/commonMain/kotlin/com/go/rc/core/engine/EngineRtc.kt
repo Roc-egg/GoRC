@@ -48,6 +48,9 @@ interface EngineRtc {
 
     /** 系统剪贴板变过多少次（engine.h 的 `gorc_clipboard_change_count`，ADR-043），不读取内容；只有桌面说得出来。 */
     fun clipboardChangeCount(): Long? = null
+
+    /** 把文件放进系统剪贴板（engine.h 的 `gorc_clipboard_set_files`，ADR-044），返回有没有写成；只有 macOS 由引擎来写。 */
+    fun setClipboardFiles(paths: List<String>): Boolean = false
 }
 
 /** 自动解锁；失败抛 [EngineException]。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，引擎不保存。 */

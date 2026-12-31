@@ -241,6 +241,25 @@ class PeerLink(
             FileTransfers(it, controller = role == SessionRole.CONTROLLER)
         }
 
+    /** 经剪贴板收发文件（ADR-044）：要同时授予剪贴板与文件，本机也得是桌面系统。 */
+    private val copies: LocalCopies? =
+        fileStore?.clipboard?.takeIf { clipboardSync != null && files != null && clipboard?.acceptsFiles == true }?.let { store ->
+            clipboardSync?.let { LocalCopies(it, store) }
+        }
+
+    init {
+        files?.clipboard = copies
+    }
+
+    /** 主控端：复制粘贴文件；用不了时为 null。 */
+    val clipboardFiles: ClipboardFiles? =
+        files?.takeIf { copies != null && role == SessionRole.CONTROLLER }?.let {
+            ClipboardFiles(it, paste = { keys -> input?.paste(keys) == true }, secure.peer.platform)
+        }
+
+    /** 被控端：主控端要知道剪贴板里什么时候有了文件。 */
+    private var peerPastesFiles = false
+
     /** 主控端发 caps 时声明的光标绘制方式：桌面只在操控时用本机光标代替远端光标。 */
     private val drawsCursor =
         when (local.cursor) {
@@ -391,7 +410,7 @@ class PeerLink(
             }
         val aux = AuxLink(peer.openChannel(DataChannelSpec.AUX))
         val fileChannel: RtcDataChannel get() = peer.openChannel(DataChannelSpec.FILE)
-        val input: InputSender? = if (role == SessionRole.CONTROLLER && controlGranted) InputSender(peer) else null
+        val input: InputSender? = if (role == SessionRole.CONTROLLER && controlGranted) InputSender(peer, clipboardFiles?.guard) else null
         val cursorReceiver: CursorReceiver? =
             if (role == SessionRole.CONTROLLER) CursorReceiver(peer) { events.trySend(Event.CursorFrame(generation, it)) } else null
         val cursorTracker = RemoteCursorTracker()
@@ -453,7 +472,17 @@ class PeerLink(
                     secure.incoming.collect { events.send(Event.Remote(it)) }
                     events.send(Event.SessionEnded)
                 }
-                clipboardSync?.let { launch { it.watch(clipboardActive::load) { copied -> events.send(Event.LocalClipboard(copied)) } } }
+                clipboardSync?.let { sync ->
+                    launch {
+                        sync.watch(
+                            clipboardActive::load,
+                            // 会话前复制的文件也能粘贴过去：是用户自己按的粘贴，不是悄悄同步。
+                            onStart = { clipboardFiles?.onLocalCopy(it) },
+                            onLocal = { events.send(Event.LocalClipboard(it)) },
+                        )
+                    }
+                }
+                clipboardFiles?.let { launch { it.run() } }
                 files?.start(this)
                 files?.bind(connection.fileChannel, connection.generation)
                 when (role) {
@@ -589,7 +618,11 @@ class PeerLink(
             }
 
             is Event.LocalClipboard -> {
-                clipboardSync?.onLocal(event.content, connection.aux)
+                onLocalClipboard(event.content)
+            }
+
+            is Event.CopiedFiles -> {
+                if (connection.controlOpen) connection.control.send(event.message)
             }
 
             is Event.AuxChunk -> {
@@ -1092,6 +1125,7 @@ class PeerLink(
                         drawsCursor = drawsCursor,
                         files = files != null,
                         clipboardImages = clipboardImages,
+                        clipboardFiles = copies != null,
                     ),
                 )
                 current.control.send(ControlMessage.ClockPing(engine.clockMicros()))
@@ -1108,6 +1142,7 @@ class PeerLink(
                         switchesLink = !relayOnly,
                         files = files != null,
                         clipboardImages = clipboardImages,
+                        clipboardFiles = copies != null,
                     ),
                 )
                 if (!viewGranted) return
@@ -1156,11 +1191,13 @@ class PeerLink(
                 applyQuality()
                 if (message.drawsCursor && viewGranted) startCursor()
                 if (message.files) files?.onPeerReady()
+                peerPastesFiles = message.clipboardFiles
             }
 
             role == SessionRole.CONTROLLER && message is ControlMessage.Capabilities -> {
                 peerSwitchesLink = message.switchesLink
                 if (message.files) files?.onPeerReady()
+                if (message.clipboardFiles) clipboardFiles?.onPeerReady()
                 scheduleDirect()
             }
 
@@ -1183,6 +1220,11 @@ class PeerLink(
             role == SessionRole.CONTROLLED && message is ControlMessage.SetPrivacyScreen -> {
                 // 会改变对方屏幕上看得见什么，属于操控；只授予查看时不接受。
                 if (controlGranted) privacy?.request(message.on)
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.ClipboardFiles -> {
+                val name = message.name.filterNot { it.isISOControl() }.take(MAX_FILE_NAME)
+                clipboardFiles?.onRemoteCopy(message.copy(name = name, bytes = message.bytes?.takeIf { it >= 0 }))
             }
 
             role == SessionRole.CONTROLLER && message is ControlMessage.PrivacyState -> {
@@ -1234,6 +1276,14 @@ class PeerLink(
         log.i { "主控端本地绘制光标，开始发送光标位置" }
     }
 
+    private fun onLocalClipboard(content: ClipboardContent?) {
+        clipboardFiles?.onLocalCopy(content)
+        val synced = clipboardSync?.onLocal(content, connection.aux) == true
+        if (synced) copies?.forget()
+        if (synced || copies == null || !peerPastesFiles) return
+        loopScope?.launch { copies.describe(content as? ClipboardContent.Files)?.let { events.send(Event.CopiedFiles(it)) } }
+    }
+
     /** 收到的 gorc-aux 对象按类型分发：光标形状只有主控端处理；剪贴板只在授予时处理（没有 [clipboardSync] 就丢弃）。 */
     private fun onAuxObject(obj: AuxObject) {
         when (obj.kind) {
@@ -1243,6 +1293,7 @@ class PeerLink(
 
             AuxKind.CLIPBOARD_TEXT.code, AuxKind.CLIPBOARD_IMAGE.code -> {
                 clipboardSync?.onRemote(obj)
+                clipboardFiles?.onRemoteCopy(null)
             }
 
             AuxKind.CLIPBOARD_RECEIVED.code -> {
@@ -1540,7 +1591,12 @@ class PeerLink(
         data object NetworkTick : Event
 
         class LocalClipboard(
-            val content: ClipboardContent,
+            val content: ClipboardContent?,
+        ) : Event
+
+        /** 被控端：剪贴板里的文件算好了大小，可以告诉主控端。 */
+        class CopiedFiles(
+            val message: ControlMessage.ClipboardFiles,
         ) : Event
 
         data object CursorTick : Event
@@ -1586,6 +1642,9 @@ private const val PERMISSION_POLL_MILLIS = 2_000L
 /** 画质控制器的更新间隔（docs/04 §3.5）。 */
 private const val NETWORK_TICK_MILLIS = 200L
 private const val STREAM_STATS_MILLIS = 1_000L
+
+/** 对方复制的文件的名字只显示这么长。 */
+private const val MAX_FILE_NAME = 255
 
 /** 对方报告的编码器名称只显示这么长。 */
 private const val MAX_ENCODER_NAME = 64

@@ -274,6 +274,90 @@ class PeerLinkTest {
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }
 
+    /** 复制粘贴文件（ADR-044）在真实的连接上走一遍：本机复制、在画面里按粘贴；再从对方那里拿一份回来。 */
+    @Test
+    fun filesAreCopiedAndPastedAcrossTheRealLink() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            // 有 file 而没有 view 就是只传文件的会话（ADR-042）。
+            val requested =
+                setOf(
+                    SessionPermission.VIEW_SCREEN,
+                    SessionPermission.CONTROL_INPUT,
+                    SessionPermission.CLIPBOARD,
+                    SessionPermission.FILE_TRANSFER,
+                )
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, requested)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val injector = RecordingInjector()
+            val here = PictureClipboard()
+            val there = PictureClipboard()
+            val report = Random(3).nextBytes(3_000_000)
+            val hereStore = FileTransfersTest.MemoryStore().withClipboard().apply { put("报告.docx", report) }
+            val thereStore = FileTransfersTest.MemoryStore().withClipboard().apply { put("照片.jpg", report.copyOf(40_000)) }
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    injector,
+                    local = LocalCapabilities(DevicePlatform.WINDOWS),
+                    clipboard = there,
+                    cursorReader = FakeCursorReader(),
+                    fileStore = thereStore,
+                )
+            here.copy(ClipboardContent.Files(listOf("/桌面/报告.docx"))) // 会话前复制的也算
+            val controllerLink =
+                PeerLink(
+                    session,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                    clipboard = here,
+                    fileStore = hereStore,
+                )
+            assertNull(controlledLink.clipboardFiles, "只有主控端能发起")
+            val clipboard = assertNotNull(controllerLink.clipboardFiles)
+            val input = withTimeout(15_000) { controllerLink.remoteStats.first { it != null }.let { controllerLink.input } }!!
+            val paste = PasteShortcut(meta = session.peer.platform == DevicePlatform.MACOS)
+            input.key(paste.modifier, pressed = true, repeat = false, modifiers = paste.mask)
+            input.key(PasteShortcut.KEY_V, pressed = true, repeat = false, modifiers = paste.mask)
+            input.key(PasteShortcut.KEY_V, pressed = false, repeat = false, modifiers = paste.mask)
+            input.key(paste.modifier, pressed = false, repeat = false, modifiers = 0)
+            withTimeout(20_000) { clipboard.card.first { it?.stage == ClipboardStage.PASTED } }
+            assertEquals(listOf("${FileTransfersTest.STAGING}/报告.docx"), assertIs<ClipboardContent.Files>(there.written.single()).paths)
+            assertTrue(thereStore.published["报告.docx"].contentEquals(report))
+            withTimeout(5_000) { while (injector.events.count { it.startsWith("key") } < 6) delay(10) }
+            assertEquals(
+                listOf("key ${paste.modifier} true ${paste.mask}", "key ${paste.modifier} false 0") +
+                    listOf(
+                        "key ${paste.modifier} true ${paste.mask}",
+                        "key ${PasteShortcut.KEY_V} true ${paste.mask}",
+                        "key ${PasteShortcut.KEY_V} false ${paste.mask}",
+                        "key ${paste.modifier} false 0",
+                    ),
+                injector.events.filter { it.startsWith("key") },
+                "第一次的 V 没有发过去，放好以后替用户按了一次完整的粘贴",
+            )
+
+            there.copy(ClipboardContent.Files(listOf("/对方/照片.jpg")))
+            val offered = withTimeout(10_000) { clipboard.card.first { it?.stage == ClipboardStage.OFFERED } }!!
+            assertEquals(listOf<Any?>("照片.jpg", 1, 40_000L), listOf(offered.name, offered.items, offered.totalBytes))
+            assertTrue(here.written.isEmpty())
+            clipboard.fetch()
+            withTimeout(10_000) { clipboard.card.first { it?.stage == ClipboardStage.FETCHED } }
+            assertEquals(listOf("${FileTransfersTest.STAGING}/照片.jpg"), assertIs<ClipboardContent.Files>(here.written.single()).paths)
+            delay(1_200) // 两轮轮询：各自写进剪贴板的不当成新复制的
+            assertEquals(ClipboardStage.FETCHED, clipboard.card.value?.stage)
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
     @Test
     fun clipboardIsNotSyncedWithoutPermission() =
         realTimeHandshakeTest { env ->
@@ -555,6 +639,7 @@ class PeerLinkTest {
         @Volatile private var changes = 1L
 
         override val acceptsImages get() = true
+        override val acceptsFiles get() = true
 
         override fun changeCount() = changes
 
@@ -564,9 +649,10 @@ class PeerLinkTest {
 
         override fun read() = current?.also { wasRead = true }
 
-        override fun write(content: ClipboardContent) {
+        override fun write(content: ClipboardContent): Boolean {
             written += content
             copy(content)
+            return true
         }
 
         fun copy(content: ClipboardContent) {

@@ -7,6 +7,7 @@ import com.go.rc.core.protocol.file.FilePlace
 import com.go.rc.core.protocol.file.FileProblem
 import com.go.rc.core.protocol.file.FileProtocol
 import com.go.rc.core.protocol.file.SafePath
+import com.go.rc.core.session.link.ClipboardStore
 import com.go.rc.core.session.link.FileInbox
 import com.go.rc.core.session.link.FileSink
 import com.go.rc.core.session.link.FileStore
@@ -51,6 +52,8 @@ class DiskFiles(
     private val onStored: (Path) -> Unit = {},
     /** 移到废纸篓的办法；系统没有时返回 null，删除就是直接删掉。第一次要用时才问系统。 */
     findTrash: () -> ((Path) -> Unit)? = { null },
+    /** 经剪贴板收到的放在哪里（ADR-044），每次一个新的文件夹；只有桌面给。 */
+    private val newClipboardFolder: (() -> Path)? = null,
     private val findPlaces: () -> List<FilePlace>,
 ) : FileStore {
     override val context = Dispatchers.IO
@@ -145,6 +148,58 @@ class DiskFiles(
             found
         }
 
+    override val clipboard: ClipboardStore? = newClipboardFolder?.let(::Clipboard)
+
+    private inner class Clipboard(
+        private val newFolder: () -> Path,
+    ) : ClipboardStore {
+        override suspend fun open(paths: List<String>): List<OutgoingFile> =
+            onDisk {
+                val found = mutableListOf<OutgoingFile>()
+                val used = mutableSetOf<String>()
+                for (path in paths) {
+                    val item = resolve(path)
+                    if (item.fileName == null) throw FileStoreException(FileProblem.INVALID) // 整个磁盘
+                    // 搜索结果里可以同时选中不同文件夹里同名的几个。
+                    val name = displayName(item)
+                    val unique = generateSequence(0) { it + 1 }.map { if (it == 0) name else SafePath.numbered(name, it) }
+                    collect(item, found, unique.first { used.add(it.lowercase()) })
+                }
+                found
+            }
+
+        override suspend fun receive(totalBytes: Long): FileInbox = receive(onDisk { newFolder() }.toString(), totalBytes)
+
+        override suspend fun measure(paths: List<String>): Long? =
+            onDisk {
+                val until = System.nanoTime() + MEASURE_NANOS
+                var bytes = 0L
+                var unfinished = false
+                for (path in paths) {
+                    Files.walkFileTree(
+                        resolve(path),
+                        object : SimpleFileVisitor<Path>() {
+                            override fun visitFile(
+                                file: Path,
+                                attributes: BasicFileAttributes,
+                            ): FileVisitResult {
+                                if (attributes.isRegularFile) bytes += attributes.size()
+                                unfinished = System.nanoTime() > until
+                                return if (unfinished) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                            }
+
+                            override fun visitFileFailed(
+                                file: Path,
+                                error: IOException,
+                            ) = FileVisitResult.CONTINUE
+                        },
+                    )
+                    if (unfinished) break
+                }
+                bytes.takeUnless { unfinished }
+            }
+    }
+
     override suspend fun receive(
         into: String,
         totalBytes: Long,
@@ -234,14 +289,14 @@ class DiskFiles(
     private fun collect(
         chosen: Path,
         into: MutableList<OutgoingFile>,
+        rootName: String = displayName(chosen),
     ) {
         if (Files.isRegularFile(chosen)) {
-            into.addWithinLimit(DiskFile(chosen, displayName(chosen), Files.readAttributes(chosen, BasicFileAttributes::class.java)))
+            into.addWithinLimit(DiskFile(chosen, rootName, Files.readAttributes(chosen, BasicFileAttributes::class.java)))
             return
         }
         // 选中的本身可以是链接，取它指向的那个文件夹。
         val root = chosen.toRealPath()
-        val rootName = displayName(chosen)
 
         fun nameOf(path: Path) =
             (listOf(rootName) + root.relativize(path).filter { "$it".isNotEmpty() }.map(::displayName)).joinToString("/")
@@ -421,6 +476,9 @@ class DiskFiles(
         internal const val QUARANTINE_ATTRIBUTE = "com.apple.quarantine"
         private const val LEFTOVER_MILLIS = 24L * 60 * 60 * 1000
 
+        /** 算大小只为了显示，不值得走遍整个磁盘。 */
+        private const val MEASURE_NANOS = 1_500_000_000L
+
         /** macOS 根目录下访达里看得见的。 */
         private val MAC_VISIBLE_TOP = setOf("Applications", "Library", "System", "Users", "Volumes")
 
@@ -435,7 +493,7 @@ private fun Path.freeBytes(): Long = toFile().let { it.usableSpace - minOf(RESER
 private const val RESERVED_BYTES = 200L * 1024 * 1024
 private const val RESERVED_SHARE = 50
 
-private fun deleteTree(root: Path) {
+internal fun deleteTree(root: Path) {
     if (!Files.exists(root)) return
     Files.walkFileTree(
         root,

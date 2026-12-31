@@ -5,13 +5,16 @@ import com.go.rc.core.protocol.chunked.AuxCodec
 import com.go.rc.core.protocol.chunked.AuxKind
 import com.go.rc.core.protocol.chunked.AuxObject
 import com.go.rc.core.protocol.chunked.AuxReceipt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 剪贴板同步（docs/03 §8、§9.4）：会话授予 clipboard 权限时双向同步文字与图片，经当前连接的 `gorc-aux` 分块发送（[AuxLink]）。
@@ -32,8 +35,14 @@ internal class ClipboardSync(
 ) {
     private val log = Logger("clipboard")
 
-    /** 对方发来、等着写进本机的内容；只留最新的一份。 */
-    private val received = Channel<ClipboardContent>(Channel.CONFLATED)
+    /** 等着写进本机的内容；[written] 告诉在等的人写成了没有。 */
+    private class Arrival(
+        val content: ClipboardContent,
+        val written: CompletableDeferred<Boolean>? = null,
+    )
+
+    /** 只留最新的一份。 */
+    private val received = Channel<Arrival>(Channel.CONFLATED) { it.written?.complete(false) }
 
     private enum class PeerSupport {
         /** 这条连接上还没有收到对方的 `caps`：先不发。 */
@@ -91,17 +100,27 @@ internal class ClipboardSync(
         pump(aux)
     }
 
-    /** 本机复制了新的内容：没发完的旧内容不再发。 */
+    /** 本机复制了新的内容：没发完的旧内容不再发。文件不在这里发，见 [ClipboardFiles]。返回会不会经 `gorc-aux` 发给对方。 */
     fun onLocal(
-        content: ClipboardContent,
+        content: ClipboardContent?,
         aux: AuxLink,
-    ) {
+    ): Boolean {
         outgoing =
             when (content) {
                 is ClipboardContent.Text -> Outgoing(AuxKind.CLIPBOARD_TEXT, content.text.encodeToByteArray())
                 is ClipboardContent.Image -> Outgoing(AuxKind.CLIPBOARD_IMAGE, content.bytes)
-            }.takeIf { it.kind != AuxKind.CLIPBOARD_TEXT || it.bytes.size <= MAX_TEXT_BYTES } ?: return
+                is ClipboardContent.Files, null -> null
+            }?.takeIf { it.kind != AuxKind.CLIPBOARD_TEXT || it.bytes.size <= MAX_TEXT_BYTES }
+        if (outgoing == null) return false
         pump(aux)
+        return true
+    }
+
+    /** 把传过来的文件放进本机剪贴板，写成了才返回 true；不会当作本机新复制的。可以从任意协程调用。 */
+    suspend fun place(files: ClipboardContent.Files): Boolean {
+        val written = CompletableDeferred<Boolean>()
+        received.trySend(Arrival(files, written))
+        return withTimeoutOrNull(PLACE_TIMEOUT_MILLIS) { written.await() } ?: false
     }
 
     /** 对方收到了多少。 */
@@ -140,7 +159,7 @@ internal class ClipboardSync(
                     null
                 }
             }
-        if (content == null) log.w { "丢弃对方发来的剪贴板内容：格式不对或太大" } else received.trySend(content)
+        if (content == null) log.w { "丢弃对方发来的剪贴板内容：格式不对或太大" } else received.trySend(Arrival(content))
     }
 
     private fun pump(aux: AuxLink) {
@@ -177,28 +196,32 @@ internal class ClipboardSync(
      * 盯着本机剪贴板（桌面系统没有跨平台的变化通知，每 500 ms 问一次），并把对方的内容写进来；读与写在同一个协程里，
      * 才分得清一次变化是自己写的还是用户复制的。[active] 为 false 时先不看，恢复后期间复制的照样发。
      * 剪贴板可能被别的程序短暂占用而阻塞，图片还要解码，所以放在后台线程。
+     * [onStart] 得到会话开始时就在剪贴板里的内容，[onLocal] 得到之后新复制的；为 null 表示换成了认不得的内容。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun watch(
         active: () -> Boolean,
-        onLocal: suspend (ClipboardContent) -> Unit,
+        onStart: suspend (ClipboardContent?) -> Unit = {},
+        onLocal: suspend (ClipboardContent?) -> Unit,
     ) = withContext(background) {
         val reads = clipboard.canRead
         var seen = if (reads) clipboard.changeCount() else null
         var last = if (reads && !clipboard.readingPrompts) clipboard.read() else null
         var misses = 0
+        onStart(last)
         while (true) {
             // 不用 withTimeoutOrNull：恰好在超时的那一刻收到的会丢。
-            val remote =
+            val arrival =
                 select {
                     received.onReceive { it }
                     if (reads) onTimeout(POLL_MILLIS) { null }
                 }
-            if (remote != null) {
-                clipboard.write(remote)
-                last = remote
-                if (reads) seen = clipboard.changeCount()
-                log.d { "已写入对方复制的${if (remote is ClipboardContent.Image) "图片" else "文本"}" }
+            if (arrival != null) {
+                val written = write(arrival.content)
+                if (written) last = arrival.content
+                if (reads && written) seen = clipboard.changeCount()
+                log.d { "写入对方的${arrival.content.kind}${if (written) "" else "没有成功"}" }
+                arrival.written?.complete(written)
                 continue
             }
             if (!active()) continue
@@ -212,11 +235,28 @@ internal class ClipboardSync(
             }
             misses = 0
             seen = count
-            if (content == null || content == last) continue
+            // 说不出变没变的系统，读到空只能当没有变化。
+            if (content == last || (content == null && count == null)) continue
             last = content
             onLocal(content)
         }
     }
+
+    private suspend fun write(content: ClipboardContent): Boolean {
+        repeat(WRITE_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(WRITE_RETRY_MILLIS)
+            if (clipboard.write(content)) return true
+        }
+        return false
+    }
+
+    private val ClipboardContent.kind: String
+        get() =
+            when (this) {
+                is ClipboardContent.Text -> "文本"
+                is ClipboardContent.Image -> "图片"
+                is ClipboardContent.Files -> "文件"
+            }
 
     companion object {
         /** 剪贴板文本上限：1 MiB 足够任何正常的复制粘贴，更大的对象（日志、导出数据）不值得占用会话通道。 */
@@ -224,5 +264,10 @@ internal class ClipboardSync(
 
         private const val POLL_MILLIS = 500L
         private const val MAX_MISSES = 3
+
+        /** 剪贴板被别的程序占用多半只有几十毫秒。 */
+        private const val WRITE_ATTEMPTS = 4
+        private const val WRITE_RETRY_MILLIS = 120L
+        private const val PLACE_TIMEOUT_MILLIS = 5_000L
     }
 }

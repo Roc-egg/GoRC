@@ -370,6 +370,15 @@ if(GORC_BUILD_TESTS)
         set_tests_properties(encoder PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
+    # macOS 剪贴板里的文件（ADR-044）：不在导出表里，直接把源文件编进测试程序。
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_executable(gorc_clipboard_test engine/test/clipboard_test.mm engine/src/platform/apple/clipboard_macos.mm)
+        target_include_directories(gorc_clipboard_test PRIVATE engine/include engine/src)
+        target_compile_options(gorc_clipboard_test PRIVATE -fobjc-arc)
+        target_link_libraries(gorc_clipboard_test PRIVATE "-framework AppKit")
+        add_test(NAME clipboard COMMAND gorc_clipboard_test)
+    endif()
+
     # X11 上真实的屏幕采集、呈现与键鼠（ADR-036）：会占用整个屏幕，只在 GORC_TEST_DISPLAY 指明的专用 X 服务器上跑。
     if(GORC_LINUX_DESKTOP)
         add_executable(gorc_x11_test engine/test/x11_test.cpp)

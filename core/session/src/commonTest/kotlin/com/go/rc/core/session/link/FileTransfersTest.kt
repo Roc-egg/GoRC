@@ -452,7 +452,7 @@ class FileTransfersTest {
 
     private suspend fun problem(block: suspend () -> Unit) = assertFailsWith<FileStoreException> { block() }.problem
 
-    private class Side(
+    internal class Side(
         controller: Boolean,
     ) {
         val store = MemoryStore()
@@ -475,7 +475,7 @@ class FileTransfersTest {
     }
 
     /** 一对直接相连的通道；可以在传够一定字节后断开，或丢掉某些消息。 */
-    private class Wire {
+    internal class Wire {
         var dropAfterBytes = Long.MAX_VALUE
         var dropTexts: (FileMessage) -> Boolean = { false }
         val texts = mutableListOf<FileMessage>()
@@ -518,7 +518,7 @@ class FileTransfersTest {
         }
     }
 
-    private class MemoryStore : FileStore {
+    internal class MemoryStore : FileStore {
         /** 本机有的文件：都在 [HERE] 里。 */
         private val files = mutableListOf<MemoryFile>()
         val folders = mutableListOf<String>()
@@ -546,6 +546,24 @@ class FileTransfersTest {
             listProblem?.let { throw FileStoreException(it) }
             deleted += names
         }
+
+        /** 经剪贴板收发（ADR-044）；默认像手机那样不支持。 */
+        override var clipboard: ClipboardStore? = null
+
+        fun withClipboard() =
+            apply {
+                clipboard =
+                    object : ClipboardStore {
+                        override suspend fun open(paths: List<String>): List<OutgoingFile> {
+                            openGate?.await()
+                            return paths.flatMap { path -> files.filter { it.path == baseName(path) } }
+                        }
+
+                        override suspend fun receive(totalBytes: Long) = receive(STAGING, totalBytes)
+
+                        override suspend fun measure(paths: List<String>) = open(paths).sumOf { it.size }
+                    }
+            }
 
         var openGate: CompletableDeferred<Unit>? = null
         var openCanceled = 0
@@ -657,7 +675,7 @@ class FileTransfersTest {
         }
     }
 
-    private class EmptyFolder(
+    internal class EmptyFolder(
         override val path: String,
     ) : OutgoingFile {
         override val size = 0L
@@ -672,7 +690,7 @@ class FileTransfersTest {
     }
 
     /** 读到 [pauseAt] 时停下来等 [gate]，读到 [failAt] 时出错。 */
-    private class MemoryFile(
+    internal class MemoryFile(
         override val path: String,
         val content: ByteArray,
         override val modified: Long?,
@@ -716,7 +734,8 @@ class FileTransfersTest {
             override fun onClosed() = Unit
         }
 
-    private companion object {
+    internal companion object {
+        const val STAGING = "/缓存/剪贴板"
         const val HERE = "/这里"
         const val THERE = "/那里"
 

@@ -363,7 +363,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink, files（能收发文件，§9.5）, clipboardImages（能收剪贴板图片，§9.4） |
+| `caps` | 双向，通道打开后各发一次 | platform, encoders[], decoders[], displays[], displayRefreshRate?, drawsCursor, switchesLink, files（能收发文件，§9.5）, clipboardImages（能收剪贴板图片，§9.4）, clipboardFiles（能经剪贴板收发文件，§9.5） |
 | `quality` | C→S | mode（auto/smooth/original）, maxFps（0 = 跟随屏幕）, codec（auto/h265/h264） |
 | `displays` | S→C | displays[], active |
 | `select-display` | C→S | index |
@@ -375,6 +375,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 | `switch-link` | C→S，在并行建好的直连上发 | 无；之后画面与输入走这条连接（§6.8） |
 | `privacy-state` | S→C，通道打开时一次、变化时再发 | available（本机主人在设置里打开了隐私屏）, active（现在盖着） |
 | `privacy-screen` | C→S | on；主控端临时撤掉、再盖上。没有授予 control，或 available 为 false 时忽略 |
+| `clipboard-files` | S→C，对方声明了 `clipboardFiles` 时，剪贴板变成不经 `gorc-aux` 同步的内容后发 | copy（这次复制的编号）, items, name, bytes?：复制了几项文件、第一项的名字与总大小（算不完时没有）；items 为 0 表示是别的内容。主控端据此显示“拿到本机”，也知道对方的剪贴板比本机的新 |
 | `permissions` | S→C | granted[] |
 
 实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`/`clock-pong` 已实现（见下）；`capture-state` 已实现：被控端没有开始推流（最常见的是 macOS 没有屏幕录制权限）时主控端不再只给一块黑屏，而是在画面区说明原因与对方该怎么做，旧版本被控端不发这条消息、主控端照旧等画面；`permissions` 随权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。
@@ -489,8 +490,8 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 
 | type | 方向 | 字段 |
 |---|---|---|
-| `fetch` | C→S | id, path, names[]：把 `path` 里的这几项发过来 |
-| `offer` | 发 → 收 | id, name（第一项的名字）, items（选中的有几项）, files, bytes, manifest, into? |
+| `fetch` | C→S | id, path, names[], clipboard?：把 `path` 里的这几项发过来；有 `clipboard` 时改为取那一次复制的文件（`clipboard-files` 的 copy），不看 path 与 names |
+| `offer` | 发 → 收 | id, name（第一项的名字）, items（选中的有几项）, files, bytes, manifest, into?, clipboard?：`clipboard` 为 true 时放进被控端的剪贴板，不看 into |
 | `accept` | 收 → 发 | id, offset：从这里开始发（第一次为 0，续传时为已收到的位置） |
 | `ack` | 收 → 发 | id, received：已写入磁盘的位置 |
 | `done` | 收 → 发 | id：全部收完并放到了最终位置 |
@@ -508,6 +509,10 @@ u32 totalLength 整个对象的字节数（≤ 16 MiB）
 - 文件名由接收方清洗后才使用：去掉路径跳转、控制字符与会让扩展名看着不一样的方向控制符，替换系统不允许的字符和保留设备名，截断过长的名字。
 - 先写进目标文件夹里的隐藏临时目录，一个文件（或一个文件夹）收齐后才改名到最终位置，重名时加编号；取消与会话结束时删掉没收齐的。
 - **不挤占键鼠与画面**：发送方记下每块的发出时间，收到 `ack` 得到往返时间；比最近见过的最短往返多出来的就是排队时间。排队超过 40 ms 收窄在途的量，不到一半就放宽，范围 32 KiB～8 MiB（`FileWindow`）。
+- **经剪贴板收发**（ADR-044）：要双方都声明 `clipboardFiles`（会话授予了 `file` 与 `clipboard`，本机是桌面系统）。
+  - 收的一方放进自己的临时文件夹，收齐并写进剪贴板以后才回 `done`，主控端据此发粘贴的按键。
+  - 被控端只记得自己公布过的最近一次复制，`fetch` 的编号对不上时回 `cancel{not-found}`。
+  - 排在同方向其他批的前面：用户正等着粘贴。
 - **续传**：换成新的连接后（断线重连 §6.7、换到直连 §6.8），发送方用同一个 id 再发一次 `offer`，接收方按已写入的位置回 `accept`；已经结束的回 `done` 或 `cancel`。旧连接上最后几条消息可能丢了，所以主控端同时把没有传完的 `fetch`、暂停状态与自己取消过的再说一遍；被控端按 id 认出重复的，不会传两次。浏览请求不重发，直接当作失败，由界面重试。
 
 ## 10. 局域网直连协议

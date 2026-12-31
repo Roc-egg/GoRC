@@ -531,6 +531,24 @@ jlong clipboardChangeCount(JNIEnv *, jclass) {
     return gorc_clipboard_change_count(&count) == GORC_OK ? static_cast<jlong>(count) : -1;
 }
 
+/** 路径以 UTF-8 字节传入，理由同 inputText。 */
+jint clipboardSetFiles(JNIEnv *env, jclass, jobjectArray utf8Paths) {
+    if (utf8Paths == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    std::vector<std::string> paths;
+    const jsize count = env->GetArrayLength(utf8Paths);
+    for (jsize i = 0; i < count; ++i) {
+        auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(utf8Paths, i));
+        if (bytes == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+        std::string path(static_cast<size_t>(env->GetArrayLength(bytes)), '\0');
+        env->GetByteArrayRegion(bytes, 0, static_cast<jsize>(path.size()), reinterpret_cast<jbyte *>(path.data()));
+        env->DeleteLocalRef(bytes);
+        paths.push_back(std::move(path));
+    }
+    std::vector<const char *> pointers;
+    for (const std::string &path : paths) pointers.push_back(path.c_str());
+    return gorc_clipboard_set_files(pointers.data(), pointers.size());
+}
+
 #define GORC_NATIVE(name, signature) \
     { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
 
@@ -584,6 +602,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(inputReset, "()I"),
     GORC_NATIVE(inputObstacle, "()I"),
     GORC_NATIVE(clipboardChangeCount, "()J"),
+    GORC_NATIVE(clipboardSetFiles, "([[B)I"),
 };
 
 #undef GORC_NATIVE

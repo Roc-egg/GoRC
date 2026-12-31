@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "clipboard/clipboard.hpp"
+#include "gorc/engine.h"
 
 namespace gorc::clipboard {
 
@@ -13,5 +14,7 @@ bool changeCount(int64_t &out) {
     out = static_cast<int64_t>(GetClipboardSequenceNumber());
     return true;
 }
+
+int setFiles(const std::vector<std::string> &) { return GORC_ERR_NOT_SUPPORTED; }
 
 }  // namespace gorc::clipboard

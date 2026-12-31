@@ -28,6 +28,7 @@ import com.go.rc.background.unifyTitleBar
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.storage.AppDirectories
 import com.go.rc.core.storage.ProfileSecretStore
+import com.go.rc.files.ClipboardStaging
 import com.go.rc.files.DesktopFilesHost
 import com.go.rc.system.AUTOSTART_ARGUMENT
 import com.go.rc.system.desktopAutostart
@@ -56,6 +57,7 @@ import java.awt.GraphicsEnvironment
 import java.awt.image.BufferedImage
 import java.io.File
 import java.net.InetAddress
+import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.system.exitProcess
 
@@ -79,6 +81,8 @@ fun main(args: Array<String>) {
     val windows = DesktopWindows(controlsWidth, ::windowIcon) { background?.bringToFront() ?: mainRequests.tryEmit(Unit) }
     // Wayland 不许应用自己截屏和模拟输入，要用户在系统弹窗里允许（ADR-036）。
     val portal = if (base.platform == DevicePlatform.LINUX && isWaylandSession()) PortalScreenShareHost(indicator) else null
+    val clipboard = AwtClipboard()
+    val clipboardFiles = base.directories?.let { ClipboardStaging(Path.of(it.cacheDir, "clipboard-files"), clipboard).apply { start() } }
     val environment =
         base.copy(
             // 仅诊断：本机多开联调时只用回环地址收集候选（docs/02 §8）。
@@ -90,8 +94,8 @@ fun main(args: Array<String>) {
                 )?.trim()?.ifEmpty { null },
             displayRefreshRate = primaryRefreshRate(),
             deviceName = computerName()?.let { name -> desktopProfile()?.let { "$name（$it）" } ?: name },
-            clipboard = AwtClipboard(),
-            files = DesktopFilesHost(base.platform, controlsWidth),
+            clipboard = clipboard,
+            files = DesktopFilesHost(base.platform, controlsWidth, clipboardFiles),
             screenShareHost = portal,
             controlledIndicator = portal ?: indicator,
             privacyHost = base.directories?.let { DesktopPrivacyHost(it.dataDir) },

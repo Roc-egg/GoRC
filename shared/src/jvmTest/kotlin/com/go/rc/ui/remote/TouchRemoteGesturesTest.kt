@@ -231,9 +231,9 @@ class TouchRemoteGesturesTest {
                     null
                 }
             val peer = fake<RtcPeer> { name, _ -> channel.takeIf { name == "openChannel" } }
-            val constructor = InputSender::class.java.declaredConstructors.single { it.parameterCount == 1 }
+            val constructor = InputSender::class.java.declaredConstructors.single { it.parameterCount == 2 }
             constructor.isAccessible = true
-            return constructor.newInstance(peer) as InputSender
+            return constructor.newInstance(peer, null) as InputSender
         }
 
         private inline fun <reified T> fake(crossinline answer: (name: String, arguments: Array<Any?>) -> Any?): T =

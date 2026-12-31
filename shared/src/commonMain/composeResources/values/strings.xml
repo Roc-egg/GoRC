@@ -457,4 +457,17 @@
     <string name="files_problem_interrupted">连接中断，或对方一直没有回应</string>
     <string name="files_peer_taking">正在取走 %1$s · %2$s</string>
     <string name="files_peer_putting">正在放入 %1$s · %2$s</string>
+    <string name="clipboard_sending">正在放进对方的剪贴板</string>
+    <string name="clipboard_pasted">已粘贴到对方</string>
+    <string name="clipboard_placed">已放好，再按一次粘贴</string>
+    <string name="clipboard_placed_hint">等待时你点过别处，没有自动粘贴</string>
+    <string name="clipboard_count">%1$s 个文件</string>
+    <string name="clipboard_offered">对方复制了文件</string>
+    <string name="clipboard_offered_many">对方复制了 %1$s 个文件</string>
+    <string name="clipboard_fetch">拿到本机</string>
+    <string name="clipboard_fetching">正在拿到本机</string>
+    <string name="clipboard_fetched">已在本机的剪贴板里</string>
+    <string name="clipboard_fetched_hint">到本机任意文件夹里粘贴</string>
+    <string name="clipboard_send_failed">没有放进对方的剪贴板</string>
+    <string name="clipboard_fetch_failed">没有拿到本机</string>
 </resources>

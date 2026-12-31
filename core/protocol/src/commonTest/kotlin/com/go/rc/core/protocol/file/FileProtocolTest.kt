@@ -33,8 +33,9 @@ class FileProtocolTest {
                 FileMessage.Deleted(2) to """{"type":"deleted","id":2}""",
                 FileMessage.Failed(2, "no-access") to """{"type":"failed","id":2,"reason":"no-access"}""",
                 FileMessage.Fetch(2, "/a", listOf("b")) to """{"type":"fetch","id":2,"path":"/a","names":["b"]}""",
+                FileMessage.Fetch(2, "", emptyList(), clipboard = 7) to """{"type":"fetch","id":2,"path":"","names":[],"clipboard":7}""",
                 FileMessage.Offer(2, "b", 1, 3, 90, 40, "/x") to
-                    """{"type":"offer","id":2,"name":"b","items":1,"files":3,"bytes":90,"manifest":40,"into":"/x"}""",
+                    """{"type":"offer","id":2,"name":"b","items":1,"files":3,"bytes":90,"manifest":40,"into":"/x","clipboard":false}""",
                 FileMessage.Accept(2, 0) to """{"type":"accept","id":2,"offset":0}""",
                 FileMessage.Ack(2, 5) to """{"type":"ack","id":2,"received":5}""",
                 FileMessage.Done(2) to """{"type":"done","id":2}""",

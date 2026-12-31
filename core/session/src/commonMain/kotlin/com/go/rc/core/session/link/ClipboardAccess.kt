@@ -19,6 +19,9 @@ interface ClipboardAccess {
     /** 能否把图片写进本机剪贴板；会话据此在 `caps` 里声明 `clipboardImages`。 */
     val acceptsImages: Boolean get() = false
 
+    /** 能否读写剪贴板里的文件（ADR-044）；只有桌面能。 */
+    val acceptsFiles: Boolean get() = false
+
     /** 当前剪贴板里的文本；没有文本或暂时读不到（如被别的程序占用）时为 null。 */
     fun readText(): String?
 
@@ -31,15 +34,20 @@ interface ClipboardAccess {
      */
     fun changeCount(): Long? = null
 
-    /** 当前的内容；没有能同步的或暂时读不到时为 null。同时有文字与图片时给文字：Excel 复制单元格会附带一张截图。 */
+    /**
+     * 当前的内容；没有能同步的或暂时读不到时为 null。同时有文字与图片时给文字：Excel 复制单元格会附带一张截图。
+     * 复制文件时系统会附带文件名与图标，所以有文件就给文件。
+     */
     fun read(): ClipboardContent? = readText()?.let(ClipboardContent::Text)
 
-    fun write(content: ClipboardContent) {
+    /** 返回有没有写成；多半是暂时被别的程序占用，会话稍后再试。 */
+    fun write(content: ClipboardContent): Boolean {
         if (content is ClipboardContent.Text) writeText(content.text)
+        return content is ClipboardContent.Text
     }
 }
 
-/** 能同步的剪贴板内容。不实现 toString，避免内容进日志。 */
+/** 剪贴板里 GoRC 认得的内容。不实现 toString，避免内容进日志。 */
 sealed interface ClipboardContent {
     class Text(
         val text: String,
@@ -65,6 +73,15 @@ sealed interface ClipboardContent {
                 return if (header.width.toLong() * header.height > MAX_PIXELS) null else Image(bytes, header)
             }
         }
+    }
+
+    /** 复制的文件与文件夹，本机的完整路径。 */
+    class Files(
+        val paths: List<String>,
+    ) : ClipboardContent {
+        override fun equals(other: Any?) = other is Files && other.paths == paths
+
+        override fun hashCode() = paths.hashCode()
     }
 
     companion object {

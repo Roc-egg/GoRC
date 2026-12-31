@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "clipboard/clipboard.hpp"
+#include "gorc/engine.h"
 #include "platform/linux/x11_common.hpp"
 
 namespace gorc::clipboard {
@@ -52,5 +53,7 @@ bool changeCount(int64_t &out) {
     static Watcher watcher;
     return watcher.read(out);
 }
+
+int setFiles(const std::vector<std::string> &) { return GORC_ERR_NOT_SUPPORTED; }
 
 }  // namespace gorc::clipboard

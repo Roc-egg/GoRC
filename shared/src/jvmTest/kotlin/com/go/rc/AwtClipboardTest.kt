@@ -11,7 +11,10 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 import javax.imageio.ImageIO
+import kotlin.io.path.createDirectory
+import kotlin.io.path.writeText
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -20,6 +23,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** 桌面剪贴板的图片读写（ADR-043）。用 AWT 的内存剪贴板，不动正在用的系统剪贴板；真实的系统剪贴板只在提交检查的机器上试。 */
 class AwtClipboardTest {
@@ -97,9 +101,9 @@ class AwtClipboardTest {
     }
 
     @Test
-    fun filesAndUncountableClipboardsGiveNoImage() {
+    fun filesWinAndUncountableClipboardsGiveNoImage() {
         copy(DataFlavor.javaFileListFlavor to { listOf(File("a.png")) }, DataFlavor.imageFlavor to { picture() })
-        assertNull(clipboard.read(), "复制的是文件，附带的是图标")
+        assertEquals(ClipboardContent.Files(listOf("a.png")), clipboard.read(), "复制的是文件，附带的是图标")
         // 系统说不出剪贴板变过没有：每半秒都会来读，不能每次都解码图片。
         count = null
         copy(DataFlavor.imageFlavor to { picture() })
@@ -154,6 +158,16 @@ class AwtClipboardTest {
             assertEquals(120 to 80, copied.header.width to copied.header.height)
             assertEquals(0x3366CC, ImageIO.read(ByteArrayInputStream(copied.bytes)).getRGB(11, 13) and 0xFFFFFF)
         }
+
+        // 文件（ADR-044）：名字里有空格、井号与中文，别的程序拿到的路径不能走样。
+        val folder = Files.createTempDirectory("gorc files").toRealPath()
+        val files = listOf("会议 记录 #1.txt", "子文件夹").map { folder.resolve(it) }
+        files[0].writeText("内容")
+        files[1].createDirectory()
+        assertTrue(real.write(ClipboardContent.Files(files.map { it.toString() })))
+        assertEquals(files.map { "file=$it" }, ClipboardProbe.read().filter { it.startsWith("file=") })
+        assertEquals(files.map { "$it" }, assertIs<ClipboardContent.Files>(real.read()).paths)
+        folder.toFile().deleteRecursively()
 
         real.writeText("GoRC 剪贴板")
         assertEquals(listOf("text=GoRC 剪贴板"), ClipboardProbe.read())

@@ -24,8 +24,9 @@ class DesktopFilesHost(
     private val platform: DevicePlatform,
     /** 界面铺到标题栏下面时，左上角三个按钮的宽度（dp）；为 0 时用系统标题栏。 */
     controlsWidth: Int,
+    clipboard: ClipboardStaging? = null,
 ) : FilesHost {
-    override val store = desktopFiles(platform)
+    override val store = desktopFiles(platform, clipboard)
     override val window: FilesWindow = DesktopFilesWindow(controlsWidth)
 
     override val reveal: (String) -> Unit = { path ->

@@ -7,6 +7,7 @@ import com.go.rc.core.protocol.chunked.AuxObject
 import com.go.rc.core.rtc.DataChannelListener
 import com.go.rc.core.rtc.RtcDataChannel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -143,7 +144,7 @@ class ClipboardSyncTest {
             assertTrue(copied.isEmpty() && clipboard.reads == 1, "没有变化就不读")
             clipboard.copy(ClipboardContent.Text("新的"))
             pass()
-            assertEquals(listOf<ClipboardContent>(ClipboardContent.Text("新的")), copied)
+            assertEquals(listOf<ClipboardContent?>(ClipboardContent.Text("新的")), copied)
 
             val picture = image(500)
             sync.onRemote(AuxObject(AuxKind.CLIPBOARD_IMAGE.code, 1, picture.bytes))
@@ -166,7 +167,7 @@ class ClipboardSyncTest {
             clipboard.copy(ClipboardContent.Text("新的"))
             pass()
             assertEquals(1, clipboard.reads)
-            assertEquals(listOf<ClipboardContent>(ClipboardContent.Text("新的")), copied)
+            assertEquals(listOf<ClipboardContent?>(ClipboardContent.Text("新的")), copied)
         }
 
     @Test
@@ -175,13 +176,33 @@ class ClipboardSyncTest {
             clipboard.copy(ClipboardContent.Text("被占用"))
             clipboard.busy = 2
             pass()
-            assertEquals(listOf<ClipboardContent>(ClipboardContent.Text("被占用")), copied)
+            assertEquals(listOf<ClipboardContent?>(ClipboardContent.Text("被占用")), copied)
             // 没有能同步的内容（比如复制了一段音频）：试几次就算了。
             clipboard.copy(null)
             pass()
             val reads = clipboard.reads
             pass()
             assertEquals(reads, clipboard.reads)
+            assertEquals(listOf(ClipboardContent.Text("被占用"), null), copied, "主控端要知道对方的剪贴板已经换了内容")
+        }
+
+    @Test
+    fun placedFilesAreConfirmedAndNotReportedAsCopies() =
+        watching(FakeClipboard(null)) { clipboard, sync, copied ->
+            val files = ClipboardContent.Files(listOf("/缓存/a"))
+            clipboard.busy = 3
+            val placed = async { sync.place(files) }
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(placed.await(), "被占用时多试几次")
+            assertEquals<ClipboardContent?>(files, clipboard.current)
+            clipboard.busy = 100
+            val failed = async { sync.place(ClipboardContent.Files(listOf("/缓存/b"))) }
+            advanceTimeBy(1_000)
+            assertFalse(failed.await(), "一直写不进去就如实说")
+            clipboard.busy = 0
+            pass()
+            assertTrue(copied.isEmpty())
         }
 
     @Test
@@ -202,9 +223,9 @@ class ClipboardSyncTest {
 
     private fun watching(
         clipboard: FakeClipboard,
-        body: suspend TestScope.(FakeClipboard, ClipboardSync, List<ClipboardContent>) -> Unit,
+        body: suspend TestScope.(FakeClipboard, ClipboardSync, List<ClipboardContent?>) -> Unit,
     ) = runTest {
-        val copied = mutableListOf<ClipboardContent>()
+        val copied = mutableListOf<ClipboardContent?>()
         val sync = ClipboardSync(clipboard, { 0 }, StandardTestDispatcher(testScheduler))
         val job = launch { sync.watch({ true }) { copied += it } }
         runCurrent()
@@ -229,7 +250,7 @@ class ClipboardSyncTest {
 
         override fun readText(): String? = error("会话只用 read()")
 
-        override fun writeText(text: String) = write(ClipboardContent.Text(text))
+        override fun writeText(text: String) = error("会话只用 write()")
 
         override fun read(): ClipboardContent? {
             reads += 1
@@ -237,7 +258,11 @@ class ClipboardSyncTest {
             return current
         }
 
-        override fun write(content: ClipboardContent) = copy(content)
+        override fun write(content: ClipboardContent): Boolean {
+            if (busy > 0) return false.also { busy -= 1 }
+            copy(content)
+            return true
+        }
 
         fun copy(content: ClipboardContent?) {
             current = content

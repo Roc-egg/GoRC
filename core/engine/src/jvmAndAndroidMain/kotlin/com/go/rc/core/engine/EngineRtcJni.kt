@@ -216,6 +216,9 @@ internal object EngineRtcJni {
 
     /** 不支持的平台为 -1。 */
     @JvmStatic external fun clipboardChangeCount(): Long
+
+    /** 路径为 UTF-8 字节。 */
+    @JvmStatic external fun clipboardSetFiles(paths: Array<ByteArray>): Int
 }
 
 /**
@@ -331,6 +334,9 @@ private object JniEngineRtc : EngineRtc {
     override fun clockMicros(): Long = EngineRtcJni.clockNowMicros()
 
     override fun clipboardChangeCount(): Long? = EngineRtcJni.clipboardChangeCount().takeIf { it >= 0 }
+
+    override fun setClipboardFiles(paths: List<String>): Boolean =
+        EngineRtcJni.clipboardSetFiles(Array(paths.size) { paths[it].encodeToByteArray() }) == 0
 
     override val cursor: EngineCursor? by lazy {
         if (EngineRtcJni.cursorState(0L, IntArray(CURSOR_INTS)) == GORC_ERR_NOT_SUPPORTED) null else JniEngineCursor

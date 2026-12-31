@@ -74,6 +74,7 @@ import com.go.rc.ui.files.FilesDevices
 import com.go.rc.ui.files.FilesPage
 import com.go.rc.ui.files.FilesWindowContent
 import com.go.rc.ui.files.current
+import com.go.rc.ui.files.listed
 import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.errorText
 import com.go.rc.ui.home.progressText
@@ -370,7 +371,7 @@ private fun TabItem(
                 ?.files
                 ?.transfers
                 ?.transfers
-                ?.map { it.current() != null } ?: flowOf(false)
+                ?.map { it.listed().current() != null } ?: flowOf(false)
         }.collectAsState(false)
     val color =
         when {

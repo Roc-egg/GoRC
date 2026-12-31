@@ -38,7 +38,7 @@ internal class FilesState(
 
     private fun onTransfers(rows: List<FileTransfer>) {
         for (row in rows) {
-            if (row.state != FileTransferState.DONE || !finished.add(row.id)) continue
+            if (row.clipboard != null || row.state != FileTransferState.DONE || !finished.add(row.id)) continue
             val pane = if (row.incoming) local else remote
             if (pane.path == row.into) pane.refresh()
         }
@@ -81,6 +81,9 @@ internal class FilesState(
         scope.launch { if (importer.importInto(folder)) local.refresh() }
     }
 }
+
+/** 文件窗口里列出来的：经剪贴板传的有自己的卡片（ADR-044），不在这里重复。 */
+internal fun List<FileTransfer>.listed(): List<FileTransfer> = filter { it.clipboard == null }
 
 /** 正在传的里面排在最前的一批；没有就是还没结束的第一批。工具栏与手机页面上的一行进度用它。 */
 internal fun List<FileTransfer>.current(): FileTransfer? =

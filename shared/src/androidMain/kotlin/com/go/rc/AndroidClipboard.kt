@@ -55,8 +55,13 @@ class AndroidClipboard(
 
     override fun writeText(text: String) = set(ClipData.newPlainText(LABEL, text))
 
-    override fun write(content: ClipboardContent) {
+    override fun write(content: ClipboardContent): Boolean {
         when (content) {
+            // 只有桌面系统之间才复制粘贴文件（ADR-044）。
+            is ClipboardContent.Files -> {
+                return false
+            }
+
             is ClipboardContent.Text -> {
                 writeText(content.text)
             }
@@ -80,6 +85,7 @@ class AndroidClipboard(
                 }
             }
         }
+        return true
     }
 
     private fun item(): ClipData.Item? = runCatching { manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) }.getOrNull()
