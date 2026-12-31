@@ -19,6 +19,9 @@
 #include <sstream>
 #include <utility>
 
+#include "audio/audio_receiver.hpp"
+#include "audio/audio_sender.hpp"
+#include "rtp/audio_receive_handler.hpp"
 #include "rtp/twcc.hpp"
 #include "rtp/video_receive_handler.hpp"
 #include "rtp/video_send_handler.hpp"
@@ -31,6 +34,7 @@ namespace {
 
 constexpr const char *kTag = "peer";
 constexpr const char *kVideoMid = "video";
+constexpr const char *kAudioMid = "audio";
 constexpr size_t kMaxChannels = 16;
 constexpr int kMaxChannelId = 1023;
 
@@ -48,6 +52,10 @@ constexpr const char *kAbsCaptureTimeUri = "http://www.webrtc.org/experiments/rt
 // 传输层反馈（docs/04 §4）：每个包带传输序号，接收端逐包回报到达时刻，发送端据此估计带宽。
 constexpr int kTwccId = 5;
 constexpr const char *kTwccFeedback = "transport-cc";
+
+// 声音（docs/04 §10）。立体声要双方都写明，否则按单声道解。
+constexpr int kOpusPayloadType = 111;
+constexpr const char *kOpusFmtp = "minptime=10;stereo=1;sprop-stereo=1";
 
 /**
  * 带宽估计的起点与上限（docs/04 §4 第 7 条）：起点取各类链路通常能稳定承受的值，与 core:media 的 AssumedNetwork 一致；
@@ -501,9 +509,11 @@ void Peer::initialize(const rtc::Configuration &configuration, const std::vector
         // 只取第一条视频轨，offer 里多出来的视频轨不配置发送链（answer 里随之不收不发）。
         pc_->onTrack([weak](std::shared_ptr<rtc::Track> track) {
             auto self = weak.lock();
-            if (!self || track->description().type() != "video") return;
+            if (!self) return;
+            const std::string type = track->description().type();
             std::lock_guard<std::mutex> lock(self->mutex_);
-            if (!self->videoTrack_) self->videoTrack_ = std::move(track);
+            if (type == "video" && !self->videoTrack_) self->videoTrack_ = std::move(track);
+            else if (type == "audio" && !self->audioTrack_) self->audioTrack_ = std::move(track);
         });
     }
 }
@@ -613,6 +623,160 @@ void Peer::configureSendTrack() {
                         (twccId ? "，带宽自适应" : "，对端不回传输反馈，按链路类型假定带宽"));
 }
 
+// ---- 声音（ADR-045）--------------------------------------------------------------------------------
+
+int Peer::enableAudio() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (localDescriptionSet_ || remoteDescriptionSet_) return GORC_ERR_INVALID_STATE;
+        if (audioEnabled_) return GORC_OK;
+        audioEnabled_ = true;
+    }
+    if (role_ == GORC_PEER_ROLE_CONTROLLER) addAudioReceiveTrack();
+    return GORC_OK;
+}
+
+void Peer::addAudioReceiveTrack() {
+    auto receiver = std::make_shared<audio::AudioReceiver>();
+    rtc::Description::Audio media(kAudioMid, rtc::Description::Direction::RecvOnly);
+    media.addOpusCodec(kOpusPayloadType, std::string(kOpusFmtp));
+    auto track = pc_->addTrack(media);
+    track->setMediaHandler(std::make_shared<rtp::AudioReceiveHandler>(receiver));
+    track->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
+    std::lock_guard<std::mutex> lock(mutex_);
+    audioTrack_ = std::move(track);
+    audioReceiver_ = std::move(receiver);
+}
+
+// 被控端：没有授予声音时拒绝这条轨；offer 里没有（旧版本、没有申请）就什么也不做。
+void Peer::configureAudioSendTrack() {
+    std::shared_ptr<rtc::Track> track;
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        track = audioTrack_;
+        enabled = audioEnabled_;
+    }
+    if (!track) return;
+    auto media = track->description();
+    std::optional<int> chosen;
+    for (int payloadType : media.payloadTypes()) {
+        const auto *map = media.rtpMap(payloadType);
+        if (map != nullptr && equalsIgnoreCase(map->format, "opus") && !chosen) chosen = payloadType;
+    }
+    if (!enabled || !chosen) {
+        media.markRemoved();
+        track->setDescription(std::move(media));
+        std::lock_guard<std::mutex> lock(mutex_);
+        audioTrack_.reset();
+        return;
+    }
+    for (int payloadType : media.payloadTypes()) {
+        if (payloadType != *chosen) media.removeRtpMap(payloadType);
+    }
+    auto *map = media.rtpMap(*chosen);
+    map->fmtps.assign(1, kOpusFmtp);
+    const uint32_t ssrc = randomSsrc();
+    const std::string cname = "gorc";
+    media.addSSRC(ssrc, cname, std::string("gorc-stream"), std::string("gorc-audio"));
+    track->setDescription(std::move(media));
+    auto rtpConfig = std::make_shared<rtc::RtpPacketizationConfig>(ssrc, cname, static_cast<uint8_t>(*chosen),
+                                                                   rtc::OpusRtpPacketizer::DefaultClockRate);
+    track->setMediaHandler(std::make_shared<rtc::OpusRtpPacketizer>(rtpConfig));
+    track->chainMediaHandler(std::make_shared<rtc::RtcpSrReporter>(rtpConfig));
+}
+
+int Peer::startAudioSender(bool tone) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLED) return GORC_ERR_INVALID_STATE;
+    std::lock_guard<std::mutex> audioLock(audioMutex_);
+    if (audioSource_) return GORC_OK;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!audioTrack_) return GORC_ERR_NOT_FOUND;
+    }
+    std::weak_ptr<Peer> weak = weak_from_this();
+    auto sender = std::make_shared<audio::AudioSender>([weak](std::vector<std::byte> &&packet, uint32_t timestamp) {
+        if (auto self = weak.lock()) self->sendAudio(std::move(packet), timestamp);
+    });
+    if (!sender->ready()) return GORC_ERR_INTERNAL;
+    const auto onAudio = [sender](const float *interleaved, size_t frames, int64_t captureMicros) {
+        sender->push(interleaved, frames, captureMicros);
+    };
+    std::unique_ptr<audio::AudioSource> source;
+    if (tone) {
+        source = audio::startTone(onAudio);
+    } else if (const int result = audio::startCapture(onAudio, source); result != GORC_OK) {
+        return result;
+    }
+    audioSender_ = std::move(sender);
+    audioSource_ = std::move(source);
+    log::info(kTag, "声音发送已开始");
+    return GORC_OK;
+}
+
+int Peer::stopAudioSender() {
+    std::lock_guard<std::mutex> audioLock(audioMutex_);
+    if (!audioSource_) return GORC_OK;
+    audioSource_.reset();  // 返回后采集线程不再调用 audioSender_
+    audioSender_.reset();
+    log::info(kTag, "声音发送已停止，共 " + std::to_string(audioPacketsSent_.load()) + " 个包");
+    return GORC_OK;
+}
+
+void Peer::sendAudio(std::vector<std::byte> &&packet, uint32_t timestamp) {
+    std::shared_ptr<rtc::Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        track = audioTrack_;
+    }
+    if (!track || !track->isOpen()) return;
+    try {
+        track->sendFrame(std::move(packet), rtc::FrameInfo(timestamp));
+        ++audioPacketsSent_;
+    } catch (const std::exception &) {
+        // 连接正在关闭：丢掉这一帧。
+    }
+}
+
+int Peer::startAudioReceiver(bool discard) {
+    if (role_ != GORC_PEER_ROLE_CONTROLLER) return GORC_ERR_INVALID_STATE;
+    std::lock_guard<std::mutex> audioLock(audioMutex_);
+    if (audioSink_) return GORC_OK;
+    auto receiver = audioReceiver_;
+    if (!receiver || !receiver->ready()) return GORC_ERR_NOT_FOUND;
+    const auto render = [receiver](float *out, size_t frames) { receiver->render(out, frames); };
+    if (discard) {
+        audioSink_ = audio::startDiscard(render);
+        return GORC_OK;
+    }
+    const int result = audio::startPlayback(render, audioSink_);
+    if (result == GORC_OK) log::info(kTag, "声音播放已开始");
+    return result;
+}
+
+int Peer::stopAudioReceiver() {
+    std::lock_guard<std::mutex> audioLock(audioMutex_);
+    if (!audioSink_) return GORC_OK;
+    audioSink_.reset();
+    const auto stats = audioReceiver_->stats();
+    log::info(kTag, "声音播放已停止：收到 " + std::to_string(stats.received) + " 个包，丢 " + std::to_string(stats.lost) + "，晚到 " +
+                        std::to_string(stats.late) + "，补 " + std::to_string(stats.concealed) + " 帧，断过 " +
+                        std::to_string(stats.underruns) + " 次");
+    return GORC_OK;
+}
+
+void Peer::audioStats(gorc_audio_stats &out) {
+    out = {};
+    out.packets_sent = audioPacketsSent_.load();
+    if (!audioReceiver_) return;
+    const auto stats = audioReceiver_->stats();
+    out.packets_received = stats.received;
+    out.packets_lost = stats.lost;
+    out.frames_concealed = stats.concealed;
+    out.buffer_ms = stats.queuedFrames * 10;
+    out.peak_permille = static_cast<int>(std::min(1.0f, audioReceiver_->takePeak()) * 1000);
+}
+
 // ---- 信令 ----------------------------------------------------------------------------------------
 
 int Peer::createOffer(std::string &sdp) {
@@ -640,6 +804,7 @@ int Peer::createAnswer(const std::string &offer, std::string &sdp) {
     if (!parseDescription(offer, rtc::Description::Type::Offer, description)) return GORC_ERR_INVALID_ARGUMENT;
     applyRemoteDescription(std::move(*description));
     configureSendTrack();
+    configureAudioSendTrack();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         localDescriptionSet_ = true;
@@ -1117,20 +1282,26 @@ void Peer::destroy() {
     closeGate();
     stopVideoSender();
     stopVideoReceiver();
+    stopAudioSender();
+    stopAudioReceiver();
     for (auto &entry : channels_) entry.second->resetCallbacks();
     std::shared_ptr<rtc::Track> track;
+    std::shared_ptr<rtc::Track> audioTrack;
     std::shared_ptr<rtp::VideoSendHandler> sendHandler;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         track.swap(videoTrack_);
+        audioTrack.swap(audioTrack_);
         sendHandler.swap(sendHandler_);
     }
     if (sendHandler) sendHandler->stop();  // 不持 mutex_：发送线程的回调要进它
     if (track) track->resetCallbacks();
+    if (audioTrack) audioTrack->resetCallbacks();
     pc_->resetCallbacks();
     pc_->close();
     // 在调用方线程上释放 libdatachannel 对象；Peer 本身可能稍后在网络线程上随最后一个回调析构，那时已无重资源。
     track.reset();
+    audioTrack.reset();
     channels_.clear();
     pc_.reset();
     log::info(kTag, "对端连接已关闭");

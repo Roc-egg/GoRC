@@ -40,6 +40,20 @@ sealed interface ControlMessage {
         val clipboardFiles: Boolean = false,
     ) : ControlMessage
 
+    /** 主控端：要不要被控端的声音（ADR-045）；没有授予 audio 时忽略。 */
+    @Serializable
+    @SerialName("audio")
+    data class SetAudio(
+        val on: Boolean,
+    ) : ControlMessage
+
+    /** 被控端：声音采集的情况，收到 [SetAudio] 后与变化时发。旧版本不发，主控端就不显示喇叭。 */
+    @Serializable
+    @SerialName("audio-state")
+    data class AudioState(
+        val state: AudioStateKind,
+    ) : ControlMessage
+
     /**
      * 被控端：剪贴板变成了不经 `gorc-aux` 同步的内容（docs/03 §9.2）。[items] 为 0 表示不是文件：主控端只用知道对方的剪贴板
      * 比本机的新。只发给声明了 `clipboardFiles` 的主控端。
@@ -227,3 +241,26 @@ data class DisplayInfo(
     val scale: Float,
     val primary: Boolean,
 )
+
+/** 被控端声音采集的情况（ADR-045）。 */
+@Serializable
+enum class AudioStateKind {
+    @SerialName("playing")
+    PLAYING,
+
+    /** 主控端没有要。 */
+    @SerialName("off")
+    OFF,
+
+    /** 要在那台设备上先允许（macOS 的屏幕录制、Android 的录制音频）；允许后自动开始。 */
+    @SerialName("permission-required")
+    PERMISSION_REQUIRED,
+
+    /** 那个系统不让应用采集播放的声音。 */
+    @SerialName("unsupported")
+    UNSUPPORTED,
+
+    /** 暂时没能开始（多半是没有声音设备），会自动再试。 */
+    @SerialName("failed")
+    FAILED,
+}

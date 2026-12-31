@@ -11,6 +11,7 @@ import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.DataChannelSpec
@@ -20,6 +21,9 @@ import com.go.rc.core.protocol.SealedBody
 import com.go.rc.core.protocol.chunked.AuxKind
 import com.go.rc.core.protocol.chunked.AuxObject
 import com.go.rc.core.protocol.realtime.RealtimeFrame
+import com.go.rc.core.rtc.AudioOutput
+import com.go.rc.core.rtc.AudioSourceKind
+import com.go.rc.core.rtc.AudioStartResult
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.DisplayDescriptor
 import com.go.rc.core.rtc.IceTransportPolicy
@@ -137,6 +141,9 @@ class LinkConnection(
  *
  * 12. 会话授予 file 权限且宿主能读写文件时，主控端经 `gorc-file` 浏览对方的文件夹、双向传文件（[files]，ADR-041），跨连接续传。
  *
+ * 13. 会话授予 audio 权限时，offer 里多一条 Opus 音频轨；主控端用 `audio` 控制消息说要不要，被控端据此开始、停止采集
+ *    （[AudioSharing]，ADR-045），并用 `audio-state` 说明情况（[remoteAudio]）。
+ *
  * 引擎回调都在引擎线程上，只把事件投进 [events]，由一个协程按顺序处理：既不阻塞引擎线程，
  * 也保证候选在 offer/answer 之后发出、关闭连接不发生在回调里。来自旧连接的事件按 generation 丢弃。
  * 会话结束（任一方 bye、篡改、本方断开、重连失败）时关闭连接。
@@ -166,6 +173,10 @@ class PeerLink(
     fileStore: FileStore? = null,
     /** 强制中继（docs/02 §5.2）：只走 TURN，也不在后台试直连，不让对方看到本机地址。[iceServers] 里要有 TURN。 */
     private val relayOnly: Boolean = false,
+    /** 被控端的声音从哪里来；测试用合成的，不采集系统声音。 */
+    audioSource: AudioSourceKind = AudioSourceKind.SYSTEM,
+    /** 主控端把声音放到哪里；测试只解码不出声。 */
+    private val audioOutput: AudioOutput = AudioOutput.DEVICE,
 ) {
     private val log = Logger("link")
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -225,6 +236,21 @@ class PeerLink(
 
     /** 主控端：被控端的光标（本地绘制用）；对方还没发光标位置（没有声明 drawsCursor 或旧版本）、或本机是被控端时为 null。 */
     val remoteCursor: StateFlow<RemoteCursor?> = mutableRemoteCursor.asStateFlow()
+
+    private val audioGranted = SessionPermission.AUDIO in secure.granted && viewGranted
+    private val mutableRemoteAudio = MutableStateFlow<AudioStateKind?>(null)
+
+    /** 主控端：对方采集声音的情况；没有授予、对方是旧版本，或本机是被控端时为 null，界面不显示喇叭。 */
+    val remoteAudio: StateFlow<AudioStateKind?> = mutableRemoteAudio.asStateFlow()
+
+    /** 被控端：按主控端的要求采集声音；没有授予时为 null。 */
+    private val audioSharing: AudioSharing? = if (audioGranted && role == SessionRole.CONTROLLED) AudioSharing(audioSource) else null
+
+    /** 被控端：声音采集的情况；主控端没有问过、没有授予时为 null。 */
+    val sharingAudio: StateFlow<AudioStateKind?> = audioSharing?.state ?: MutableStateFlow(null)
+
+    /** 主控端：用户要不要听（只在事件循环里写）。 */
+    private var audioOn = false
 
     private val clipboardActive = AtomicBoolean(true)
     private val clipboardGranted = clipboard != null && SessionPermission.CLIPBOARD in secure.granted
@@ -366,6 +392,12 @@ class PeerLink(
         events.trySend(Event.LocalQuality(ControlMessage.SetQuality(mode, maxFps, codec)))
     }
 
+    /** 主控端：要不要对方的声音（ADR-045）：静音、切到别的标签时为 false。被控端调用、没有授予时忽略。可以从任意线程调用。 */
+    fun setAudioOn(on: Boolean) {
+        if (role != SessionRole.CONTROLLER || !audioGranted) return
+        events.trySend(Event.LocalAudio(on))
+    }
+
     /** 同时开着几台设备时，剪贴板只跟正在看的那一台同步（ADR-042）。可以从任意线程调用。 */
     fun setClipboardActive(active: Boolean) = clipboardActive.store(active)
 
@@ -385,6 +417,7 @@ class PeerLink(
                     iceTransportPolicy = if (relayOnly) IceTransportPolicy.RELAY_ONLY else IceTransportPolicy.ALL,
                     role = if (role == SessionRole.CONTROLLER) PeerRole.CONTROLLER else PeerRole.CONTROLLED,
                     bindAddress = bindAddress,
+                    audio = audioGranted,
                 ),
                 object : PeerListener {
                     override fun onLocalCandidate(
@@ -483,6 +516,10 @@ class PeerLink(
                     }
                 }
                 clipboardFiles?.let { launch { it.run() } }
+                audioSharing?.let { sharing ->
+                    launch { sharing.run() }
+                    launch { sharing.state.collect { if (it != null) events.send(Event.AudioChanged(it)) } }
+                }
                 files?.start(this)
                 files?.bind(connection.fileChannel, connection.generation)
                 when (role) {
@@ -607,6 +644,15 @@ class PeerLink(
 
             is Event.LocalSelectDisplay -> {
                 if (connection.controlOpen) connection.control.send(ControlMessage.SelectDisplay(event.index))
+            }
+
+            is Event.LocalAudio -> {
+                audioOn = event.on
+                if (connection.controlOpen) applyAudio()
+            }
+
+            is Event.AudioChanged -> {
+                if (connection.controlOpen) connection.control.send(ControlMessage.AudioState(event.state))
             }
 
             is Event.LocalPrivacyScreen -> {
@@ -1130,6 +1176,7 @@ class PeerLink(
                 )
                 current.control.send(ControlMessage.ClockPing(engine.clockMicros()))
                 quality?.let(current.control::send)
+                applyAudio()
             }
 
             SessionRole.CONTROLLED -> {
@@ -1151,6 +1198,25 @@ class PeerLink(
                 privacy?.let { current.control.send(it.state.value) }
             }
         }
+    }
+
+    /**
+     * 主控端：在当前连接上开始或停止播放，并告诉对方要不要采集。先开自己的再叫对方发，开头的声音不会丢。
+     * 换了连接也要叫：新连接上还没有在放，对方也还没有在发。
+     */
+    private fun applyAudio() {
+        if (role != SessionRole.CONTROLLER || !audioGranted) return
+        val target = connection
+        val on = audioOn
+        loopScope?.launch(Dispatchers.Default) {
+            if (on) {
+                val result = target.peer.startAudioReceiver(audioOutput)
+                if (result != AudioStartResult.STARTED) log.w { "本机放不了声音：$result" }
+            } else {
+                target.peer.stopAudioReceiver()
+            }
+        }
+        target.control.send(ControlMessage.SetAudio(on))
     }
 
     /** 被控端：重新取显示器列表，变了返回 true。 */
@@ -1215,6 +1281,14 @@ class PeerLink(
                     log.i { "改看第 ${message.index + 1} 块显示器（${display.width}×${display.height}）" }
                     connection.control.send(displayListMessage(displays, activeDisplayId))
                 }
+            }
+
+            role == SessionRole.CONTROLLED && message is ControlMessage.SetAudio -> {
+                audioSharing?.set(connection.peer, message.on)
+            }
+
+            role == SessionRole.CONTROLLER && message is ControlMessage.AudioState -> {
+                if (audioGranted) mutableRemoteAudio.value = message.state
             }
 
             role == SessionRole.CONTROLLED && message is ControlMessage.SetPrivacyScreen -> {
@@ -1582,6 +1656,15 @@ class PeerLink(
 
         class LocalPrivacyScreen(
             val on: Boolean,
+        ) : Event
+
+        class LocalAudio(
+            val on: Boolean,
+        ) : Event
+
+        /** 被控端：声音采集开始、停止或出了问题。 */
+        class AudioChanged(
+            val state: AudioStateKind,
         ) : Event
 
         data object PrivacyChanged : Event

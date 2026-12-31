@@ -1,8 +1,11 @@
 package com.go.rc.android
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -15,6 +18,7 @@ import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import com.go.rc.R
 import com.go.rc.controlled.ControlledHost
+import com.go.rc.core.engine.AndroidAudioHost
 import com.go.rc.core.engine.AndroidScreenGeometry
 import com.go.rc.core.engine.AndroidScreenHost
 import com.go.rc.core.log.Logger
@@ -38,8 +42,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 internal class AndroidControlledHost(
     private val context: Context,
     private val launchConsent: (Intent) -> Unit,
+    /** 弹出系统的“录制音频”授权，结果经 [onSoundPermissionResult] 回来。 */
+    private val launchSoundPermission: () -> Unit,
 ) : ControlledHost,
-    AndroidScreenHost {
+    AndroidScreenHost,
+    AndroidAudioHost {
     private val log = Logger("host")
     private val main = Handler(Looper.getMainLooper())
     private val projections = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -51,6 +58,11 @@ internal class AndroidControlledHost(
     private var filesOnly = false
     private var consentPending = false
     private var fileText: String? = null
+
+    /** 对方可以听声音（ADR-045）；每次会话只问一次“录制音频”。 */
+    private var soundAllowed = false
+    private var soundAsked = false
+    private var soundText: String? = null
 
     // ---- ControlledHost ----------------------------------------------------------------------------
 
@@ -78,6 +90,7 @@ internal class AndroidControlledHost(
                 // 不共享屏幕就没有采集的前台服务，切到别的应用后会话要另靠一个存活。
                 if (filesOnly) startFileService(peerName)
             } else {
+                soundAsked = false
                 ControlAccessibilityService.instance?.hideBanner()
                 screen.stop()
                 context.stopService(Intent(context, ScreenCaptureService::class.java))
@@ -108,8 +121,24 @@ internal class AndroidControlledHost(
             }
         main.post {
             fileText = text
-            ControlAccessibilityService.instance?.showBannerDetail(text)
+            showBannerDetail()
         }
+    }
+
+    override fun onSoundAllowed(allowed: Boolean) {
+        main.post { soundAllowed = allowed }
+    }
+
+    override fun onSoundSharing(sharing: Boolean) {
+        main.post {
+            soundText = if (sharing) context.getString(R.string.session_sound) else null
+            showBannerDetail()
+        }
+    }
+
+    /** 浮条的第二行：传文件时写文件，否则写正在传声音。 */
+    private fun showBannerDetail() {
+        ControlAccessibilityService.instance?.showBannerDetail(fileText ?: soundText)
     }
 
     /** 浮条、通知上的“断开”。 */
@@ -120,7 +149,7 @@ internal class AndroidControlledHost(
     /** 用户在会话中途才开启无障碍服务：补上浮条。 */
     fun onInputServiceConnected() {
         peerName?.let(::showBanner)
-        fileText?.let { ControlAccessibilityService.instance?.showBannerDetail(it) }
+        showBannerDetail()
     }
 
     // ---- 共享屏幕的授权 ----------------------------------------------------------------------------
@@ -131,7 +160,13 @@ internal class AndroidControlledHost(
         main.post {
             if (peerName == null || consentPending || screen.active) return@post
             consentPending = true
-            launchConsent(consentIntent())
+            // 先问声音再问屏幕：允许共享屏幕以后用户多半就离开应用了，后台弹不出授权。
+            if (soundAllowed && !soundAsked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasPermission(request = false)) {
+                soundAsked = true
+                launchSoundPermission()
+            } else {
+                launchConsent(consentIntent())
+            }
         }
     }
 
@@ -142,6 +177,11 @@ internal class AndroidControlledHost(
         } else {
             projections.createScreenCaptureIntent()
         }
+
+    /** 答应不答应都接着申请共享屏幕：没有声音照样能用。 */
+    fun onSoundPermissionResult() {
+        if (peerName == null) consentPending = false else launchConsent(consentIntent())
+    }
 
     fun onConsentResult(result: ActivityResult) {
         consentPending = false
@@ -182,6 +222,15 @@ internal class AndroidControlledHost(
     ): Boolean = screen.attach(surface, width, height)
 
     override fun detach() = screen.detach()
+
+    // ---- 声音（引擎的会话线程上调用）---------------------------------------------------------------
+
+    /** 只在共享屏幕之前问（[requestCapture]）；之后用户在系统设置里打开的，引擎每隔几秒会再来看。 */
+    override fun hasPermission(request: Boolean): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun createRecord(bufferBytes: Int): AudioRecord? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) screen.audioRecord(bufferBytes) else null
 
     companion object {
         /** 当前界面的实例；没有界面时为 null，此时服务自行退出。 */

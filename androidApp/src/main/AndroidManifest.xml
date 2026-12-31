@@ -16,6 +16,11 @@
     <!-- 对方只传文件时（ADR-042）没有共享屏幕，切到别的应用后靠这种前台服务继续传。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 被控时把本机播放的声音传给对方（ADR-045）：系统把截取播放的声音归在“录制音频”里，不使用麦克风。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
     <!-- 应用内更新（ADR-037）：把下载好的新版本交给系统安装，每次都要用户在系统窗口里确认。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!--

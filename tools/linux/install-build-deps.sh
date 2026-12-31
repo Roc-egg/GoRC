@@ -16,7 +16,7 @@ export DEBIAN_FRONTEND=noninteractive
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libsecret-1-dev \
   libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-  gstreamer1.0-libav gstreamer1.0-x gstreamer1.0-gl libgl1-mesa-dri \
+  gstreamer1.0-libav gstreamer1.0-pulseaudio gstreamer1.0-x gstreamer1.0-gl libgl1-mesa-dri \
   xvfb xauth dbus gnome-keyring
 
 CMAKE_VERSION=3.31.10

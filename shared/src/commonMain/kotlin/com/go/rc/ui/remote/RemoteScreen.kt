@@ -55,6 +55,7 @@ import com.go.rc.core.model.ConnectionPath
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.InputObstacle
@@ -90,8 +91,10 @@ import gorc.shared.generated.resources.files_title
 import gorc.shared.generated.resources.ic_folder
 import gorc.shared.generated.resources.ic_fullscreen
 import gorc.shared.generated.resources.ic_fullscreen_exit
+import gorc.shared.generated.resources.ic_mute
 import gorc.shared.generated.resources.ic_privacy
 import gorc.shared.generated.resources.ic_shield
+import gorc.shared.generated.resources.ic_sound
 import gorc.shared.generated.resources.ic_stats
 import gorc.shared.generated.resources.remote_back_again
 import gorc.shared.generated.resources.remote_capture_consent
@@ -112,6 +115,11 @@ import gorc.shared.generated.resources.remote_privacy_off
 import gorc.shared.generated.resources.remote_privacy_on
 import gorc.shared.generated.resources.remote_reconnecting
 import gorc.shared.generated.resources.remote_secure_established
+import gorc.shared.generated.resources.remote_sound_failed
+import gorc.shared.generated.resources.remote_sound_off
+import gorc.shared.generated.resources.remote_sound_on
+import gorc.shared.generated.resources.remote_sound_permission
+import gorc.shared.generated.resources.remote_sound_unsupported
 import gorc.shared.generated.resources.remote_stats
 import gorc.shared.generated.resources.remote_view_only_badge
 import gorc.shared.generated.resources.remote_waiting_video
@@ -144,6 +152,7 @@ internal fun RemoteScreen(
     session: RemoteSession,
     qualityMode: QualityMode,
     onQualityModeChange: (QualityMode) -> Unit,
+    sound: SoundSwitch,
     onDisconnect: () -> Unit,
     /** 本机系统有返回键或返回手势。 */
     hasSystemBack: Boolean,
@@ -208,6 +217,20 @@ internal fun RemoteScreen(
             InputObstacle.SECURE_DESKTOP -> Res.string.remote_input_secure
             InputObstacle.UNRESPONSIVE -> Res.string.remote_input_unresponsive
         }?.takeIf { explainObstacle && connected != null }
+    // 对方的声音（ADR-045）：放不出来时说明原因与对方该怎么做，同样只显示一会儿。
+    val audio by (link?.remoteAudio ?: NoAudio).collectAsState()
+    var explainAudio by remember(audio) { mutableStateOf(true) }
+    LaunchedEffect(audio) {
+        delay(OBSTACLE_NOTICE_MILLIS)
+        explainAudio = false
+    }
+    val audioNotice =
+        when (audio) {
+            AudioStateKind.PERMISSION_REQUIRED -> Res.string.remote_sound_permission
+            AudioStateKind.UNSUPPORTED -> Res.string.remote_sound_unsupported
+            AudioStateKind.FAILED -> Res.string.remote_sound_failed
+            AudioStateKind.PLAYING, AudioStateKind.OFF, null -> null
+        }?.takeIf { explainAudio && sound.on && connected != null }
     val privacy by (link?.remotePrivacy ?: NoPrivacy).collectAsState()
     // 文件传输：对方授予了、两边都支持时才有入口。界面关掉后照样在传，再打开时还在原来的文件夹。
     val files = session.files
@@ -280,6 +303,8 @@ internal fun RemoteScreen(
             showFiles = session.showFiles,
             transferring = transferring,
             onOpenFiles = if (filesAvailable) session::openFiles else null,
+            sound = sound.takeIf { audio != null },
+            soundWorks = audio?.audible == true,
         )
 
     // 系统的返回：控制 Android 时替对方按“返回”；其余情况连按两次才断开——在触控板上滑动时很容易从屏幕边缘误触返回手势。
@@ -368,8 +393,8 @@ internal fun RemoteScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = toast.background(GoRcColors.Hud, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp),
                 )
-            } else if (obstacleNotice != null) {
-                PictureNotice(stringResource(obstacleNotice), toast.padding(horizontal = 16.dp))
+            } else {
+                (obstacleNotice ?: audioNotice)?.let { PictureNotice(stringResource(it), toast.padding(horizontal = 16.dp)) }
             }
             if (session.showFiles && files != null) {
                 FilesEffects(session)
@@ -390,7 +415,7 @@ internal fun RemoteScreen(
             // 统计同样悬浮：打开、关掉都不能让画面忽大忽小。
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 picture(Modifier.fillMaxSize())
-                if (showStats || obstacleNotice != null) {
+                if (showStats || obstacleNotice != null || audioNotice != null) {
                     overlay?.Show(
                         // 往下让开一点：对方窗口的关闭按钮常常就在画面的右上角。
                         modifier = Modifier.align(Alignment.TopEnd).padding(top = STATS_TOP.dp, end = 14.dp, bottom = 14.dp),
@@ -399,6 +424,7 @@ internal fun RemoteScreen(
                         // 浏览器一次只能在画面上留出一处，所以说明与统计放在一起。
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
                             obstacleNotice?.let { PictureNotice(stringResource(it)) }
+                            audioNotice?.let { PictureNotice(stringResource(it)) }
                             if (showStats) StatsOverlay(stats, remoteVideo, remoteStats, safetyNumber)
                         }
                     }
@@ -464,7 +490,20 @@ internal class SessionControls(
     val transferring: Boolean,
     /** 对方没有授予，或有一边不支持时为 null，不显示按钮。 */
     val onOpenFiles: (() -> Unit)?,
+    /** 对方授予了声音、也说明了情况时才有。 */
+    val sound: SoundSwitch?,
+    /** 对方采集得到；为 false 时喇叭变灰，仍然可以开关。 */
+    val soundWorks: Boolean,
 )
+
+/** 放不放对方的声音（设置里的 `soundOn`）。 */
+internal class SoundSwitch(
+    val on: Boolean,
+    val onChange: (Boolean) -> Unit,
+)
+
+/** 对方采集得到声音：正在放，或者只是我们没有要。 */
+internal val AudioStateKind.audible: Boolean get() = this == AudioStateKind.PLAYING || this == AudioStateKind.OFF
 
 /** 桌面全屏时悬浮在画面上边正中的工具栏，按 [EdgeReveal] 出现与收回。 */
 @Composable
@@ -621,6 +660,19 @@ private fun SessionTools(
             selected = on,
         )
     }
+    controls.sound?.let { sound ->
+        IconAction(
+            if (sound.on) Res.drawable.ic_sound else Res.drawable.ic_mute,
+            stringResource(if (sound.on) Res.string.remote_sound_off else Res.string.remote_sound_on),
+            { sound.onChange(!sound.on) },
+            tint =
+                when {
+                    !controls.soundWorks -> MaterialTheme.colorScheme.outline
+                    sound.on -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.error
+                },
+        )
+    }
     controls.onOpenFiles?.let { open ->
         Box {
             IconAction(Res.drawable.ic_folder, stringResource(Res.string.files_title), open, selected = controls.showFiles)
@@ -717,6 +769,7 @@ private val NoVideo: StateFlow<ControlMessage.VideoState?> = MutableStateFlow(nu
 private val NoStreamStats: StateFlow<ControlMessage.StreamStats?> = MutableStateFlow(null)
 private val NoFiles: StateFlow<Boolean> = MutableStateFlow(false)
 private val NoClipboardCard: StateFlow<ClipboardCard?> = MutableStateFlow(null)
+private val NoAudio: StateFlow<AudioStateKind?> = MutableStateFlow(null)
 private val NoObstacle: StateFlow<InputObstacle> = MutableStateFlow(InputObstacle.NONE)
 
 private val NoDisplays: StateFlow<ControlMessage.DisplayList?> = MutableStateFlow(null)

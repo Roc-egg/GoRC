@@ -59,6 +59,7 @@ import com.go.rc.ConnectStatus
 import com.go.rc.PictureOverlay
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.QualityMode
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.session.link.LinkState
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.AppDialog
@@ -79,7 +80,9 @@ import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.errorText
 import com.go.rc.ui.home.progressText
 import com.go.rc.ui.remote.RemoteScreen
+import com.go.rc.ui.remote.SoundSwitch
 import com.go.rc.ui.remote.TransferDot
+import com.go.rc.ui.remote.audible
 import com.go.rc.ui.theme.GoRcTheme
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.files_leave_confirm
@@ -91,6 +94,8 @@ import gorc.shared.generated.resources.home_action_files
 import gorc.shared.generated.resources.home_connect_cancel
 import gorc.shared.generated.resources.ic_add
 import gorc.shared.generated.resources.ic_close
+import gorc.shared.generated.resources.ic_mute
+import gorc.shared.generated.resources.ic_sound
 import gorc.shared.generated.resources.remote_disconnect
 import gorc.shared.generated.resources.tabs_close
 import gorc.shared.generated.resources.tabs_close_others
@@ -99,6 +104,8 @@ import gorc.shared.generated.resources.tabs_new
 import gorc.shared.generated.resources.tabs_no_devices
 import gorc.shared.generated.resources.tabs_other_address
 import gorc.shared.generated.resources.tabs_reconnect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import org.jetbrains.compose.resources.StringResource
@@ -121,6 +128,7 @@ internal fun sessionWindows(
     fontFamily: FontFamily?,
     qualityMode: QualityMode,
     onQualityModeChange: (QualityMode) -> Unit,
+    sound: SoundSwitch,
     /** 在主窗口里连：要输入设备码或地址时。 */
     onShowMain: () -> Unit,
 ): List<AppWindow> {
@@ -145,6 +153,7 @@ internal fun sessionWindows(
                         scope,
                         qualityMode,
                         onQualityModeChange,
+                        sound,
                         localName,
                         environment.platform,
                         controlsWidth,
@@ -194,6 +203,7 @@ private fun SessionWindowContent(
     scope: AppWindowScope,
     qualityMode: QualityMode,
     onQualityModeChange: (QualityMode) -> Unit,
+    sound: SoundSwitch,
     localName: String,
     localPlatform: DevicePlatform,
     controlsWidth: Dp,
@@ -218,7 +228,7 @@ private fun SessionWindowContent(
                 }, onClose = sessions::close, onMenu = { menu = it }, onNew = {
                     val justDismissed = dismissedAt?.let { it.elapsedNow() < REOPEN_GUARD } == true
                     if (!justDismissed) menu = TabMenu(null, it)
-                }, newOpen = menu?.let { it.tab == null } == true)
+                }, newOpen = menu?.let { it.tab == null } == true, soundOn = sound.on)
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val tab = window.active
@@ -229,6 +239,7 @@ private fun SessionWindowContent(
                             session = session,
                             qualityMode = qualityMode,
                             onQualityModeChange = onQualityModeChange,
+                            sound = sound,
                             onDisconnect = { sessions.close(tab) },
                             hasSystemBack = false,
                             fullscreen = scope.fullscreen,
@@ -305,6 +316,7 @@ private fun TabStrip(
     onMenu: (TabMenu) -> Unit,
     onNew: (IntOffset) -> Unit,
     newOpen: Boolean,
+    soundOn: Boolean,
 ) {
     Row(
         modifier =
@@ -320,6 +332,7 @@ private fun TabStrip(
                 TabItem(
                     tab,
                     active = tab === window.active,
+                    soundOn = soundOn,
                     onSelect = { onSelect(tab) },
                     onClose = { onClose(tab) },
                     onMenu = { onMenu(TabMenu(tab, it)) },
@@ -350,6 +363,7 @@ private fun TabStrip(
 private fun TabItem(
     tab: SessionTab,
     active: Boolean,
+    soundOn: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
     onMenu: (IntOffset) -> Unit,
@@ -373,6 +387,7 @@ private fun TabItem(
                 ?.transfers
                 ?.map { it.listed().current() != null } ?: flowOf(false)
         }.collectAsState(false)
+    val audio by (live?.link?.remoteAudio ?: NoAudio).collectAsState()
     val color =
         when {
             broken -> scheme.error
@@ -413,6 +428,15 @@ private fun TabItem(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
+        // 只有正在看的这一台出声，小图标写明现在放没放。
+        if (active && audio?.audible == true) {
+            LineIcon(
+                if (soundOn) Res.drawable.ic_sound else Res.drawable.ic_mute,
+                contentDescription = null,
+                size = 14.dp,
+                tint = scheme.onSurfaceVariant,
+            )
+        }
         when {
             connecting -> CircularProgressIndicator(Modifier.size(13.dp), color = scheme.primary, strokeWidth = 2.dp)
             transferring -> TransferDot(Modifier)
@@ -635,3 +659,5 @@ private const val TAB_STRIP_HEIGHT = 40
 private const val MENU_DEVICES = 8
 
 private val REOPEN_GUARD = 400.milliseconds
+
+private val NoAudio: StateFlow<AudioStateKind?> = MutableStateFlow(null)

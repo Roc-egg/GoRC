@@ -65,12 +65,16 @@ class BrowserRtcPeer internal constructor(
     private val pendingCandidates = mutableListOf<Pair<String, String>>()
     private var stream: JsAny? = null
     private var videoElement: JsAny? = null
+
+    /** 播放声音的 `<audio>`，不放进页面；会话没有授予声音时为 null。 */
+    private val audioElement: JsAny? = if (config.audio) jsNewAudio() else null
     private var stats = VideoStats()
     private var details = VideoDetails()
     private var path: ConnectionPath? = null
 
     init {
         jsAddVideoReceiver(pc)
+        audioElement?.let { jsAddAudioReceiver(pc, it) }
         jsOnTrack(pc) { mediaStream ->
             if (closed) return@jsOnTrack
             stream = mediaStream
@@ -155,6 +159,17 @@ class BrowserRtcPeer internal constructor(
 
     override fun stopVideoReceiver() = Unit
 
+    /** 点“连接”就是用户操作过页面，浏览器允许出声；静音时被控端停发，这里也停下，不留着没用的播放。 */
+    override fun startAudioReceiver(output: AudioOutput): AudioStartResult {
+        val element = audioElement?.takeIf { !closed } ?: return AudioStartResult.FAILED
+        jsPlay(element, on = true)
+        return AudioStartResult.STARTED
+    }
+
+    override fun stopAudioReceiver() {
+        audioElement?.let { jsPlay(it, on = false) }
+    }
+
     override fun videoStats(): VideoStats = stats
 
     override fun videoDetails(): VideoDetails = details
@@ -180,6 +195,7 @@ class BrowserRtcPeer internal constructor(
         videoElement?.let { jsSetSource(it, null) }
         videoElement = null
         stream = null
+        audioElement?.let { jsPlay(it, on = false) }
         jsClose(pc)
     }
 
@@ -351,6 +367,24 @@ private fun jsAddVideoReceiver(pc: JsAny): Unit =
     }""",
     )
 
+private fun jsNewAudio(): JsAny = js("new Audio()")
+
+private fun jsAddAudioReceiver(
+    pc: JsAny,
+    audio: JsAny,
+): Unit =
+    js(
+        """{
+        const transceiver = pc.addTransceiver('audio', { direction: 'recvonly' });
+        audio.srcObject = new MediaStream([transceiver.receiver.track]);
+    }""",
+    )
+
+private fun jsPlay(
+    audio: JsAny,
+    on: Boolean,
+): Unit = js("{ if (on) audio.play().catch(() => {}); else audio.pause(); }")
+
 private fun jsOnTrack(
     pc: JsAny,
     onStream: (JsAny) -> Unit,
@@ -380,7 +414,14 @@ private fun jsOnConnectionState(
 private fun jsConnectionState(pc: JsAny): String = js("pc.connectionState")
 
 private fun jsCreateOffer(pc: JsAny): Promise<JsString> =
-    js("pc.createOffer().then((offer) => pc.setLocalDescription(offer)).then(() => pc.localDescription.sdp)")
+    js(
+        """pc.createOffer().then((offer) => {
+        // 浏览器默认按单声道解 Opus，要在自己的描述里写明立体声；写法不认得时原样用。
+        const opus = offer.sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i);
+        const stereo = opus ? offer.sdp.replace(new RegExp('(a=fmtp:' + opus[1] + ' [^\r\n]*)'), '$1;stereo=1') : offer.sdp;
+        return pc.setLocalDescription({ type: 'offer', sdp: stereo }).catch(() => pc.setLocalDescription(offer));
+    }).then(() => pc.localDescription.sdp)""",
+    )
 
 private fun jsSetRemoteAnswer(
     pc: JsAny,

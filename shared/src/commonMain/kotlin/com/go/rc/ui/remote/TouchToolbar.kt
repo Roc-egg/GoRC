@@ -94,6 +94,7 @@ import gorc.shared.generated.resources.remote_mode_trackpad
 import gorc.shared.generated.resources.remote_picture_menu
 import gorc.shared.generated.resources.remote_privacy
 import gorc.shared.generated.resources.remote_right_click
+import gorc.shared.generated.resources.remote_sound
 import gorc.shared.generated.resources.remote_special_keys
 import gorc.shared.generated.resources.remote_stats
 import gorc.shared.generated.resources.remote_view_only_badge
@@ -522,6 +523,7 @@ private fun PictureMenu(
         controls.privacyOn?.let { on ->
             item(stringResource(Res.string.remote_privacy), on) { controls.onPrivacyChange(!on) }
         }
+        controls.sound?.let { sound -> item(stringResource(Res.string.remote_sound), sound.on) { sound.onChange(!sound.on) } }
         item(stringResource(Res.string.remote_stats), controls.showStats, controls.onToggleStats)
     }
 }

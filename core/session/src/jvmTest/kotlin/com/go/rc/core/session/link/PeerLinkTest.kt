@@ -10,12 +10,15 @@ import com.go.rc.core.model.FrameRateLimit
 import com.go.rc.core.model.QualityMode
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.VideoCodec
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.protocol.CaptureStateKind
 import com.go.rc.core.protocol.ControlMessage
 import com.go.rc.core.protocol.InputObstacle
 import com.go.rc.core.protocol.realtime.PointerButton
 import com.go.rc.core.protocol.realtime.RealtimeEvent
 import com.go.rc.core.protocol.realtime.RealtimeFrame
+import com.go.rc.core.rtc.AudioOutput
+import com.go.rc.core.rtc.AudioSourceKind
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.DisplayDescriptor
@@ -354,6 +357,59 @@ class PeerLinkTest {
             assertEquals(listOf("${FileTransfersTest.STAGING}/照片.jpg"), assertIs<ClipboardContent.Files>(here.written.single()).paths)
             delay(1_200) // 两轮轮询：各自写进剪贴板的不当成新复制的
             assertEquals(ClipboardStage.FETCHED, clipboard.card.value?.stage)
+            session.close()
+            withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
+        }
+
+    /** 声音（ADR-045）在真实的连接上走一遍：主控端要了才采集，静音就停，断线重连后接着放。用合成的音源，不出声。 */
+    @Test
+    fun soundFollowsTheControllersWishAcrossReconnects() =
+        realTimeHandshakeTest { env ->
+            val engine = rtcEngine() ?: return@realTimeHandshakeTest
+            val requested = setOf(SessionPermission.VIEW_SCREEN, SessionPermission.AUDIO)
+            val session = assertIs<HandshakeOutcome.Established>(env.connect(PASSWORD, requested)).session
+            val controlled = withTimeout(5_000) { env.endpoint.activeSession.first { it != null } }!!
+            val controlledLink =
+                PeerLink(
+                    controlled,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    VideoSource.TEST_PATTERN,
+                    RecordingInjector(),
+                    local = LocalCapabilities(DevicePlatform.MACOS),
+                    cursorReader = FakeCursorReader(),
+                    audioSource = AudioSourceKind.TONE,
+                )
+            val controllerLink =
+                PeerLink(
+                    session,
+                    engine,
+                    emptyList(),
+                    LOOPBACK,
+                    env.scope,
+                    local = LocalCapabilities(DevicePlatform.WINDOWS),
+                    audioOutput = AudioOutput.DISCARD,
+                )
+            assertNull(controllerLink.remoteAudio.value)
+            controllerLink.setAudioOn(true) // 控制通道还没打开：打开后说
+            withTimeout(15_000) { controllerLink.remoteAudio.first { it == AudioStateKind.PLAYING } }
+            withTimeout(5_000) { while (controllerLink.peer.audioStats().peak < 0.4) delay(50) }
+            assertEquals(AudioStateKind.PLAYING, controlledLink.sharingAudio.value)
+
+            controllerLink.setAudioOn(false)
+            withTimeout(5_000) { controllerLink.remoteAudio.first { it == AudioStateKind.OFF } }
+            delay(300)
+            val sent = controlledLink.peer.audioStats().packetsSent
+            delay(300)
+            assertEquals(sent, controlledLink.peer.audioStats().packetsSent, "静音以后不再采集、不再发")
+
+            controllerLink.setAudioOn(true)
+            withTimeout(5_000) { controllerLink.remoteAudio.first { it == AudioStateKind.PLAYING } }
+            controlledLink.peer.close()
+            withTimeout(30_000) { controllerLink.current.first { it.generation == 1 } }
+            withTimeout(15_000) { while (controllerLink.peer.audioStats().peak < 0.4) delay(50) }
             session.close()
             withTimeout(5_000) { controlledLink.state.first { it == LinkState.Closed } }
         }

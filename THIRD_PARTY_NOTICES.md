@@ -40,6 +40,7 @@ Go远程以 AGPL-3.0-only 发布（见 `LICENSE`）。以下为当前随应用�
 | libsrtp（libdatachannel 子模块） | 随 libdatachannel | BSD-3-Clause |
 | plog（libdatachannel 子模块，头文件库） | 随 libdatachannel | MIT |
 | OpenSSL | 3.5.10 | Apache-2.0 |
+| Opus（libopus） | 1.6.1 | BSD-3-Clause |
 
 MPL-2.0 组件未作修改，源码随本仓库子模块公开。libdatachannel 自带的 nlohmann/json 只用于其示例程序，不编入引擎。
 

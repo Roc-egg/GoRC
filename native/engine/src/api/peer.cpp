@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 
+#include "audio/audio_pipeline.hpp"
 #include "gorc/engine.h"
 #include "transport/peer.hpp"
 #include "util/clock.hpp"
@@ -309,6 +310,43 @@ GORC_API int gorc_video_sender_get_state(gorc_peer *peer, gorc_video_sender_stat
     return guarded("读取视频发送状态", [&] {
         *out = gorc_video_sender_state{};
         return peer->peer->videoSenderState(*out);
+    });
+}
+
+GORC_API int gorc_audio_enable(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("启用声音", [&] { return peer->peer->enableAudio(); });
+}
+
+GORC_API int gorc_audio_capture_supported(void) {
+    return guarded("查询声音采集", [] { return gorc::audio::captureSupported() ? 1 : 0; });
+}
+
+GORC_API int gorc_audio_sender_start(gorc_peer *peer, int source) {
+    if (peer == nullptr || (source != GORC_AUDIO_SOURCE_SYSTEM && source != GORC_AUDIO_SOURCE_TONE)) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("开始发送声音", [&] { return peer->peer->startAudioSender(source == GORC_AUDIO_SOURCE_TONE); });
+}
+
+GORC_API int gorc_audio_sender_stop(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("停止发送声音", [&] { return peer->peer->stopAudioSender(); });
+}
+
+GORC_API int gorc_audio_receiver_start(gorc_peer *peer, int output) {
+    if (peer == nullptr || (output != GORC_AUDIO_OUTPUT_DEVICE && output != GORC_AUDIO_OUTPUT_DISCARD)) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("开始播放声音", [&] { return peer->peer->startAudioReceiver(output == GORC_AUDIO_OUTPUT_DISCARD); });
+}
+
+GORC_API int gorc_audio_receiver_stop(gorc_peer *peer) {
+    if (peer == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("停止播放声音", [&] { return peer->peer->stopAudioReceiver(); });
+}
+
+GORC_API int gorc_audio_get_stats(gorc_peer *peer, gorc_audio_stats *out) {
+    if (peer == nullptr || out == nullptr) return GORC_ERR_INVALID_ARGUMENT;
+    return guarded("读取声音统计", [&] {
+        peer->peer->audioStats(*out);
+        return GORC_OK;
     });
 }
 

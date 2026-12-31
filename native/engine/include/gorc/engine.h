@@ -727,6 +727,53 @@ GORC_API int gorc_session_check_password(const char *password_utf8);
 GORC_API int gorc_session_unlock(const char *password_utf8);
 
 /* ==================================================================================================
+ * 被控端的声音（ADR-045，docs/04 §10）
+ *
+ * Opus 48 kHz 立体声，走与画面同一条连接里单独的音频轨。两端都要在交换 SDP 之前调用 gorc_audio_enable；
+ * 主控端的 offer 里才有这条轨，被控端没有调用时拒绝它。
+ * ================================================================================================== */
+
+/** 给这条连接加上（主控端）或接受（被控端）音频轨。只能在 create_offer / create_answer 之前调用。 */
+GORC_API int gorc_audio_enable(gorc_peer *peer);
+
+/** 声音从哪里来 */
+#define GORC_AUDIO_SOURCE_SYSTEM 0 /* 系统正在播放的声音 */
+#define GORC_AUDIO_SOURCE_TONE 1   /* 440 Hz，不需要权限，供自检与测试 */
+
+/** 本系统能不能采集播放的声音：1 能、0 不能（iOS、鸿蒙、早于 13 的 macOS、早于 10 的 Android）。不申请权限。 */
+GORC_API int gorc_audio_capture_supported(void);
+
+/**
+ * 被控端：开始采集并发送；已经在发送时返回 GORC_OK。没有系统权限返回 GORC_ERR_PERMISSION_DENIED，
+ * 对方没有要这条轨返回 GORC_ERR_NOT_FOUND。可能阻塞几百毫秒，不要在界面线程上调用。
+ */
+GORC_API int gorc_audio_sender_start(gorc_peer *peer, int source);
+
+/** 停止采集与发送；没有在发送时也返回 GORC_OK。 */
+GORC_API int gorc_audio_sender_stop(gorc_peer *peer);
+
+/** 声音放到哪里 */
+#define GORC_AUDIO_OUTPUT_DEVICE 0  /* 系统的默认输出设备 */
+#define GORC_AUDIO_OUTPUT_DISCARD 1 /* 照常解码，不出声，供测试 */
+
+/** 主控端：开始播放收到的声音；已经在播放时返回 GORC_OK。没有输出设备返回 GORC_ERR_UNAVAILABLE。 */
+GORC_API int gorc_audio_receiver_start(gorc_peer *peer, int output);
+
+/** 停止播放；没有在播放时也返回 GORC_OK。 */
+GORC_API int gorc_audio_receiver_stop(gorc_peer *peer);
+
+typedef struct gorc_audio_stats {
+    uint64_t packets_sent;
+    uint64_t packets_received;
+    uint64_t packets_lost;     /* 一直没等到的 */
+    uint64_t frames_concealed; /* 补出来的，每帧 10 ms */
+    int buffer_ms;             /* 现在攒着多少 */
+    int peak_permille;         /* 上次读取之后放出来的最大音量，0–1000 */
+} gorc_audio_stats;
+
+GORC_API int gorc_audio_get_stats(gorc_peer *peer, gorc_audio_stats *out);
+
+/* ==================================================================================================
  * 剪贴板（桌面，ADR-043）
  * ================================================================================================== */
 

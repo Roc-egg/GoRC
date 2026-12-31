@@ -53,6 +53,9 @@ interface RtcEngine {
 
     /** 被控端的自动解锁（ADR-035）；只有 macOS 能做到，其他平台为 null。 */
     val sessionUnlock: SessionUnlock? get() = null
+
+    /** 被控端能不能采集系统正在播放的声音（ADR-045）；不申请权限。 */
+    val capturesAudio: Boolean get() = false
 }
 
 /** 自动解锁（ADR-035）。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，不保存、不写日志。 */
@@ -199,6 +202,8 @@ data class PeerConfig(
     val certificate: DtlsCertificate? = null,
     /** 只在该地址上收集主机候选；null 为所有网卡。只用于诊断与测试（如 "127.0.0.1"），正式会话不要设置。 */
     val bindAddress: String? = null,
+    /** 带上被控端的声音（ADR-045）：会话授予了 audio 才为 true。主控端据此在 offer 里要，被控端据此接受。 */
+    val audio: Boolean = false,
 )
 
 /** 会话角色。 */
@@ -313,6 +318,22 @@ interface RtcPeer {
 
     fun stopVideoReceiver()
 
+    /**
+     * 被控端：开始采集并发送声音（ADR-045），[PeerConfig.audio] 为 true 时才有用；已经在发送时直接返回 STARTED。
+     * 可能阻塞几百毫秒，不要在界面线程调用。
+     */
+    fun startAudioSender(source: AudioSourceKind = AudioSourceKind.SYSTEM): AudioStartResult = AudioStartResult.NOT_SUPPORTED
+
+    fun stopAudioSender() = Unit
+
+    /** 主控端：开始播放收到的声音；没有输出设备时返回 FAILED。 */
+    fun startAudioReceiver(output: AudioOutput = AudioOutput.DEVICE): AudioStartResult = AudioStartResult.NOT_SUPPORTED
+
+    fun stopAudioReceiver() = Unit
+
+    /** 声音的统计；连接已关闭时各项为 0。 */
+    fun audioStats(): AudioStats = AudioStats()
+
     /** 视频统计（自会话开始累计），用于“等待首帧”提示与诊断。 */
     fun videoStats(): VideoStats
 
@@ -334,6 +355,44 @@ interface RtcPeer {
     /** 关闭连接并停止视频；之后不再有任何回调。可以重复调用。 */
     fun close()
 }
+
+/** 被控端的声音从哪里来。 */
+enum class AudioSourceKind {
+    /** 系统正在播放的声音，不包括麦克风。 */
+    SYSTEM,
+
+    /** 440 Hz，不需要权限，用于测试。 */
+    TONE,
+}
+
+/** 主控端把声音放到哪里。 */
+enum class AudioOutput {
+    DEVICE,
+
+    /** 照常解码，不出声，用于测试。 */
+    DISCARD,
+}
+
+enum class AudioStartResult {
+    STARTED,
+
+    /** 没有系统权限（macOS 的屏幕录制、Android 的录制音频）。 */
+    PERMISSION_DENIED,
+    NOT_SUPPORTED,
+
+    /** 没有声音设备、对方没有要声音，或内部错误；可以稍后再试。 */
+    FAILED,
+}
+
+/** [peak] 为上次读取之后放出来的最大音量（0–1）。 */
+data class AudioStats(
+    val packetsSent: Long = 0,
+    val packetsReceived: Long = 0,
+    val packetsLost: Long = 0,
+    val framesConcealed: Long = 0,
+    val bufferMillis: Int = 0,
+    val peak: Double = 0.0,
+)
 
 /** 对端连接事件。 */
 interface PeerListener {

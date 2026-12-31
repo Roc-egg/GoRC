@@ -113,6 +113,7 @@ GoRC/
 - 局域网权限：Android 17 起（targetSdk 37）访问局域网要 `ACCESS_LOCAL_NETWORK` 运行时授权，`MainActivity` 在第一次启动时申请，局域网发现等用户答复后才开始。没有授权时系统只放行用户在“选择要连接的设备”窗口里选过的设备，手动输入或粘贴的其他局域网地址、WebRTC 的局域网候选都会超时；拒绝后不再浏览局域网设备，要到系统设置里重新允许（2026-12-22 荣耀 Magic8 真机验证）。
 - 剪贴板：Android 12 起每读一次别的应用复制的内容都会提示“已粘贴”，所以不轮询读取，改为监听剪贴板变化、变了读一次（`AndroidClipboard`）；会话开始前的内容从不读取。图片在剪贴板里只能是一个地址：收到的写进缓存文件夹，经 `FileProvider` 交给粘贴的应用（系统只临时允许它读这一个文件）；本机复制的图片不是 PNG、JPEG 时转成 PNG。
 - 文件（ADR-041）：与桌面共用 `DiskFiles`（java.nio），直接按路径读写共享存储。Android 11 起要用户打开“所有文件访问权限”（`MANAGE_EXTERNAL_STORAGE`，只能去系统设置里开，回到应用时重新检查），更早的系统是读写存储的运行时授权。收到的经 `MediaScannerConnection` 登记，相册里才看得到。主控端切到后台约十秒后被系统冻结，传输随连接中断，回来后重连续传；超过重连时限会话就结束了。
+- 声音（ADR-045）：`ScreenProjection.audioRecord` 用共享屏幕的授权建 `AudioRecord`，`AndroidAudioCapture`（core:engine）一个线程读出来送进引擎；播放用 AAudio。系统把截取播放的声音也归在“录制音频”里，在共享屏幕的弹窗之前先问一次；拒绝了照常共享画面。
 - 对方只传文件时（ADR-042）没有共享屏幕，由 `dataSync` 类型的前台服务 `FileSessionService` 让会话在后台存活；Android 15 起系统限制它一天最多 6 小时，到时停掉服务，会话还在。应用在后台时系统不让启动前台服务，这时照常传，只是可能很快被暂停。
 - 被控的权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`FOREGROUND_SERVICE_DATA_SYNC`；`POST_NOTIFICATIONS` 只在没有开启无障碍服务（没有浮条）的会话里申请；无障碍服务受 `BIND_ACCESSIBILITY_SERVICE` 保护。
 - ABI：`arm64-v8a`（真机）、`x86_64`（模拟器）。
@@ -158,6 +159,7 @@ GoRC/
   - AWT 在 macOS 上总是先把按键交给系统输入法，`enableInputMethods(false)` 只是不理会结果，中文输入法照样弹出候选条；画面取得焦点时，引擎让 AWT 视图的 `inputContext` 返回 nil（`input_method_macos.mm`）。
 - 被控浮条：`ControlledFloatingBar`（`shared` 的 jvmMain）是单独的置顶、无边框、不抢焦点的小窗口，会话期间一直显示，不随应用窗口最小化；经 `ControlledIndicator` 与共享代码衔接，Android 的悬浮窗实现同一个接口（ADR-027）。macOS 上别的应用全屏时它不在那个空间里，这时由系统菜单栏的屏幕录制标记提示。
 - 剪贴板：`AwtClipboard`（`shared` 的 jvmMain）读写系统剪贴板的文本与图片，会话层每 500 ms 问一次引擎的 `gorc_clipboard_change_count`，变了才读，经 `gorc-aux` 同步（docs/03 §9.4、ADR-043）。剪贴板被别的程序占用时按“暂时读不到”处理，下一轮再试。
+- 声音（ADR-045）：`audio_source_macos.mm` 单独开一条 ScreenCaptureKit 采集流，`audio_windows.cpp` 用 WASAPI 环回，`audio_linux.cpp` 经 GStreamer 的 PulseAudio 元件录默认输出的监听源；播放分别用音频单元、WASAPI 共享模式与同一套 GStreamer 元件。默认设备变了都会跟过去。
 - 剪贴板里的文件（ADR-044）：会话层的 `ClipboardFiles` 决定粘贴的按键要不要拦下、什么时候替用户按；传输借用 `FileTransfers`，收到的放在缓存目录的 `clipboard-files/` 里，由 `ClipboardStaging` 清理。读用 AWT；写在 macOS 上由引擎的 `gorc_clipboard_set_files` 完成——AWT 写的是以 0 分隔的路径，访达不认。
 - 文件（ADR-041）：`DiskFiles` 读写磁盘，`DesktopPlaces` 找常用文件夹与磁盘——Windows 的桌面、文档常被 OneDrive 挪走，经 PowerShell 问系统（只问一次）；Linux 读 `user-dirs.dirs`；断开的网络磁盘问容量会卡很久，两秒没有答复就不显示容量。从系统文件管理器拖入在 `DesktopFilesHost`。
 - 控制窗口与文件窗口（ADR-042）：共享代码的 `OpenSessions` 记着开了哪些会话、在哪个窗口的哪个标签，`sessionWindows()` 每次给出现在该开着的窗口，经 `AppWindows` 交给宿主的 `DesktopWindows`。

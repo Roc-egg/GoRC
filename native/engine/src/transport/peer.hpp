@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/audio_pipeline.hpp"
 #include "gorc/engine.h"
 #include "transport/relay_only.hpp"
 #include "video/video_pipeline.hpp"
@@ -20,6 +21,11 @@
 namespace gorc::rtp {
 class VideoReceiveHandler;
 class VideoSendHandler;
+}
+
+namespace gorc::audio {
+class AudioReceiver;
+class AudioSender;
 }
 
 namespace gorc::transport {
@@ -74,6 +80,14 @@ public:
     /** 被控端：带宽估计；对端还没回反馈（或不支持）返回 GORC_ERR_NOT_FOUND。 */
     int networkState(gorc_network_state &out);
 
+    /** 声音（ADR-045）：交换 SDP 之前调用，这条连接才有音频轨。 */
+    int enableAudio();
+    int startAudioSender(bool tone);
+    int stopAudioSender();
+    int startAudioReceiver(bool discard);
+    int stopAudioReceiver();
+    void audioStats(gorc_audio_stats &out);
+
     /** 关闭连接、停止视频并等待在途回调结束（回调线程上调用时不等自己）；之后不再有回调。 */
     void destroy();
 
@@ -82,6 +96,9 @@ private:
                     const std::vector<std::string> &labels);
     void addReceiveTrack();
     void configureSendTrack();
+    void addAudioReceiveTrack();
+    void configureAudioSendTrack();
+    void sendAudio(std::vector<std::byte> &&packet, uint32_t timestamp);
     void applyRemoteDescription(rtc::Description description);
     /** 把对方的候选交给 ICE；强制中继时先按 [RelayOnly] 取舍，还拿不准的先留着。 */
     void offerRemoteCandidate(rtc::Candidate candidate);
@@ -142,6 +159,16 @@ private:
     std::shared_ptr<video::ReceiverCounters> receiverCounters_;
     /** 每帧“采集 → 编码完成”：两个时刻都是本机时钟，不需要对齐。 */
     video::LatencyWindow encodeLatency_;
+
+    // 声音。开始与停止整段串行（先于 mutex_ 加锁）：采集、播放的停止要等音频线程，不能持 mutex_ 等。
+    std::mutex audioMutex_;
+    bool audioEnabled_ = false;                          // mutex_ 保护，协商前写
+    std::shared_ptr<rtc::Track> audioTrack_;             // mutex_ 保护
+    std::shared_ptr<audio::AudioReceiver> audioReceiver_;  // 主控端加轨时建好，之后只读
+    std::shared_ptr<audio::AudioSender> audioSender_;    // audioMutex_ 保护
+    std::unique_ptr<audio::AudioSource> audioSource_;    // audioMutex_ 保护
+    std::unique_ptr<audio::AudioSink> audioSink_;        // audioMutex_ 保护
+    std::atomic<uint64_t> audioPacketsSent_{0};
 
     std::mutex gateMutex_;
     std::condition_variable gateCondition_;

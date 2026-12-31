@@ -470,4 +470,12 @@
     <string name="clipboard_fetched_hint">Paste it in any folder here</string>
     <string name="clipboard_send_failed">Couldn’t copy to their clipboard</string>
     <string name="clipboard_fetch_failed">Couldn’t copy to this computer</string>
+    <string name="remote_sound">Their sound</string>
+    <string name="remote_sound_off">Mute</string>
+    <string name="remote_sound_on">Hear their sound</string>
+    <string name="remote_sound_permission">You can’t hear the other device yet. Allow GoRC to record audio there; the system counts capturing playback as recording. Sound starts by itself once allowed.</string>
+    <string name="remote_sound_unsupported">That device’s system is too old to share its sound.</string>
+    <string name="remote_sound_failed">The other device has no audio output available. Sound starts by itself once headphones or speakers are connected.</string>
+    <string name="approval_audio_hint">Audio is what this device is playing, not the microphone.</string>
+    <string name="controlled_audio">They can hear what this device is playing</string>
 </resources>

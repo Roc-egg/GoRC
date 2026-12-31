@@ -219,6 +219,30 @@ internal object EngineRtcJni {
 
     /** 路径为 UTF-8 字节。 */
     @JvmStatic external fun clipboardSetFiles(paths: Array<ByteArray>): Int
+
+    @JvmStatic external fun audioEnable(handle: Long): Int
+
+    @JvmStatic external fun audioCaptureSupported(): Int
+
+    @JvmStatic external fun audioSenderStart(
+        handle: Long,
+        source: Int,
+    ): Int
+
+    @JvmStatic external fun audioSenderStop(handle: Long): Int
+
+    @JvmStatic external fun audioReceiverStart(
+        handle: Long,
+        output: Int,
+    ): Int
+
+    @JvmStatic external fun audioReceiverStop(handle: Long): Int
+
+    /** out：发出、收到、丢失的包数，补的帧数，攒着的毫秒数，最大音量（千分之一）。 */
+    @JvmStatic external fun audioStats(
+        handle: Long,
+        out: LongArray,
+    ): Int
 }
 
 /**
@@ -337,6 +361,8 @@ private object JniEngineRtc : EngineRtc {
 
     override fun setClipboardFiles(paths: List<String>): Boolean =
         EngineRtcJni.clipboardSetFiles(Array(paths.size) { paths[it].encodeToByteArray() }) == 0
+
+    override fun audioCaptureSupported(): Boolean = EngineRtcJni.audioCaptureSupported() == 1
 
     override val cursor: EngineCursor? by lazy {
         if (EngineRtcJni.cursorState(0L, IntArray(CURSOR_INTS)) == GORC_ERR_NOT_SUPPORTED) null else JniEngineCursor
@@ -540,6 +566,33 @@ private class JniEnginePeer(
     override fun stopVideoReceiver() {
         guard.use { checkRtcResult(EngineRtcJni.videoReceiverStop(handle), "停止视频接收") }
     }
+
+    override fun enableAudio() {
+        guard.use { checkRtcResult(EngineRtcJni.audioEnable(handle), "启用声音") }
+    }
+
+    override fun startAudioSender(tone: Boolean) {
+        guard.use { checkRtcResult(EngineRtcJni.audioSenderStart(handle, if (tone) 1 else 0), "开始发送声音") }
+    }
+
+    override fun stopAudioSender() {
+        guard.use { checkRtcResult(EngineRtcJni.audioSenderStop(handle), "停止发送声音") }
+    }
+
+    override fun startAudioReceiver(discard: Boolean) {
+        guard.use { checkRtcResult(EngineRtcJni.audioReceiverStart(handle, if (discard) 1 else 0), "开始播放声音") }
+    }
+
+    override fun stopAudioReceiver() {
+        guard.use { checkRtcResult(EngineRtcJni.audioReceiverStop(handle), "停止播放声音") }
+    }
+
+    override fun audioStats(): EngineAudioStats =
+        guard.use {
+            val out = LongArray(6)
+            checkRtcResult(EngineRtcJni.audioStats(handle, out), "读取声音统计")
+            EngineAudioStats(out[0], out[1], out[2], out[3], out[4].toInt(), out[5].toInt())
+        }
 
     override fun videoStats(): EngineVideoStats =
         guard.use {

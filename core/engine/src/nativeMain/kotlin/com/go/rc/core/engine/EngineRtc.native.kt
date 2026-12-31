@@ -1,6 +1,18 @@
 package com.go.rc.core.engine
 
 import cnames.structs.gorc_peer
+import com.go.rc.core.engine.cinterop.GORC_AUDIO_OUTPUT_DEVICE
+import com.go.rc.core.engine.cinterop.GORC_AUDIO_OUTPUT_DISCARD
+import com.go.rc.core.engine.cinterop.GORC_AUDIO_SOURCE_SYSTEM
+import com.go.rc.core.engine.cinterop.GORC_AUDIO_SOURCE_TONE
+import com.go.rc.core.engine.cinterop.gorc_audio_capture_supported
+import com.go.rc.core.engine.cinterop.gorc_audio_enable
+import com.go.rc.core.engine.cinterop.gorc_audio_get_stats
+import com.go.rc.core.engine.cinterop.gorc_audio_receiver_start
+import com.go.rc.core.engine.cinterop.gorc_audio_receiver_stop
+import com.go.rc.core.engine.cinterop.gorc_audio_sender_start
+import com.go.rc.core.engine.cinterop.gorc_audio_sender_stop
+import com.go.rc.core.engine.cinterop.gorc_audio_stats
 import com.go.rc.core.engine.cinterop.gorc_channel_buffered_amount
 import com.go.rc.core.engine.cinterop.gorc_channel_send
 import com.go.rc.core.engine.cinterop.gorc_channel_spec
@@ -135,6 +147,8 @@ private object CinteropEngineRtc : EngineRtc {
     }
 
     override fun clockMicros(): Long = gorc_clock_now_us()
+
+    override fun audioCaptureSupported(): Boolean = gorc_audio_capture_supported() == 1
 
     override val cursor: EngineCursor? by lazy {
         val supported =
@@ -314,6 +328,46 @@ private class CinteropEnginePeer(
     override fun stopVideoReceiver() {
         guard.use { checkRtcResult(gorc_video_receiver_stop(peer), "停止视频接收") }
     }
+
+    override fun enableAudio() {
+        guard.use { checkRtcResult(gorc_audio_enable(peer), "启用声音") }
+    }
+
+    override fun startAudioSender(tone: Boolean) {
+        guard.use {
+            checkRtcResult(gorc_audio_sender_start(peer, if (tone) GORC_AUDIO_SOURCE_TONE else GORC_AUDIO_SOURCE_SYSTEM), "开始发送声音")
+        }
+    }
+
+    override fun stopAudioSender() {
+        guard.use { checkRtcResult(gorc_audio_sender_stop(peer), "停止发送声音") }
+    }
+
+    override fun startAudioReceiver(discard: Boolean) {
+        guard.use {
+            checkRtcResult(gorc_audio_receiver_start(peer, if (discard) GORC_AUDIO_OUTPUT_DISCARD else GORC_AUDIO_OUTPUT_DEVICE), "开始播放声音")
+        }
+    }
+
+    override fun stopAudioReceiver() {
+        guard.use { checkRtcResult(gorc_audio_receiver_stop(peer), "停止播放声音") }
+    }
+
+    override fun audioStats(): EngineAudioStats =
+        guard.use {
+            memScoped {
+                val stats = alloc<gorc_audio_stats>()
+                checkRtcResult(gorc_audio_get_stats(peer, stats.ptr), "读取声音统计")
+                EngineAudioStats(
+                    packetsSent = stats.packets_sent.toLong(),
+                    packetsReceived = stats.packets_received.toLong(),
+                    packetsLost = stats.packets_lost.toLong(),
+                    framesConcealed = stats.frames_concealed.toLong(),
+                    bufferMillis = stats.buffer_ms,
+                    peakPermille = stats.peak_permille,
+                )
+            }
+        }
 
     override fun videoStats(): EngineVideoStats =
         guard.use {

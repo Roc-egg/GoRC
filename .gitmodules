@@ -8,3 +8,7 @@
 	path = native/third_party/openssl
 	url = https://github.com/openssl/openssl.git
 	shallow = true
+[submodule "native/third_party/opus"]
+	path = native/third_party/opus
+	url = https://github.com/xiph/opus.git
+	shallow = true

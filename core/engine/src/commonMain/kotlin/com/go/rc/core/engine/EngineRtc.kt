@@ -51,6 +51,9 @@ interface EngineRtc {
 
     /** 把文件放进系统剪贴板（engine.h 的 `gorc_clipboard_set_files`，ADR-044），返回有没有写成；只有 macOS 由引擎来写。 */
     fun setClipboardFiles(paths: List<String>): Boolean = false
+
+    /** 能不能采集系统播放的声音（engine.h 的 `gorc_audio_capture_supported`，ADR-045）；不申请权限。 */
+    fun audioCaptureSupported(): Boolean = false
 }
 
 /** 自动解锁；失败抛 [EngineException]。都会阻塞，不要在界面线程上调用。密码为 UTF-8 字节，引擎不保存。 */
@@ -98,6 +101,16 @@ interface EngineCursor {
     /** 编号为 [shapeId] 的形状对象；已不在引擎缓存里时为 null。 */
     fun shape(shapeId: Long): ByteArray?
 }
+
+/** engine.h 的 `gorc_audio_stats`；[peakPermille] 为上次读取之后放出来的最大音量。 */
+data class EngineAudioStats(
+    val packetsSent: Long,
+    val packetsReceived: Long,
+    val packetsLost: Long,
+    val framesConcealed: Long,
+    val bufferMillis: Int,
+    val peakPermille: Int,
+)
 
 /** engine.h 的 `gorc_cursor_state`；[shapeId] 为无符号 32 位编号，0 表示还没有取到形状。 */
 data class EngineCursorState(
@@ -282,6 +295,21 @@ interface EnginePeer {
     fun startVideoReceiver(renderTarget: Long)
 
     fun stopVideoReceiver()
+
+    /** 这条连接带上声音（ADR-045）；要在 [createOffer] / [createAnswer] 之前。 */
+    fun enableAudio()
+
+    /** 被控端：开始采集并发送声音；[tone] 为测试用的 440 Hz。可能阻塞几百毫秒。 */
+    fun startAudioSender(tone: Boolean)
+
+    fun stopAudioSender()
+
+    /** 主控端：开始播放收到的声音；[discard] 只解码不出声（测试）。 */
+    fun startAudioReceiver(discard: Boolean)
+
+    fun stopAudioReceiver()
+
+    fun audioStats(): EngineAudioStats
 
     fun videoStats(): EngineVideoStats
 

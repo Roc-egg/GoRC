@@ -45,10 +45,12 @@ import com.go.rc.core.session.link.FileTransfer
 import com.go.rc.ui.components.AppButton
 import com.go.rc.ui.components.ButtonTone
 import com.go.rc.ui.components.IconAction
+import com.go.rc.ui.components.LineIcon
 import com.go.rc.ui.files.peerTransferText
 import com.go.rc.ui.theme.GoRcColors
 import com.go.rc.ui.theme.GoRcTheme
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.controlled_audio
 import gorc.shared.generated.resources.controlled_banner
 import gorc.shared.generated.resources.controlled_banner_files
 import gorc.shared.generated.resources.controlled_collapse
@@ -57,6 +59,7 @@ import gorc.shared.generated.resources.controlled_collapsed_files
 import gorc.shared.generated.resources.controlled_collapsed_files_only
 import gorc.shared.generated.resources.controlled_disconnect
 import gorc.shared.generated.resources.ic_chevron_right
+import gorc.shared.generated.resources.ic_sound
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -89,6 +92,13 @@ class DesktopControlledIndicator : ControlledIndicator {
         filesOnly: Boolean,
     ) {
         mutablePeer.value = peerName?.let { Peer(it, filesOnly) }
+    }
+
+    private val mutableSound = MutableStateFlow(false)
+    internal val sound: StateFlow<Boolean> = mutableSound.asStateFlow()
+
+    override fun onSoundSharing(sharing: Boolean) {
+        mutableSound.value = sharing
     }
 
     override fun onFileTransfer(transfer: FileTransfer?) {
@@ -124,6 +134,7 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
             alwaysOnTop = true,
         ) {
             val transfer by indicator.transfer.collectAsState()
+            val sound by indicator.sound.collectAsState()
             var expanded by remember(peer) { mutableStateOf(true) }
             // 对方开始传文件时也展开一次，让坐在电脑前的人看到传的是什么。
             LaunchedEffect(transfer != null) { if (transfer != null) expanded = true }
@@ -150,6 +161,7 @@ fun ControlledFloatingBar(indicator: DesktopControlledIndicator) {
                         ExpandedBar(
                             title,
                             detail = transfer?.let { peerTransferText(it) },
+                            sound = sound,
                             onCollapse = { expanded = false },
                             onDisconnect = indicator::requestDisconnect,
                         )
@@ -185,6 +197,8 @@ internal fun ExpandedBar(
     title: String,
     /** 正在传的文件；没有时为 null。 */
     detail: String?,
+    /** 正在把本机播放的声音传给对方。 */
+    sound: Boolean,
     onCollapse: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -197,6 +211,7 @@ internal fun ExpandedBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(9.dp).background(GoRcColors.HudDanger, CircleShape))
+        if (sound) LineIcon(Res.drawable.ic_sound, stringResource(Res.string.controlled_audio), size = 17.dp, tint = GoRcColors.OnHud)
         Column(modifier = Modifier.widthIn(max = 360.dp)) {
             Text(
                 title,

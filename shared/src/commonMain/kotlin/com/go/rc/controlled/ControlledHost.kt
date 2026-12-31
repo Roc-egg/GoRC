@@ -22,6 +22,15 @@ interface ControlledIndicator {
     /** 对方正在取走或放入文件（ADR-041）；没有在传时为 null。会话期间进度一变就调用，可以从任意线程。 */
     fun onFileTransfer(transfer: FileTransfer?) = Unit
 
+    /**
+     * 对方能不能听本机播放的声音（ADR-045），在 [onSessionChanged] 之前调用。Android 据此在共享屏幕之前先问一次“录制音频”，
+     * 免得用户离开应用以后问不了。
+     */
+    fun onSoundAllowed(allowed: Boolean) = Unit
+
+    /** 正在把本机播放的声音传给对方：浮条上要看得出来。可以从任意线程调用。 */
+    fun onSoundSharing(sharing: Boolean) = Unit
+
     /** 用户在浮条（或 Android 的通知）上点了“断开”，或在系统里停止了共享。 */
     val disconnectRequests: Flow<Unit>
 }

@@ -64,6 +64,7 @@ import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
 import gorc.shared.generated.resources.Res
 import gorc.shared.generated.resources.approval_accept_countdown
+import gorc.shared.generated.resources.approval_audio_hint
 import gorc.shared.generated.resources.approval_decline
 import gorc.shared.generated.resources.approval_files_allowed
 import gorc.shared.generated.resources.approval_files_denied
@@ -158,7 +159,14 @@ internal fun ApprovalDialog(
                 HintText(stringResource(Res.string.safety_number_label), Modifier.padding(top = 2.dp))
                 SafetyDigits(request.safetyNumber, groupsPerRow = if (dialogWidth >= 400.dp) 6 else 3)
             }
-            if (filesOnly) FilesScope() else PermissionChips(request.requested, selected) { selected = it }
+            if (filesOnly) {
+                FilesScope()
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PermissionChips(request.requested, selected) { selected = it }
+                    if (SessionPermission.AUDIO in selected) HintText(stringResource(Res.string.approval_audio_hint))
+                }
+            }
             if (request.canTrust) {
                 val title = stringResource(Res.string.approval_trust)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

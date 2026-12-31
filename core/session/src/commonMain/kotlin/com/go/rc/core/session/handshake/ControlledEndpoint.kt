@@ -417,6 +417,8 @@ class ControlledEndpoint(
 
             SessionPermission.FILE_TRANSFER -> filesSupported()
 
+            SessionPermission.AUDIO -> local.platform.capabilities.canShareAudio
+
             else -> true
         }
 

@@ -41,6 +41,8 @@ data class PlatformCapabilities(
     val canShareScreen: Boolean,
     /** 作为被控端时能否接受远程键鼠或触控输入。 */
     val canAcceptInput: Boolean,
+    /** 作为被控端时系统让不让应用采集正在播放的声音（ADR-045）；还要看系统版本。 */
+    val canShareAudio: Boolean,
     /** 能否在无人值守（无人点击确认、可开机自启）的模式下被控。 */
     val canRunUnattended: Boolean,
     /** 能否通过 mDNS 发现和被发现局域网设备。 */
@@ -57,6 +59,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = true,
+                    canShareAudio = true,
                     canRunUnattended = false,
                     supportsLanDiscovery = true,
                 )
@@ -68,6 +71,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = false,
+                    canShareAudio = false,
                     canRunUnattended = false,
                     supportsLanDiscovery = true,
                 )
@@ -80,6 +84,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = false,
+                    canShareAudio = false,
                     canRunUnattended = false,
                     supportsLanDiscovery = true,
                 )
@@ -90,6 +95,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = true,
+                    canShareAudio = true,
                     canRunUnattended = true,
                     supportsLanDiscovery = true,
                 )
@@ -101,6 +107,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = true,
+                    canShareAudio = true,
                     canRunUnattended = false,
                     supportsLanDiscovery = true,
                 )
@@ -112,6 +119,7 @@ val DevicePlatform.capabilities: PlatformCapabilities
                     canControlOthers = true,
                     canShareScreen = false,
                     canAcceptInput = false,
+                    canShareAudio = false,
                     canRunUnattended = false,
                     supportsLanDiscovery = false,
                 )

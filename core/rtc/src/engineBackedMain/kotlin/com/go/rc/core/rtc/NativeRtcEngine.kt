@@ -87,6 +87,8 @@ internal class NativeRtcEngine(
 
     override val sessionUnlock: SessionUnlock? by lazy { engine.sessionUnlock?.let(::NativeSessionUnlock) }
 
+    override val capturesAudio: Boolean get() = engine.audioCaptureSupported()
+
     override fun displays(): List<DisplayDescriptor> =
         try {
             engine.displays().orEmpty().map {
@@ -240,6 +242,10 @@ private class NativeRtcPeer(
             )
         }
 
+    init {
+        if (config.audio) rtcCall("启用声音") { peer.enableAudio() }
+    }
+
     override suspend fun createOffer(): String = withContext(Dispatchers.Default) { rtcCall("生成 offer") { peer.createOffer() } }
 
     override suspend fun createAnswer(remoteOffer: String): String =
@@ -364,6 +370,45 @@ private class NativeRtcPeer(
     }
 
     override fun stopVideoReceiver() = ignoreWhenClosed { peer.stopVideoReceiver() }
+
+    override fun startAudioSender(source: AudioSourceKind): AudioStartResult =
+        audioStart("开始发送声音") { peer.startAudioSender(tone = source == AudioSourceKind.TONE) }
+
+    override fun stopAudioSender() = ignoreWhenClosed { peer.stopAudioSender() }
+
+    override fun startAudioReceiver(output: AudioOutput): AudioStartResult =
+        audioStart("开始播放声音") { peer.startAudioReceiver(discard = output == AudioOutput.DISCARD) }
+
+    override fun stopAudioReceiver() = ignoreWhenClosed { peer.stopAudioReceiver() }
+
+    override fun audioStats(): AudioStats {
+        if (closed.load()) return AudioStats()
+        return try {
+            peer.audioStats().let {
+                AudioStats(
+                    it.packetsSent,
+                    it.packetsReceived,
+                    it.packetsLost,
+                    it.framesConcealed,
+                    it.bufferMillis,
+                    it.peakPermille / 1000.0,
+                )
+            }
+        } catch (_: IllegalStateException) {
+            AudioStats()
+        }
+    }
+
+    private fun audioStart(
+        operation: String,
+        block: () -> Unit,
+    ): AudioStartResult =
+        when (videoStart(operation, block)) {
+            VideoStartResult.STARTED -> AudioStartResult.STARTED
+            VideoStartResult.PERMISSION_DENIED -> AudioStartResult.PERMISSION_DENIED
+            VideoStartResult.NOT_SUPPORTED -> AudioStartResult.NOT_SUPPORTED
+            VideoStartResult.FAILED -> AudioStartResult.FAILED
+        }
 
     override fun videoStats(): VideoStats {
         if (closed.load()) return VideoStats()

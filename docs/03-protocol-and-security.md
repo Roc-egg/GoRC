@@ -357,7 +357,7 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 | `gorc-aux` | 4 | 可靠有序 | 分块二进制 | 双向 | 光标形状、剪贴板 |
 | `gorc-file` | 5 | 可靠有序 | 文本为 JSON，二进制为数据块 | 双向 | 浏览与传输文件（§9.5）；对方在 `caps` 里声明 `files` 后才发 |
 
-视频走 RTP 媒体轨（H.265/H.264，payload type 动态协商），声音（V1.x）走 Opus 轨。
+视频走 RTP 媒体轨（H.265/H.264，payload type 动态协商），声音走 Opus 音频轨（ADR-045），只有会话授予 `audio` 时 offer 里才有。
 
 ### 9.2 控制消息（`ControlMessage`，JSON）
 
@@ -376,6 +376,8 @@ K_shared = HKDF(ikm = ECDH(eC, eS) 的 x 坐标（32 字节）, salt = H, info =
 | `privacy-state` | S→C，通道打开时一次、变化时再发 | available（本机主人在设置里打开了隐私屏）, active（现在盖着） |
 | `privacy-screen` | C→S | on；主控端临时撤掉、再盖上。没有授予 control，或 available 为 false 时忽略 |
 | `clipboard-files` | S→C，对方声明了 `clipboardFiles` 时，剪贴板变成不经 `gorc-aux` 同步的内容后发 | copy（这次复制的编号）, items, name, bytes?：复制了几项文件、第一项的名字与总大小（算不完时没有）；items 为 0 表示是别的内容。主控端据此显示“拿到本机”，也知道对方的剪贴板比本机的新 |
+| `audio` | C→S | on：要不要被控端的声音（ADR-045）。通道打开后发一次、变化时再发；没有授予 `audio` 时忽略 |
+| `audio-state` | S→C，收到 `audio` 后与变化时 | state（playing / off / permission-required / unsupported / failed） |
 | `permissions` | S→C | granted[] |
 
 实现状态（ADR-023）：`caps`、`quality`、`video-state` 已实现——`caps` 目前只填 platform、主控端的 displayRefreshRate 与 drawsCursor（编码能力列表在接入 H.265 时填写，现在两端都只有 H.264，由 SDP 协商）；`drawsCursor` 为 true 表示主控端在本地绘制被控端的光标（docs/04 §7 光标分离），被控端随即不再把光标画进画面，开始发 `gorc-cursor` 与光标形状，旧版本没有这个字段按 false 处理；被控端收到 `quality` 后按 docs/04 §3.6 调整推流并回 `video-state`。`displays` 与 `select-display` 已实现（docs/04 §7）：列表按“主显示器在前，其余按桌面上从左到右、从上到下”排列，`index` 是在这个列表里的序号，`active` 为正在看的那块；`scale` 为系统缩放倍数（Retina 为 2.0，Windows 按 DPI / 96）；被控端的 `caps.displays` 与第一条 `displays` 内容相同。选择显示器只改变“看哪一块”，仅查看的会话也可以切换。`clock-ping`/`clock-pong` 已实现（见下）；`capture-state` 已实现：被控端没有开始推流（最常见的是 macOS 没有屏幕录制权限）时主控端不再只给一块黑屏，而是在画面区说明原因与对方该怎么做，旧版本被控端不发这条消息、主控端照旧等画面；`permissions` 随权限收回实现。接收端对解析失败或未知 type 的消息整条忽略。

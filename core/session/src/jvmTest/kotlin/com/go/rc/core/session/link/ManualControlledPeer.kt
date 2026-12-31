@@ -8,6 +8,7 @@ import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.protocol.LanMessage
 import com.go.rc.core.protocol.PeerMessage
 import com.go.rc.core.protocol.ProtocolVersion
+import com.go.rc.core.rtc.AudioSourceKind
 import com.go.rc.core.rtc.CursorReader
 import com.go.rc.core.rtc.CursorSample
 import com.go.rc.core.rtc.InputInjector
@@ -140,6 +141,8 @@ class ManualControlledPeer {
                             LoggingInjector(::log),
                             local = LocalCapabilities(DevicePlatform.MACOS),
                             clipboard = ScriptedClipboard(::log),
+                            // 主控端要声音时给 440 Hz，不去采集这台电脑上正在播放的。
+                            audioSource = AudioSourceKind.TONE,
                             cursorReader = CirclingCursor(),
                             fileStore = files,
                         )

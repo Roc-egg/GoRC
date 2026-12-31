@@ -14,6 +14,7 @@
 #include "platform/jawt_bridge.hpp"
 #endif
 #if defined(__ANDROID__)
+#include "platform/android/audio_android.hpp"
 #include "platform/android/native_window_jni.hpp"
 #include "platform/android/screen_capture_jni.hpp"
 #endif
@@ -549,6 +550,31 @@ jint clipboardSetFiles(JNIEnv *env, jclass, jobjectArray utf8Paths) {
     return gorc_clipboard_set_files(pointers.data(), pointers.size());
 }
 
+// 声音（ADR-045）。
+jint audioEnable(JNIEnv *, jclass, jlong handle) { return gorc_audio_enable(fromHandle(handle)->peer); }
+
+jint audioCaptureSupported(JNIEnv *, jclass) { return gorc_audio_capture_supported(); }
+
+jint audioSenderStart(JNIEnv *, jclass, jlong handle, jint source) { return gorc_audio_sender_start(fromHandle(handle)->peer, source); }
+
+jint audioSenderStop(JNIEnv *, jclass, jlong handle) { return gorc_audio_sender_stop(fromHandle(handle)->peer); }
+
+jint audioReceiverStart(JNIEnv *, jclass, jlong handle, jint output) { return gorc_audio_receiver_start(fromHandle(handle)->peer, output); }
+
+jint audioReceiverStop(JNIEnv *, jclass, jlong handle) { return gorc_audio_receiver_stop(fromHandle(handle)->peer); }
+
+/** out：发出、收到、丢失的包数，补的帧数，攒着的毫秒数，最大音量（千分之一）。 */
+jint audioStats(JNIEnv *env, jclass, jlong handle, jlongArray out) {
+    gorc_audio_stats stats{};
+    const int result = gorc_audio_get_stats(fromHandle(handle)->peer, &stats);
+    if (result != GORC_OK || out == nullptr || env->GetArrayLength(out) < 6) return result != GORC_OK ? result : GORC_ERR_INVALID_ARGUMENT;
+    const jlong values[] = {static_cast<jlong>(stats.packets_sent), static_cast<jlong>(stats.packets_received),
+                            static_cast<jlong>(stats.packets_lost), static_cast<jlong>(stats.frames_concealed), stats.buffer_ms,
+                            stats.peak_permille};
+    env->SetLongArrayRegion(out, 0, 6, values);
+    return GORC_OK;
+}
+
 #define GORC_NATIVE(name, signature) \
     { const_cast<char *>(#name), const_cast<char *>(signature), reinterpret_cast<void *>(name) }
 
@@ -603,6 +629,13 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(inputObstacle, "()I"),
     GORC_NATIVE(clipboardChangeCount, "()J"),
     GORC_NATIVE(clipboardSetFiles, "([[B)I"),
+    GORC_NATIVE(audioEnable, "(J)I"),
+    GORC_NATIVE(audioCaptureSupported, "()I"),
+    GORC_NATIVE(audioSenderStart, "(JI)I"),
+    GORC_NATIVE(audioSenderStop, "(J)I"),
+    GORC_NATIVE(audioReceiverStart, "(JI)I"),
+    GORC_NATIVE(audioReceiverStop, "(J)I"),
+    GORC_NATIVE(audioStats, "(J[J)I"),
 };
 
 #undef GORC_NATIVE
@@ -640,6 +673,7 @@ bool registerRtcNatives(JNIEnv *env) {
 #if defined(__ANDROID__)
     if (!gorc::platform::registerAndroidSurfaceNatives(env)) return false;
     if (!gorc::platform::registerAndroidScreenCapture(env)) return false;
+    if (!gorc::platform::registerAndroidAudioCapture(env)) return false;
 #endif
     return true;
 }

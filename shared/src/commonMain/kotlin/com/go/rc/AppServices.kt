@@ -16,6 +16,7 @@ import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.model.SessionPermission
 import com.go.rc.core.model.capabilities
 import com.go.rc.core.model.filesOnly
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.protocol.IceServerConfig
 import com.go.rc.core.protocol.LanMessage
 import com.go.rc.core.protocol.ProtocolVersion
@@ -495,6 +496,7 @@ internal class AppServices(
                 controlled.activeSession.collect { session ->
                     val filesOnly = session?.granted?.filesOnly == true
                     // 先让宿主显示浮条、再建媒体连接：对方能看到画面之前，本机一定已经有提示。
+                    environment.controlledIndicator?.onSoundAllowed(session?.granted?.contains(SessionPermission.AUDIO) == true)
                     environment.controlledIndicator?.onSessionChanged(session?.peer?.name, filesOnly)
                     if (session != null && !filesOnly) {
                         watched = true
@@ -521,6 +523,13 @@ internal class AppServices(
                         .map { it.current() }
                         .distinctUntilChanged()
                         .collect(indicator::onFileTransfer)
+                }
+                scope.launch {
+                    controlledLink
+                        .flatMapLatest { it?.sharingAudio ?: flowOf(null) }
+                        .map { it == AudioStateKind.PLAYING }
+                        .distinctUntilChanged()
+                        .collect(indicator::onSoundSharing)
                 }
             }
         }

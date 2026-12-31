@@ -1,13 +1,20 @@
 package com.go.rc.android
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import com.go.rc.core.engine.AndroidScreenGeometry
 import com.go.rc.core.log.Logger
 import kotlin.math.roundToInt
@@ -108,6 +115,46 @@ internal class ScreenProjection(
 
     fun detach() {
         synchronized(lock) { virtualDisplay?.surface = null }
+    }
+
+    /**
+     * 截取别的应用播放的声音（ADR-045）。只能截媒体、游戏与没有说明用途的；通话与声明了不让截取的应用系统不给。
+     * 没有在共享屏幕、用户没有允许录制音频时为 null。
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    @SuppressLint("MissingPermission") // 调用前查过；中途被收回时会抛 SecurityException，下面接住
+    fun audioRecord(bufferBytes: Int): AudioRecord? =
+        synchronized(lock) {
+            val source = projection ?: return null
+            try {
+                val playback =
+                    AudioPlaybackCaptureConfiguration
+                        .Builder(source)
+                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                        .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                        .build()
+                val format =
+                    AudioFormat
+                        .Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                        .build()
+                AudioRecord
+                    .Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setAudioPlaybackCaptureConfig(playback)
+                    .build()
+            } catch (e: RuntimeException) {
+                log.w(e) { "无法截取播放的声音" }
+                null
+            }
+        }
+
+    private companion object {
+        const val SAMPLE_RATE = 48_000
     }
 }
 

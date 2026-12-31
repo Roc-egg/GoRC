@@ -41,6 +41,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     add_compile_definitions(_GNU_SOURCE)
 endif()
 add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL SYSTEM)
+# ---- Opus（被控端的声音，ADR-045）----
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+# 与引擎一样用静态运行库：Opus 默认会改回动态的，两种混在一起链接不过（CMAKE_MSVC_RUNTIME_LIBRARY 见上）。
+set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+# libdatachannel 把 BUILD_SHARED_LIBS 打开了，Opus 会跟着编成单独的动态库，安装包里就缺一个文件：只在这里关掉。
+set(GORC_SHARED_LIBS_BEFORE ${BUILD_SHARED_LIBS})
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory(third_party/opus EXCLUDE_FROM_ALL SYSTEM)
+set(BUILD_SHARED_LIBS ${GORC_SHARED_LIBS_BEFORE})
+get_target_property(GORC_OPUS_TYPE opus TYPE)
+if(NOT GORC_OPUS_TYPE STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR "Opus 要静态链接进引擎，现在是 ${GORC_OPUS_TYPE}")
+endif()
+
 # 引擎自己的密码学原语（engine/src/crypto）也直接用 OpenSSL；子目录里找到的导入目标在顶层不可见，这里再找一次。
 find_package(OpenSSL REQUIRED)
 
@@ -215,6 +233,38 @@ else()
     target_sources(gorc_engine PRIVATE engine/src/platform/session_unlock_unsupported.cpp)
 endif()
 
+# 被控端的声音（engine.h：gorc_audio_*，ADR-045）：编解码与缓冲各平台共用，采集与播放各用系统的。
+target_sources(gorc_engine PRIVATE
+    engine/src/audio/audio_sender.cpp
+    engine/src/audio/audio_receiver.cpp
+    engine/src/audio/synthetic.cpp)
+target_link_libraries(gorc_engine PRIVATE Opus::opus)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/audio_sink_apple.mm)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_sources(gorc_engine PRIVATE engine/src/platform/apple/audio_source_macos.mm)
+        set_source_files_properties(engine/src/platform/apple/audio_source_macos.mm engine/src/platform/apple/audio_sink_apple.mm
+                                    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(gorc_engine PRIVATE "-framework AudioToolbox")
+    else()
+        target_sources(gorc_engine PRIVATE engine/src/platform/audio_source_unsupported.cpp)
+        set_source_files_properties(engine/src/platform/apple/audio_sink_apple.mm
+                                    PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fmodules;-fcxx-modules")
+    endif()
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/audio_windows.cpp)
+    target_link_libraries(gorc_engine PRIVATE avrt ole32)
+elseif(GORC_LINUX_DESKTOP)
+    target_sources(gorc_engine PRIVATE engine/src/platform/linux/audio_linux.cpp)
+elseif(ANDROID)
+    target_sources(gorc_engine PRIVATE engine/src/platform/android/audio_android.cpp)
+    target_link_libraries(gorc_engine PRIVATE aaudio)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    target_sources(gorc_engine PRIVATE engine/src/platform/audio_source_unsupported.cpp
+                                       engine/src/platform/ohos/audio_sink_ohos.cpp)
+    target_link_libraries(gorc_engine PRIVATE ohaudio)
+endif()
+
 # 剪贴板变化计数（engine.h：gorc_clipboard_change_count，ADR-043），只有桌面用。
 target_sources(gorc_engine PRIVATE engine/src/api/clipboard.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -325,6 +375,11 @@ if(GORC_BUILD_TESTS)
     target_include_directories(gorc_frame_assembler_test PRIVATE engine/include engine/src)
     add_test(NAME frame_assembler COMMAND gorc_frame_assembler_test)
 
+    # 声音的抖动缓冲（docs/04 §10），同样只有头文件。
+    add_executable(gorc_jitter_buffer_test engine/test/jitter_buffer_test.cpp)
+    target_include_directories(gorc_jitter_buffer_test PRIVATE engine/include engine/src)
+    add_test(NAME jitter_buffer COMMAND gorc_jitter_buffer_test)
+
     # 传输层反馈的编解码与带宽估计的闭环仿真（docs/04 §4）。
     add_executable(gorc_congestion_test engine/test/congestion_test.cpp)
     target_include_directories(gorc_congestion_test PRIVATE engine/include engine/src)
@@ -342,6 +397,11 @@ if(GORC_BUILD_TESTS)
     add_executable(gorc_peer_test engine/test/peer_test.cpp)
     target_link_libraries(gorc_peer_test PRIVATE gorc_engine)
     add_test(NAME peer COMMAND gorc_peer_test)
+
+    # 声音从合成音源走到解码（ADR-045），不碰声卡。
+    add_executable(gorc_audio_test engine/test/audio_test.cpp)
+    target_link_libraries(gorc_audio_test PRIVATE gorc_engine)
+    add_test(NAME audio COMMAND gorc_audio_test)
 
     # 丢包、乱序下的视频（docs/04 §6）：两端之间插一个本机 UDP 代理。用 POSIX 套接字，在 macOS 与 Linux 主机上跑。
     if(NOT WIN32)

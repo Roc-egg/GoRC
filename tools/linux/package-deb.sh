@@ -80,7 +80,7 @@ Architecture: $arch
 Maintainer: GoRC <https://github.com/Roc-egg/GoRC/issues>
 Installed-Size: $(du -sk --exclude=DEBIAN "$stage" | cut -f1)
 Depends: ${joined%, }
-Recommends: xdg-desktop-portal, gnome-keyring | org.freedesktop.secrets, fonts-noto-cjk
+Recommends: xdg-desktop-portal, gnome-keyring | org.freedesktop.secrets, fonts-noto-cjk, gstreamer1.0-pulseaudio
 Section: net
 Priority: optional
 Homepage: https://github.com/Roc-egg/GoRC

@@ -470,4 +470,12 @@
     <string name="clipboard_fetched_hint">到本机任意文件夹里粘贴</string>
     <string name="clipboard_send_failed">没有放进对方的剪贴板</string>
     <string name="clipboard_fetch_failed">没有拿到本机</string>
+    <string name="remote_sound">对方的声音</string>
+    <string name="remote_sound_off">静音</string>
+    <string name="remote_sound_on">听对方的声音</string>
+    <string name="remote_sound_permission">现在听不到对方的声音：要在那台设备上允许 GoRC“录制音频”，系统把截取播放的声音也归在这里。允许后会自动开始。</string>
+    <string name="remote_sound_unsupported">那台设备的系统版本太旧，传不了声音。</string>
+    <string name="remote_sound_failed">对方没有可用的声音设备，插上耳机或音箱后会自动开始。</string>
+    <string name="approval_audio_hint">声音是本机正在播放的，不包括麦克风。</string>
+    <string name="controlled_audio">对方听得到本机播放的声音</string>
 </resources>

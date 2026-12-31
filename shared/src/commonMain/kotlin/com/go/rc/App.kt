@@ -49,6 +49,7 @@ import com.go.rc.ui.home.RemoteDraft
 import com.go.rc.ui.home.connectHint
 import com.go.rc.ui.home.publicMismatch
 import com.go.rc.ui.remote.RemoteScreen
+import com.go.rc.ui.remote.SoundSwitch
 import com.go.rc.ui.remote.touchRemote
 import com.go.rc.ui.session.ConnectContext
 import com.go.rc.ui.session.Connector
@@ -311,6 +312,8 @@ fun App(
                 }
                 val current = appWindows == null || sessions.isCurrent(remote)
                 LaunchedEffect(current) { remote.link?.setClipboardActive(current) }
+                // 只放正在用的那一台的声音；别的标签让对方停下，不占带宽。
+                LaunchedEffect(current, settings.soundOn) { remote.link?.setAudioOn(current && settings.soundOn) }
                 // 连上并知道走的是哪种链路后记进最近连接（docs/01 §8.3）。
                 LaunchedEffect(Unit) {
                     val path =
@@ -326,6 +329,7 @@ fun App(
                 }
             }
         }
+        val sound = SoundSwitch(settings.soundOn) { settings = settings.copy(soundOn = it) }
         // 触屏的会话页是全黑的，系统栏图标要用浅色。
         val blackout = remoteShown && touchRemote && single?.showFiles != true
         val followsSystem = settings.themeMode == ThemeMode.SYSTEM && !blackout
@@ -380,6 +384,7 @@ fun App(
                         session = remote,
                         qualityMode = settings.qualityMode,
                         onQualityModeChange = { settings = settings.copy(qualityMode = it) },
+                        sound = sound,
                         onDisconnect = endSession,
                         hasSystemBack = hasSystemBack,
                         fullscreen = environment.fullscreen,
@@ -518,6 +523,7 @@ fun App(
                     fontFamily,
                     settings.qualityMode,
                     onQualityModeChange = { settings = settings.copy(qualityMode = it) },
+                    sound = sound,
                     onShowMain = {
                         destination = Destination.HOME
                         appWindows.showMain()

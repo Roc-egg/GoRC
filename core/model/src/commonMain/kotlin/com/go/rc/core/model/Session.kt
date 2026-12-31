@@ -22,7 +22,7 @@ enum class SessionPermission {
     @SerialName("file")
     FILE_TRANSFER,
 
-    /** 传输被控端系统声音。 */
+    /** 听到被控端正在播放的声音，不包括麦克风。 */
     @SerialName("audio")
     AUDIO,
 
@@ -32,8 +32,8 @@ enum class SessionPermission {
     ;
 
     companion object {
-        /** 默认请求的权限：查看、操控、剪贴板、文件（ADR-041）。被控端的确认窗口里全都勾上，用户可以取消。 */
-        val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD, FILE_TRANSFER)
+        /** 默认请求的权限：查看、操控、剪贴板、文件（ADR-041）、声音（ADR-045）。被控端的确认窗口里全都勾上，用户可以取消。 */
+        val ATTENDED_DEFAULT: Set<SessionPermission> = setOf(VIEW_SCREEN, CONTROL_INPUT, CLIPBOARD, FILE_TRANSFER, AUDIO)
 
         /** 只传文件（ADR-042）：没有画面，也不能操作。 */
         val FILES_ONLY: Set<SessionPermission> = setOf(FILE_TRANSFER)

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.go.rc.FilesHost
 import com.go.rc.controlled.ControlledHost
 import com.go.rc.controlled.ScreenShareHost
+import com.go.rc.core.protocol.AudioStateKind
 import com.go.rc.core.session.link.CaptureStatus
 import com.go.rc.core.session.link.FileTransfer
 import com.go.rc.core.session.link.InputStatus
@@ -39,6 +40,7 @@ import com.go.rc.ui.components.HintText
 import com.go.rc.ui.files.current
 import com.go.rc.ui.files.peerTransferText
 import gorc.shared.generated.resources.Res
+import gorc.shared.generated.resources.controlled_audio
 import gorc.shared.generated.resources.controlled_banner
 import gorc.shared.generated.resources.controlled_banner_files
 import gorc.shared.generated.resources.controlled_capture_again
@@ -111,6 +113,7 @@ internal fun ControlledBanner(
         }
     val linkState by (link?.state ?: NoLinkState).collectAsState()
     val transfers by (link?.files?.transfers ?: NoTransfers).collectAsState()
+    val audio by (link?.sharingAudio ?: NoAudio).collectAsState()
     val reconnecting = if (linkState is LinkState.Reconnecting) Res.string.controlled_reconnecting else null
     val input by (link?.inputStatus ?: NoInput).collectAsState()
     val inputProblem =
@@ -166,6 +169,7 @@ internal fun ControlledBanner(
                 developmentLaunch -> Res.string.controlled_permission_dev_launch
                 else -> Res.string.controlled_permission_stale
             }
+        if (audio == AudioStateKind.PLAYING) HintText(stringResource(Res.string.controlled_audio), color = color)
         transfers.current()?.let { HintText(peerTransferText(it), color = color) }
         listOfNotNull(reconnecting, captureProblem, inputProblem, permissionHint).forEach { problem ->
             HintText(stringResource(problem), color = color)
@@ -213,5 +217,6 @@ private val AlwaysGranted: StateFlow<Boolean> = MutableStateFlow(true)
 private val NotBlocked: StateFlow<Boolean> = MutableStateFlow(false)
 
 private val NoTransfers: StateFlow<List<FileTransfer>> = MutableStateFlow(emptyList())
+private val NoAudio: StateFlow<AudioStateKind?> = MutableStateFlow(null)
 
 private val NoLinkState: StateFlow<LinkState> = MutableStateFlow(LinkState.Connecting)

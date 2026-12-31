@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.go.rc.AndroidClipboard
 import com.go.rc.App
 import com.go.rc.AppEnvironment
+import com.go.rc.core.engine.AndroidAudioCapture
 import com.go.rc.core.engine.AndroidScreenCapture
 import com.go.rc.core.model.DevicePlatform
 import com.go.rc.core.signal.AndroidLanNetwork
@@ -38,12 +39,19 @@ class MainActivity : ComponentActivity() {
             if (result.resultCode == RESULT_OK) ensureNotifications()
         }
 
+    private val requestSound =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { controlledHost.onSoundPermissionResult() }
+
     private val requestStorage = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { files.refresh() }
     private val files: AndroidFilesHost by lazy { AndroidFilesHost(this) { requestStorage.launch(it) } }
 
     /** 被控能力（ADR-026）。界面重建后由新的实例接替；旧界面的会话随旧界面结束。 */
     private val controlledHost: AndroidControlledHost by lazy {
-        AndroidControlledHost(applicationContext) { intent -> requestScreenCapture.launch(intent) }
+        AndroidControlledHost(
+            applicationContext,
+            launchConsent = { intent -> requestScreenCapture.launch(intent) },
+            launchSoundPermission = { requestSound.launch(Manifest.permission.RECORD_AUDIO) },
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +61,7 @@ class MainActivity : ComponentActivity() {
         // 共享代码启动时就查询本机能否被控，必须先设置好。
         AndroidControlledHost.current = controlledHost
         AndroidScreenCapture.host = controlledHost
+        AndroidAudioCapture.host = controlledHost
         // Activity.display 要 Android 11；defaultDisplay 在所有版本可用。
         @Suppress("DEPRECATION")
         val refreshRate =
@@ -111,6 +120,7 @@ class MainActivity : ComponentActivity() {
         if (AndroidControlledHost.current === controlledHost) {
             AndroidControlledHost.current = null
             AndroidScreenCapture.host = null
+            AndroidAudioCapture.host = null
         }
         super.onDestroy()
     }

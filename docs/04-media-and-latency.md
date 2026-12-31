@@ -177,9 +177,19 @@ bpp_编码：H.265 = 0.05，H.264 = 0.08（桌面内容经验值，B6 用实测�
 - `a=extmap`：`transport-wide-cc-02`、`abs-capture-time`、`playout-delay`。已实现 `abs-capture-time`（主控端 offer 用 id 4，被控端 answer 沿用）：值填被控端引擎单调时钟的采集时刻（NTP 64 位格式的秒与小数，不是墙上时钟），只在 GoRC 两端之间使用，偏差由 clock-ping 求出（docs/03 §9.2）。libdatachannel 只负责写，主控端在接收链上组帧之前自己读出扩展、按 RTP 时间戳对上帧。
 - 重传：RTX（`apt=`），`BUNDLE` + `rtcp-mux`
 
-## 10. 音频（V1.x）
+## 10. 音频（ADR-045）
 
-Opus 48 kHz 立体声，10 ms 帧，带内 FEC，目标 96 kbps。采集：Windows WASAPI 环回、macOS ScreenCaptureKit 音频（13+）、Android AudioPlaybackCapture（10+）。音频与视频不做唇音同步等待，各自尽快播放。
+Opus 48 kHz 立体声，10 ms 一帧，96 kbps，RTP 时钟 48000。只有会话授予 `audio` 时，主控端的 offer 里才有一条 recvonly 的音频轨。
+
+采集（被控端）：Windows WASAPI 环回、macOS ScreenCaptureKit（13+，单独一条采集流，不含本进程的声音）、Android AudioPlaybackCapture（10+）、Linux 录默认输出的监听源。采集线程凑满 10 ms 就编码发出。连续 200 ms 全是静音就不发，恢复时 RTP 时间戳照样按采集时刻走，播放端据此知道中间是安静而不是丢包。
+
+播放（主控端，`audio/jitter_buffer.hpp`）：
+
+- 包按序号排队，声卡每要 10 ms 就取一帧。攒多少由到达的抖动决定：最近几秒里“比最快的那个包晚了多少”的最大值再加一帧，限制在 20–200 ms。
+- 缺了一个、后面的已经到了：用 Opus 的丢包隐藏补一帧。整个队列空了：最多补 50 ms（声音渐弱），之后静音，重新攒够再放。
+- 攒得比需要的多（对方的采样时钟快、网络停顿后一起到）：把两帧交叉淡化成一帧，每 200 ms 最多一次，听不出来。
+- 时间戳跳了而序号没断：对方刚才没有声音，重新攒够再放。
+- 不与画面同步：两者走同一条连接、各自尽快播放，差别在几十毫秒以内。
 
 ## 11. 统计与诊断
 

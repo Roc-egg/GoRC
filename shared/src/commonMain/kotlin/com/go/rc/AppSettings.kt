@@ -62,6 +62,8 @@ data class AppSettings(
     val autostartDecided: Boolean = false,
     /** 关闭窗口后在后台继续运行，照常可以被连接；关掉后关闭窗口就退出（桌面，ADR-038）。 */
     val keepRunning: Boolean = true,
+    /** 控制别的设备时放不放它的声音（ADR-045）：工具栏上的喇叭，选一次以后都照这样。 */
+    val soundOn: Boolean = true,
 ) {
     /** 所有连接都只走中继（docs/02 §5.2）；“仅局域网”不连服务器，也就没有中继。 */
     val relayOnly: Boolean get() = forceRelay && !lanOnly
