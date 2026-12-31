@@ -862,6 +862,17 @@ void Peer::offerRemoteCandidate(rtc::Candidate candidate) {
         }
     }
     pc_->addRemoteCandidate(std::move(candidate));
+    // 对方的连通性检查可能比它的候选先到：连上时认不出类型的，现在再认一次。
+    bool resolvePath = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++remoteCandidates_;
+        resolvePath = connected_ && remoteTypeUnresolved_;
+    }
+    if (resolvePath) {
+        GateEntry entry(*this);
+        if (entry) reportPath();
+    }
 }
 
 void Peer::onOwnRelay(const std::string &address) {
@@ -894,15 +905,6 @@ int Peer::addRemoteCandidate(const std::string &candidate, const std::string &mi
         }
     }
     offerRemoteCandidate(std::move(parsed));
-    bool resolvePath = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        resolvePath = connected_ && remoteTypeUnresolved_;
-    }
-    if (resolvePath) {
-        GateEntry entry(*this);
-        if (entry) reportPath();
-    }
     return GORC_OK;
 }
 
@@ -929,9 +931,21 @@ void Peer::onStateChange(rtc::PeerConnection::State state) {
 
 // 选中候选对的链路类型（docs/02 §5.1）；prflx 按 resolveCandidateType 还原。对方的候选晚到时再报一次。
 void Peer::reportPath() {
+    // 读候选与记下“还没认出来”之间，对方的候选可能正好在别的线程上加进来：那边看不到标记，这边又没读到它，之后没有人再更正。
+    // 所以记下结果时发现有新来的，就重新读一遍。
+    uint64_t seen = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        seen = remoteCandidates_;
+    }
+    while (!reportPath(seen)) {
+    }
+}
+
+bool Peer::reportPath(uint64_t &seen) {
     rtc::Candidate local;
     rtc::Candidate remote;
-    if (!pc_->getSelectedCandidatePair(&local, &remote)) return;
+    if (!pc_->getSelectedCandidatePair(&local, &remote)) return true;
     const auto localDescription = pc_->localDescription();
     const auto remoteDescription = pc_->remoteDescription();
     const rtc::Candidate::Type localType =
@@ -942,9 +956,13 @@ void Peer::reportPath() {
     int initialLimit = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) return;
+        if (!connected_) return true;
         remoteTypeUnresolved_ = remoteType == rtc::Candidate::Type::PeerReflexive;
-        if (reportedPath_ == path) return;
+        if (remoteTypeUnresolved_ && seen != remoteCandidates_) {
+            seen = remoteCandidates_;
+            return false;
+        }
+        if (reportedPath_ == path) return true;
         reportedPath_ = path;
         if (sendHandler_) {
             const LinkBandwidth &bandwidth =
@@ -956,6 +974,7 @@ void Peer::reportPath() {
     if (initialLimit > 0) limitSourceBitrate(initialLimit);
     log::info(kTag, std::string("选中候选对：") + candidateTypeName(localType) + " / " + candidateTypeName(remoteType));
     if (callbacks_.on_path_changed != nullptr) callbacks_.on_path_changed(user_, path);
+    return true;
 }
 
 // ---- 数据通道 ------------------------------------------------------------------------------------

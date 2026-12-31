@@ -106,6 +106,8 @@ private:
     void onOwnRelay(const std::string &address);
     void onStateChange(rtc::PeerConnection::State state);
     void reportPath();
+    /** 报一次；读的时候又来了新候选、要重读时返回 false，[seen] 改为最新的计数。 */
+    bool reportPath(uint64_t &seen);
     void onVideoFrame(rtc::binary &&frame, int64_t captureMicros);
     void sendVideoFrame(std::vector<std::byte> &&frame, double timestampSeconds, bool keyframe);
     void requestSourceKeyframe();
@@ -142,6 +144,7 @@ private:
     bool connected_ = false;
     std::optional<int> reportedPath_;
     bool remoteTypeUnresolved_ = false;
+    uint64_t remoteCandidates_ = 0;  // 加过多少个对方的候选
     std::shared_ptr<rtc::Track> videoTrack_;
     std::shared_ptr<rtp::VideoReceiveHandler> receiveHandler_;  // 只有主控端有
     std::shared_ptr<rtp::VideoSendHandler> sendHandler_;        // 只有被控端有，协商到 H.264 之后
