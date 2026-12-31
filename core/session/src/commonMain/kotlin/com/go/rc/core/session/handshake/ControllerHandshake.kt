@@ -185,7 +185,15 @@ class ControllerHandshake(
     ): Authentication {
         val channel = attempt.channel
         val sessionId = attempt.sessionId
-        val connect = PeerMessage.Connect(sessionId, ProtocolVersion.CURRENT, me(myPublicKey), AuthMethod.PASSWORD, requested)
+        val connect =
+            PeerMessage.Connect(
+                sessionId,
+                ProtocolVersion.CURRENT,
+                me(myPublicKey),
+                AuthMethod.PASSWORD,
+                requested,
+                permanent = !AccessPassword.isTemporary(password),
+            )
         if (!channel.send(connect)) return networkFailed()
 
         val params =
@@ -205,7 +213,7 @@ class ControllerHandshake(
         // Argon2id 占用约 19 MiB、耗时数十毫秒，放到后台线程。
         val prover =
             withContext(Dispatchers.Default) {
-                val passwordBytes = AccessPassword.normalizeTemporary(password).encodeToByteArray()
+                val passwordBytes = AccessPassword.toBytes(password)
                 try {
                     val secrets = Spake2Plus.deriveProverSecrets(crypto, passwordBytes, salt, argon2)
                     Spake2PlusProver.start(crypto, Spake2Plus.context(sessionIdBytes), myPublicKey, targetPublicKey, secrets)

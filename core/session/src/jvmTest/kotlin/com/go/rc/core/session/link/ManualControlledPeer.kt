@@ -103,6 +103,7 @@ class ManualControlledPeer {
                 }
             val files = System.getenv("GORC_MANUAL_FILES")?.let { FolderStore(File(it).canonicalFile) }
             val record = Spake2Plus.register(crypto, PASSWORD.encodeToByteArray())
+            val permanent = Spake2Plus.register(crypto, PERMANENT_PASSWORD.encodeToByteArray())
             val endpoint =
                 ControlledEndpoint(
                     hub = PeerHub(MultiPeerTransport(relay = signal?.let(::RelayTransport), lan = lan), scope),
@@ -110,6 +111,7 @@ class ManualControlledPeer {
                     local = LocalDevice(identity, NAME, DevicePlatform.MACOS) { signal?.deviceId?.value },
                     scope = scope,
                     passwordVerifier = { record },
+                    permanentVerifier = { permanent },
                     approval = { request ->
                         // 第一次用密码连上就信任对方：之后可以试主控端的“信任的设备”。只在内存里，重启后失效。
                         log("自动接受：${request.requested}${if (request.canTrust) "，并信任对方" else ""}")
@@ -120,7 +122,7 @@ class ManualControlledPeer {
                 )
             endpoint.start()
             val port = network.startServer(System.getenv("GORC_MANUAL_CONTROLLED_PORT")?.toIntOrNull() ?: PORT) { lan.accept(it) }
-            log("监听端口 $port，密码 $PASSWORD")
+            log("监听端口 $port，密码 $PASSWORD，固定密码 $PERMANENT_PASSWORD")
             if (port != null) {
                 network.advertise(
                     LanAdvertisement(port, NAME, DevicePlatform.MACOS, lanFingerprint(crypto.sha256(publicKey)), deviceId = null),
@@ -309,7 +311,12 @@ class ManualControlledPeer {
 
     private companion object {
         const val PORT = 21901
-        const val PASSWORD = "manual42"
+
+        /** 要像临时密码（[com.go.rc.core.crypto.AccessPassword.isTemporary]），否则主控端会当成固定密码。 */
+        const val PASSWORD = "test2345"
+
+        /** 固定密码（ADR-046）：用它连上不会被信任，每次都要输。 */
+        const val PERMANENT_PASSWORD = "manual-fixed-42"
         const val NAME = "手动联调被控端"
         const val SHAPE_ID = 0x1234_5678L
     }

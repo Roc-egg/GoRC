@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ import com.go.rc.ui.components.card
 import com.go.rc.ui.components.label
 import com.go.rc.ui.devices.DeviceEntry
 import com.go.rc.ui.theme.AccentGradient
+import com.go.rc.ui.theme.GoRcTheme
 import com.go.rc.ui.theme.HeroGap
 import com.go.rc.ui.theme.HeroGradient
 import com.go.rc.ui.theme.heroGradient
@@ -81,6 +83,7 @@ import gorc.shared.generated.resources.home_input_enable
 import gorc.shared.generated.resources.home_input_explain
 import gorc.shared.generated.resources.home_input_off
 import gorc.shared.generated.resources.home_local_name
+import gorc.shared.generated.resources.home_password_paused
 import gorc.shared.generated.resources.home_remote_intro
 import gorc.shared.generated.resources.home_remote_title
 import gorc.shared.generated.resources.home_sharing_on
@@ -93,7 +96,9 @@ import gorc.shared.generated.resources.home_web_hint_lan
 import gorc.shared.generated.resources.home_web_hint_server
 import gorc.shared.generated.resources.ic_chevron_right
 import gorc.shared.generated.resources.ic_folder
+import gorc.shared.generated.resources.ic_warning
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 /** 两张卡片左右并排的最小宽度。 */
@@ -176,6 +181,8 @@ internal fun HomeScreen(
     /** 不为 null 表示广播扩展正在共享（iOS 27 以下，ADR-032）：说明情况并提供停止。 */
     onStopSharing: (() -> Unit)? = null,
     mismatch: PublicMismatch? = null,
+    /** 密码输错太多次，用密码连接还要暂停几分钟（docs/03 §7）；0 为没有暂停。 */
+    passwordPausedMinutes: Int = 0,
 ) {
     BoxWithConstraints(modifier = modifier.verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
         val wide = maxWidth >= SplitWidth
@@ -235,6 +242,7 @@ internal fun HomeScreen(
                     CompactHero(localName, form)
                 }
             }
+            if (passwordPausedMinutes > 0) PasswordPausedNotice(passwordPausedMinutes)
             if (trustOffer != null) TrustOfferNotice(trustOffer, wide, onTrust, onDismissTrust)
             if (onStopSharing != null) ScreenSharingNotice(onStopSharing)
             if (onEnableInput != null) InputDisabledNotice(onEnableInput)
@@ -364,7 +372,30 @@ private fun CompactHero(
     }
 }
 
-/** 关闭了“被控时需要我确认”就没有确认窗口可以勾选信任，会话结束后在这里问一次（ADR-029）。 */
+/** 有人在猜密码，或自己输错了太多次：说明为什么现在用密码连不上。 */
+@Composable
+private fun PasswordPausedNotice(minutes: Int) {
+    Row(
+        modifier =
+            Modifier
+                .padding(top = 14.dp)
+                .fillMaxWidth()
+                .card(RoundedCornerShape(20.dp))
+                .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(Res.drawable.ic_warning),
+            contentDescription = null,
+            tint = GoRcTheme.palette.relay,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(stringResource(Res.string.home_password_paused, minutes), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** 没有经过确认窗口（关闭了“被控时需要我确认”，或用固定密码连接）就没有机会勾选信任，会话结束后在这里问一次（ADR-029）。 */
 @Composable
 private fun TrustOfferNotice(
     controller: TrustedController,

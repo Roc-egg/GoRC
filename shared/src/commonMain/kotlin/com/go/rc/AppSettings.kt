@@ -44,7 +44,7 @@ data class AppSettings(
     /** 被控端在局域网内发布本机并监听直连（docs/03 §10，ADR-024）；关闭后只能经服务器连接本机。 */
     val lanDirect: Boolean = true,
     val forceRelay: Boolean = false,
-    /** 被控时弹出确认窗口；关闭后只有信任的设备直接接受，用临时密码连接的仍要确认（docs/01 §7.3、docs/03 §8）。 */
+    /** 被控时弹出确认窗口；关闭后都直接接受（docs/01 §7.3、docs/03 §8）。用固定密码连接的不看这一项（ADR-046）。 */
     val requireApproval: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 被控时用图片或文字盖住本机屏幕（docs/01 §8.4、ADR-034）；只有电脑能做到。 */
@@ -62,6 +62,8 @@ data class AppSettings(
     val autostartDecided: Boolean = false,
     /** 关闭窗口后在后台继续运行，照常可以被连接；关掉后关闭窗口就退出（桌面，ADR-038）。 */
     val keepRunning: Boolean = true,
+    /** 接着电源时不让电脑自己睡眠（ADR-046），睡着了就连不上。 */
+    val keepAwake: Boolean = false,
     /** 控制别的设备时放不放它的声音（ADR-045）：工具栏上的喇叭，选一次以后都照这样。 */
     val soundOn: Boolean = true,
 ) {

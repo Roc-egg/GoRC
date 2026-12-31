@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -48,6 +49,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * SPAKE2+ 验证方，信任的设备用身份密钥免密认证（docs/03 §6.4）。
  *
  * - 口令验证值由 [passwordVerifier] 提供（当前临时密码，只在内存）；没有时回 `not_allowed`。
+ * - 固定密码的由 [permanentVerifier] 提供（ADR-046）：用它连上不弹确认窗口；没有设时按密码错误处理。
  * - 按主控端身份公钥计失败次数并锁定（[LockoutTracker]）：发出 pake-reply 即记一次失败，确认成功才清零。
  *   这样对方拿到 confirmV 后自行判断口令对错、却不发 pake-confirm 的猜测方式同样会被计数。
  * - 认证与 identity-proof 都通过后才调用 [approval] 弹出确认窗口，避免陌生人用错误密码骚扰用户。用户关闭了“被控时需要我确认”
@@ -59,6 +61,7 @@ class ControlledEndpoint(
     private val local: LocalDevice,
     private val scope: CoroutineScope,
     private val passwordVerifier: () -> PasswordVerifier?,
+    private val permanentVerifier: () -> PasswordVerifier? = { null },
     private val approval: ApprovalPrompt,
     /** 信任的主控端（docs/03 §6.4）；为 null 时不提供信任设备，只接受口令连接。 */
     private val trust: TrustedControllers? = null,
@@ -87,6 +90,11 @@ class ControlledEndpoint(
 
     /** 被控会话结束（原因）；应用据此更换临时密码（docs/03 §7）。 */
     val sessionEnded: SharedFlow<CloseReason> = mutableEnded.asSharedFlow()
+
+    private val mutablePaused = MutableStateFlow(0)
+
+    /** 失败太多，口令认证暂停多少秒（docs/03 §7 全局锁定），从触发的那一刻算起；没有暂停时为 0。触发时应用要更换临时密码。 */
+    val passwordPausedSeconds: StateFlow<Int> = mutablePaused.asStateFlow()
 
     /** 开始接受连接请求。 */
     suspend fun start() {
@@ -157,7 +165,7 @@ class ControlledEndpoint(
             val me = PeerIdentity(local.deviceId(), Base64Url.encode(myKey), local.name, local.platform)
             val authenticated =
                 when (connect.method) {
-                    AuthMethod.PASSWORD -> authenticateWithPassword(channel, sessionIdBytes, controllerKey, myKey, me)
+                    AuthMethod.PASSWORD -> authenticateWithPassword(channel, connect.permanent, sessionIdBytes, controllerKey, myKey, me)
                     AuthMethod.TRUSTED_DEVICE -> authenticateTrusted(channel, connect, sessionIdBytes, controllerKey, myKey, me)
                 } ?: return null
             secrets = authenticated
@@ -196,11 +204,12 @@ class ControlledEndpoint(
                     requested = supported,
                     canTrust = trust != null && existing == null,
                 )
-            val unattended = skipApproval(controllerKey)
+            val byPermanentPassword = connect.method == AuthMethod.PASSWORD && connect.permanent
+            val unattended = skipApproval(controllerKey) || byPermanentPassword
             val approval =
                 if (unattended) {
                     // 用户当面拒绝过的权限不能因为不弹窗就给出去；也不借此信任对方（docs/03 §6.4、§8）。
-                    log.i { "“被控时需要我确认”已关闭，直接接受 ${channel.peer}" }
+                    log.i { "${if (byPermanentPassword) "用固定密码连接" else "“被控时需要我确认”已关闭"}，直接接受 ${channel.peer}" }
                     Approval(supported - existing?.declined.orEmpty())
                 } else {
                     when (val decision = awaitDecision(channel, request)) {
@@ -246,6 +255,7 @@ class ControlledEndpoint(
                     sealed = channelKeys,
                     scope = scope,
                     requested = supported,
+                    confirmed = !unattended,
                 )
             session = established
             log.i { "已接受 ${channel.peer} 的连接（会话 ${Redact.sessionId(sessionId)}）" }
@@ -264,6 +274,7 @@ class ControlledEndpoint(
     /** SPAKE2+ 口令认证（docs/03 §6.2）；没有通过时已答复对方，返回 null。 */
     private suspend fun authenticateWithPassword(
         channel: PeerChannel,
+        permanent: Boolean,
         sessionIdBytes: ByteArray,
         controllerKey: ByteArray,
         myKey: ByteArray,
@@ -272,8 +283,17 @@ class ControlledEndpoint(
         val sessionId = channel.sessionId
         val locked = lockout.remainingLockSeconds(controllerKey)
         if (locked > 0) return channel.refuse(RejectReason.LOCKED_OUT, locked)
-        val record = passwordVerifier()?.copy() ?: return channel.refuse(RejectReason.NOT_ALLOWED)
+        val stored = if (permanent) permanentVerifier() else passwordVerifier()
+        if (stored == null && permanent) {
+            // 没有设固定密码：多半是临时密码输错了一位。
+            lockout.recordFailure(controllerKey)
+            countFailure()
+            return channel.refuse(RejectReason.BAD_PASSWORD)
+        }
+        val record = stored?.copy() ?: return channel.refuse(RejectReason.NOT_ALLOWED)
         var verifier: Spake2PlusVerifier? = null
+        // 对方拿到 confirmV 就能判断这次猜得对不对，之后没有确认成功的都算失败。
+        var guessed = false
         try {
             val kdf =
                 KdfParams(
@@ -295,6 +315,7 @@ class ControlledEndpoint(
             verifier = spake
             val reply = spake.respond(shareP) ?: return channel.refuse(RejectReason.NOT_ALLOWED)
             lockout.recordFailure(controllerKey)
+            guessed = true
             val pakeReply = PeerMessage.PakeReply(sessionId, me, Base64Url.encode(reply.shareV), Base64Url.encode(reply.confirmV))
             if (!channel.send(pakeReply)) return null
 
@@ -308,10 +329,24 @@ class ControlledEndpoint(
             val confirmP = Base64Url.decode(confirm.confirmP) ?: return channel.refuse(RejectReason.BAD_PASSWORD)
             val secrets = spake.finish(confirmP) ?: return channel.refuse(RejectReason.BAD_PASSWORD)
             lockout.recordSuccess(controllerKey)
+            guessed = false
             return secrets
         } finally {
+            if (guessed) countFailure()
             verifier?.destroy()
             record.destroy()
+        }
+    }
+
+    /** 计入全局锁定（docs/03 §7）。 */
+    private fun countFailure() {
+        if (!lockout.recordGlobalFailure()) return
+        val seconds = lockout.remainingPauseSeconds()
+        log.w { "密码输错的次数太多，暂停用密码连接 $seconds 秒" }
+        mutablePaused.value = seconds
+        scope.launch {
+            delay(seconds * 1000L)
+            mutablePaused.value = 0
         }
     }
 

@@ -193,6 +193,40 @@ class PasswordVerifier internal constructor(
         w0.fill(0)
         registrationRecord.fill(0)
     }
+
+    /** 固定密码的验证值要存进系统安全存储（ADR-046）；[decode] 读回。用完由调用方清零。 */
+    fun encode(): ByteArray {
+        val header = byteArrayOf(FORMAT, salt.size.toByte())
+        return header + int(params.memoryKiB) + int(params.iterations) + int(params.parallelism) + salt + w0 + registrationRecord
+    }
+
+    companion object {
+        private const val FORMAT: Byte = 1
+        private const val HEADER_SIZE = 2 + 3 * 4
+
+        /** 不认识的格式、长度不对或参数超出范围时返回 null。 */
+        fun decode(bytes: ByteArray): PasswordVerifier? {
+            if (bytes.size < HEADER_SIZE || bytes[0] != FORMAT) return null
+            val salt = HEADER_SIZE + bytes[1].toInt()
+            if (bytes[1] <= 0 || bytes.size != salt + Spake2Plus.SCALAR_SIZE + Spake2Plus.POINT_SIZE) return null
+            val params = Argon2Params(int(bytes, 2), int(bytes, 6), int(bytes, 10))
+            if (!params.isAcceptable) return null
+            val w0 = salt + Spake2Plus.SCALAR_SIZE
+            return PasswordVerifier(
+                bytes.copyOfRange(HEADER_SIZE, salt),
+                params,
+                bytes.copyOfRange(salt, w0),
+                bytes.copyOfRange(w0, bytes.size),
+            )
+        }
+
+        private fun int(value: Int) = ByteArray(4) { (value ushr (24 - 8 * it)).toByte() }
+
+        private fun int(
+            bytes: ByteArray,
+            at: Int,
+        ) = (0 until 4).fold(0) { value, i -> (value shl 8) or (bytes[at + i].toInt() and 0xFF) }
+    }
 }
 
 /** 主控端由口令派生的 (w0, w1)；握手结束后 [destroy]。 */

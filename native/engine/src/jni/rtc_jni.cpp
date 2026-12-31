@@ -532,6 +532,8 @@ jlong clipboardChangeCount(JNIEnv *, jclass) {
     return gorc_clipboard_change_count(&count) == GORC_OK ? static_cast<jlong>(count) : -1;
 }
 
+jint keepAwakeSet(JNIEnv *, jclass, jboolean enabled) { return gorc_keep_awake_set(enabled ? 1 : 0); }
+
 /** 路径以 UTF-8 字节传入，理由同 inputText。 */
 jint clipboardSetFiles(JNIEnv *env, jclass, jobjectArray utf8Paths) {
     if (utf8Paths == nullptr) return GORC_ERR_INVALID_ARGUMENT;
@@ -628,6 +630,7 @@ const JNINativeMethod kMethods[] = {
     GORC_NATIVE(inputReset, "()I"),
     GORC_NATIVE(inputObstacle, "()I"),
     GORC_NATIVE(clipboardChangeCount, "()J"),
+    GORC_NATIVE(keepAwakeSet, "(Z)I"),
     GORC_NATIVE(clipboardSetFiles, "([[B)I"),
     GORC_NATIVE(audioEnable, "(J)I"),
     GORC_NATIVE(audioCaptureSupported, "()I"),

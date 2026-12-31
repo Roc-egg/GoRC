@@ -17,7 +17,7 @@ Go远程（GoRC，包名 `com.go.rc`）：开源、端到端加密的跨平台�
 - 模块依赖遵守 docs/02 §2 的依赖规则表。
 - 日志不得包含密码、密钥、SDP 全文、完整 IP、剪贴板、按键内容（docs/05 §6）。
 - 界面文案放 `shared/src/commonMain/composeResources/values/strings.xml`（中文，默认）与 `values-en/strings.xml`（英文），两份同时改（ADR-019）。
-- 不得新增绕过端到端加密、被控端确认、被控浮条的开关。
+- 不得新增绕过端到端加密、被控端确认、被控浮条的开关。唯一的例外是电脑的主人自己设的固定密码：用它连接不再确认（ADR-046）。
 - 新增 Kotlin 依赖前确认 CPF-KMP-CMP 是否有 ohosArm64 构件，并同步 `gradle/ohos-versions.properties`（docs/05 §11）。
 - 签名材料不提交；`harmonyApp/build-profile.json5` 的 `signingConfigs` 必须保持为空。
 - 注释、KDoc、文档、提交信息用中文，写“为什么”。
@@ -41,11 +41,11 @@ python3 design/branding/export-icons.py                    # 重新导出各平�
 ./gradlew :androidApp:assembleDebug :webApp:compileKotlinWasmJs :desktopApp:compileKotlin :shared:compileKotlinIosSimulatorArm64
 ANDROID_SERIAL=<模拟器> ./gradlew :androidApp:connectedDebugAndroidTest   # 设备上的引擎与 Keystore 测试
 GORC_PUBLIC_SERVERS=1 ./gradlew :core:signal:jvmTest --tests '*PublicServersLiveTest*' :core:session:jvmTest --tests '*PublicConnectLiveTest*'   # 用真实的第三方公共服务器走一遍找人、握手、出画面（ADR-040）；增减 PublicServers 清单与发布前跑
-GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'   # 手动联调被控端：21901 端口、密码 manual42、自动接受并信任对方、合成画面、mDNS 发布、每 20 秒换一次的假剪贴板（模拟器连 10.0.2.2:21901；加 GORC_MANUAL_SIGNAL=ws://127.0.0.1:21880 同时连本机信令服务器，日志给出设备码；GORC_MANUAL_CAPTURE_DENIED=1 假装没有录屏权限；GORC_MANUAL_FILES=<文件夹> 允许传文件，只给对方看这个文件夹）
+GORC_MANUAL_CONTROLLED_SECONDS=600 ./gradlew :core:session:jvmTest --tests '*ManualControlledPeer*'   # 手动联调被控端：21901 端口、密码 test2345（固定密码 manual-fixed-42）、自动接受并信任对方、合成画面、mDNS 发布、每 20 秒换一次的假剪贴板（模拟器连 10.0.2.2:21901；加 GORC_MANUAL_SIGNAL=ws://127.0.0.1:21880 同时连本机信令服务器，日志给出设备码；GORC_MANUAL_CAPTURE_DENIED=1 假装没有录屏权限；GORC_MANUAL_FILES=<文件夹> 允许传文件，只给对方看这个文件夹）
 ./gradlew -Pgorc.ohos=true :shared:publishDebugBinariesToHarmonyApp   # 鸿蒙共享库（需要 ohos-arm64-v8a 引擎）
 git tag v<app-versionName> && git push origin v<app-versionName>   # 发布：Actions 构建各平台安装包并创建 Release（先写 docs/releases/v<版本>.md，docs/05 §9）
 tools/ios/package-unsigned-ipa.sh                         # iOS 未签名 IPA（ADR-022）
-SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc   # iOS 模拟器自动连手动联调被控端
+SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：test2345" xcrun simctl launch booted com.go.rc   # iOS 模拟器自动连手动联调被控端
 tools/harmony/package-unsigned-hap.sh [debug|release]     # 鸿蒙未签名 HAP
 tools/linux/package-deb.sh                                # Ubuntu 安装包（在 22.04 上、先编译引擎；ADR-036）
 tools/macos/package-dmg.sh                                # macOS 安装包，用 ~/.gorc-release/ 里固定的证书签名（先编译引擎；ADR-039）

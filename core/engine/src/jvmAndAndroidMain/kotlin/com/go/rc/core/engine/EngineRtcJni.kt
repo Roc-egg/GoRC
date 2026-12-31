@@ -217,6 +217,8 @@ internal object EngineRtcJni {
     /** 不支持的平台为 -1。 */
     @JvmStatic external fun clipboardChangeCount(): Long
 
+    @JvmStatic external fun keepAwakeSet(enabled: Boolean): Int
+
     /** 路径为 UTF-8 字节。 */
     @JvmStatic external fun clipboardSetFiles(paths: Array<ByteArray>): Int
 
@@ -356,6 +358,8 @@ private object JniEngineRtc : EngineRtc {
     }
 
     override fun clockMicros(): Long = EngineRtcJni.clockNowMicros()
+
+    override fun setKeepAwake(enabled: Boolean): Boolean = EngineRtcJni.keepAwakeSet(enabled) == 0
 
     override fun clipboardChangeCount(): Long? = EngineRtcJni.clipboardChangeCount().takeIf { it >= 0 }
 

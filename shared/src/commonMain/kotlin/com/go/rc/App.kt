@@ -11,6 +11,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +61,7 @@ import com.go.rc.ui.session.isPeerOf
 import com.go.rc.ui.session.sessionWindows
 import com.go.rc.ui.settings.AutoUnlockControls
 import com.go.rc.ui.settings.SettingsScreen
+import com.go.rc.ui.settings.UnattendedControls
 import com.go.rc.ui.shell.AppShell
 import com.go.rc.ui.shell.Destination
 import com.go.rc.ui.theme.GoRcTheme
@@ -75,6 +77,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
+import kotlin.time.TimeSource
 
 /** 设置连续改动（如逐字输入服务器地址）时，停顿这么久才写盘一次。 */
 private const val SETTINGS_SAVE_DEBOUNCE_MILLIS = 300L
@@ -411,6 +414,7 @@ fun App(
                                     acceptsInput = environment.platform.capabilities.canAcceptInput,
                                     localStatus = localStatus,
                                     temporaryPassword = temporaryPassword,
+                                    passwordPausedMinutes = rememberPausedMinutes(services.passwordPausedSeconds),
                                     clipboard = environment.clipboard,
                                     draft = remoteDraft,
                                     peerName = remoteDraft.peerName(devices),
@@ -490,6 +494,19 @@ fun App(
                                             val state by unlock.state.collectAsState()
                                             AutoUnlockControls(state, unlock::enable, unlock::disable)
                                         },
+                                    unattended =
+                                        services.permanentPasswordSet?.let { isSet ->
+                                            val passwordSet by isSet.collectAsState()
+                                            val keepAwakeFailed by services.keepAwakeFailed.collectAsState()
+                                            UnattendedControls(
+                                                passwordSet = passwordSet,
+                                                blocked = controlledSession != null,
+                                                onSetPassword = services::setPermanentPassword,
+                                                onRemovePassword = services::removePermanentPassword,
+                                                canKeepAwake = environment.keepAwake != null,
+                                                keepAwakeFailed = keepAwakeFailed,
+                                            )
+                                        },
                                     autostart = environment.autostart,
                                     canKeepRunning = background != null,
                                     platform = environment.platform,
@@ -564,6 +581,22 @@ fun App(
         }
         pendingApproval?.let { pending -> ApprovalDialog(pending, environment.platform) }
     }
+}
+
+/** 用密码连接还要暂停几分钟（向上取整）；[seconds] 只在开始与结束时变，中间的倒数在这里做。 */
+@Composable
+private fun rememberPausedMinutes(seconds: StateFlow<Int>): Int {
+    val total by seconds.collectAsState()
+    var minutes by remember { mutableIntStateOf(0) }
+    LaunchedEffect(total) {
+        val started = TimeSource.Monotonic.markNow()
+        do {
+            val left = total - started.elapsedNow().inWholeSeconds.toInt()
+            minutes = if (left <= 0) 0 else (left + 59) / 60
+            delay(10_000)
+        } while (left > 0)
+    }
+    return minutes
 }
 
 /** 把扩展里等待确认的连接变成确认窗口用的请求；答复送回扩展。 */

@@ -306,6 +306,14 @@ internal class AppServices(
     private val password: TemporaryPassword? =
         if (crypto != null && canBeControlled) TemporaryPassword(crypto, scope) else null
 
+    /** 固定密码（ADR-046）；只有登录后不用人点就能被控的平台才有。 */
+    private val permanentPassword: PermanentPassword? =
+        if (crypto != null && canBeControlled && environment.platform.capabilities.canRunUnattended) {
+            PermanentPassword(crypto, secrets, scope)
+        } else {
+            null
+        }
+
     private val approvals = ApprovalBridge()
 
     /** 主应用已经接受、等着重连过来的主控端；只在 iOS 的广播扩展里用到。 */
@@ -333,6 +341,7 @@ internal class AppServices(
                 local = localDevice,
                 scope = scope,
                 passwordVerifier = password::currentVerifier,
+                permanentVerifier = { permanentPassword?.currentVerifier() },
                 approval = approvals,
                 trust = ExpectingControllers(StoredTrustedControllers(trust), expected),
                 skipApproval = { key -> expected.consume(encodePublicKey(key)) || !requireApproval.value },
@@ -351,6 +360,12 @@ internal class AppServices(
         } else {
             null
         }
+
+    /** 有没有设固定密码；本机不提供时为 null。 */
+    val permanentPasswordSet: StateFlow<Boolean>? = permanentPassword?.isSet
+
+    /** 密码输错太多次，用密码连接暂停多少秒（docs/03 §7 全局锁定）；没有暂停为 0。 */
+    val passwordPausedSeconds: StateFlow<Int> = endpoint?.passwordPausedSeconds ?: MutableStateFlow(0)
 
     /** 当前临时密码（首页显示）。 */
     val temporaryPassword: StateFlow<String?> = password?.password ?: MutableStateFlow(null)
@@ -436,6 +451,15 @@ internal class AppServices(
     /** 正在被控的、还没有信任的设备，会话结束后用来询问。 */
     private var visitor: TrustedController? = null
 
+    /** 它是本机用户在确认窗口里点了接受的：当时就能勾选信任，不再追问。 */
+    private var visitorConfirmed = false
+
+    private val keepAwake = MutableStateFlow(false)
+    private val mutableKeepAwakeFailed = MutableStateFlow(false)
+
+    /** 打开了“不让电脑自己睡眠”，但系统不答应。 */
+    val keepAwakeFailed: StateFlow<Boolean> = mutableKeepAwakeFailed.asStateFlow()
+
     // 协程在这里启动后立即在别的线程上运行：它们用到的属性必须都声明在前面，否则可能读到还没初始化的 null。
     init {
         scope.launch { trust.load() }
@@ -483,12 +507,15 @@ internal class AppServices(
                 }
             }
         }
+        environment.keepAwake?.let { host -> scope.launch { holdAwake(host) } }
         endpoint?.let { controlled ->
             scope.launch {
                 controlled.start()
                 // 每次被控会话结束后更换临时密码（docs/03 §7）。
                 controlled.sessionEnded.collect { password?.refresh() }
             }
+            // 有人在猜密码：临时密码马上换掉（docs/03 §7）。
+            scope.launch { controlled.passwordPausedSeconds.collect { if (it > 0) password?.refresh() } }
             // 被控会话建立后立即建媒体连接：offer 在会话里排队，被控端开始采集推流。
             scope.launch {
                 // 对方看得到屏幕：只传文件的会话不盖隐私屏、不解锁，结束后也不锁屏（ADR-042）。
@@ -591,6 +618,15 @@ internal class AppServices(
             null
         }
 
+    /**
+     * 设置或更改固定密码；没有存下来返回 false。正在被控制时不处理：对方的键鼠也能点到，等于用一次性的临时密码给自己换来
+     * 长期的权限（与 [trustController] 相同）。
+     */
+    suspend fun setPermanentPassword(password: String): Boolean =
+        controlledSession.value == null && permanentPassword?.set(password) == true
+
+    suspend fun removePermanentPassword(): Boolean = controlledSession.value == null && permanentPassword?.remove() == true
+
     /** “刷新”临时密码：旧密码立即作废。 */
     fun refreshTemporaryPassword() {
         password?.refresh()
@@ -674,7 +710,7 @@ internal class AppServices(
     private suspend fun offerTrust(session: SecureSession?) {
         if (session == null) {
             // 有确认窗口时用户当时就能勾选，没有勾就是不想信任，不再追问；设置里仍可以补上。
-            mutableTrustOffer.value = visitor.takeIf { !requireApproval.value }
+            mutableTrustOffer.value = visitor.takeIf { !visitorConfirmed }
             visitor = null
             return
         }
@@ -694,6 +730,7 @@ internal class AppServices(
                 lastConnectedAtMillis = nowMillis(),
             )
         visitor = controller
+        visitorConfirmed = session.confirmed
         trust.noteRecentController(controller)
     }
 
@@ -726,6 +763,18 @@ internal class AppServices(
         relayOnly.value = settings.relayOnly
         ownRelay.value = settings.ownRelay(environment.platform)
         privacy?.applySettings(settings)
+        keepAwake.value = settings.keepAwake
+    }
+
+    /** 引擎不跟踪插拔电源，每隔一阵再告诉它一次。 */
+    private suspend fun holdAwake(host: KeepAwake) {
+        keepAwake.collectLatest { wanted ->
+            do {
+                val done = withContext(Dispatchers.Default) { host.set(wanted) }
+                mutableKeepAwakeFailed.value = wanted && !done
+                delay(KEEP_AWAKE_REFRESH_MILLIS)
+            } while (wanted)
+        }
     }
 
     /** 首页显示的本机设备码与服务器连接状态。 */
@@ -1116,6 +1165,9 @@ internal class AppServices(
     private companion object {
         const val LOG_TAG = "app"
         const val LAN_ADDRESS_REFRESH_MILLIS = 15_000L
+
+        /** 插拔电源后最多这么久跟上。 */
+        const val KEEP_AWAKE_REFRESH_MILLIS = 30_000L
         const val STUN_REFRESH_MILLIS = 600_000L
     }
 }

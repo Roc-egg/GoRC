@@ -789,6 +789,16 @@ GORC_API int gorc_clipboard_change_count(int64_t *out);
  */
 GORC_API int gorc_clipboard_set_files(const char *const *paths, size_t count);
 
+/* ==================================================================================================
+ * 不让电脑自己睡眠（桌面，ADR-046）
+ * ================================================================================================== */
+
+/**
+ * enabled 非 0 时，接着电源的电脑空闲多久都不自己睡眠，屏幕照常熄灭；用电池时不拦。不跟踪电源的变化：调用方每隔一阵
+ * 再调用一次，没有变化时什么也不做。进程退出后自动放开。手机与没有相应服务的 Linux 桌面返回 GORC_ERR_NOT_SUPPORTED。
+ */
+GORC_API int gorc_keep_awake_set(int enabled);
+
 #ifdef __cplusplus
 }
 #endif

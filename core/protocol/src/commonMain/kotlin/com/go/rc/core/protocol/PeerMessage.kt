@@ -29,6 +29,8 @@ sealed interface PeerMessage {
         val requested: Set<SessionPermission>,
         /** [AuthMethod.TRUSTED_DEVICE] 时主控端的临时 P-256 公钥（docs/03 §6.4）；口令连接没有。 */
         val ephemeral: String? = null,
+        /** [AuthMethod.PASSWORD] 时填的是固定密码（ADR-046），被控端用它的验证值；旧版本忽略，按临时密码验证。 */
+        val permanent: Boolean = false,
     ) : PeerMessage
 
     /** 被控端返回口令派生参数；同一口令的参数不变，主控端可以缓存以省一次往返。 */

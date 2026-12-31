@@ -27,12 +27,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,7 +122,9 @@ import gorc.shared.generated.resources.settings_theme_dark
 import gorc.shared.generated.resources.settings_theme_light
 import gorc.shared.generated.resources.settings_theme_system
 import gorc.shared.generated.resources.settings_trusted_title
+import gorc.shared.generated.resources.settings_unattended_title
 import gorc.shared.generated.resources.settings_version
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -148,6 +152,8 @@ internal fun SettingsScreen(
     canLock: Boolean,
     /** 自动解锁（ADR-035）；本机不支持时为 null，不显示。 */
     autoUnlock: AutoUnlockControls?,
+    /** 固定密码与防睡眠（ADR-046）；本机不提供时为 null，不显示“无人值守”分组。 */
+    unattended: UnattendedControls?,
     /** 检查更新（ADR-037）；没有配置发布地址时为 null，不显示。 */
     updates: UpdateControls?,
     /** 登录后自动启动；本机不支持时为 null，不显示。 */
@@ -158,7 +164,11 @@ internal fun SettingsScreen(
     publicServers: PublicServerControls?,
     modifier: Modifier = Modifier,
 ) {
-    val groups = SettingsGroup.entries.filter { trustedControllers != null || it !in ControlledGroups }
+    val groups =
+        SettingsGroup.entries.filter {
+            if (it == SettingsGroup.UNATTENDED) unattended != null else trustedControllers != null || it !in ControlledGroups
+        }
+    val startsWithSystem = rememberAutostartState(autostart) { onChange(settings.copy(autostartDecided = true)) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     // 各分组在滚动内容里的纵向位置：点左侧目录滚过去，滚动时目录跟着高亮。
@@ -201,6 +211,12 @@ internal fun SettingsScreen(
                                 SecuritySection(settings, onChange, systemAsksForScreen, privacyHost, canLock, autoUnlock)
                             }
 
+                            SettingsGroup.UNATTENDED -> {
+                                if (unattended != null) {
+                                    UnattendedSection(unattended, settings, onChange, startsWithSystem, canKeepRunning)
+                                }
+                            }
+
                             SettingsGroup.TRUSTED -> {
                                 TrustedSection(
                                     trustedControllers.orEmpty(),
@@ -213,7 +229,7 @@ internal fun SettingsScreen(
                             }
 
                             SettingsGroup.GENERAL -> {
-                                GeneralSection(settings, onChange, autostart, canKeepRunning)
+                                GeneralSection(settings, onChange, startsWithSystem, canKeepRunning)
                             }
 
                             SettingsGroup.ABOUT -> {
@@ -234,6 +250,7 @@ private enum class SettingsGroup(
     QUALITY(Res.string.settings_quality_title),
     NETWORK(Res.string.settings_network_title),
     SECURITY(Res.string.settings_security_title),
+    UNATTENDED(Res.string.settings_unattended_title),
     TRUSTED(Res.string.settings_trusted_title),
     GENERAL(Res.string.settings_general_title),
     ABOUT(Res.string.settings_about_title),
@@ -292,11 +309,19 @@ private fun GroupList(
 private fun GeneralSection(
     settings: AppSettings,
     onChange: (AppSettings) -> Unit,
-    autostart: Autostart?,
+    autostart: AutostartState?,
     canKeepRunning: Boolean,
 ) {
     SectionCard(title = stringResource(Res.string.settings_general_title)) {
-        if (autostart != null) AutostartOption(autostart, onDecide = { onChange(settings.copy(autostartDecided = true)) })
+        if (autostart != null) {
+            SwitchRow(
+                title = stringResource(Res.string.settings_autostart),
+                hint = stringResource(Res.string.settings_autostart_hint),
+                checked = autostart.enabled == true,
+                enabled = autostart.enabled != null,
+                onCheckedChange = autostart::change,
+            )
+        }
         if (canKeepRunning) {
             SwitchRow(
                 title = stringResource(Res.string.settings_keep_running),
@@ -321,34 +346,42 @@ private fun GeneralSection(
     }
 }
 
-/** 开关显示系统里的实际状态：打开设置页时查一次，改动之后再查一次。 */
-@Composable
-private fun AutostartOption(
-    autostart: Autostart,
+/**
+ * 登录后自动启动的开关：显示系统里的实际状态，打开设置页时查一次，改动之后再查一次。“通用”与“无人值守”两处共用一份。
+ */
+@Stable
+internal class AutostartState(
+    private val autostart: Autostart,
+    private val scope: CoroutineScope,
     /** 用户自己动过开关，以后不再按默认打开。 */
-    onDecide: () -> Unit,
+    private val onDecide: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var enabled by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf(false) }
-    LaunchedEffect(autostart) {
+    /** null 为还在问系统。 */
+    var enabled by mutableStateOf<Boolean?>(null)
+        private set
+
+    suspend fun refresh() {
         enabled = autostart.isEnabled()
-        ready = true
     }
-    SwitchRow(
-        title = stringResource(Res.string.settings_autostart),
-        hint = stringResource(Res.string.settings_autostart_hint),
-        checked = enabled,
-        enabled = ready,
-        onCheckedChange = { on ->
-            ready = false
-            onDecide()
-            scope.launch {
-                enabled = autostart.setEnabled(on)
-                ready = true
-            }
-        },
-    )
+
+    fun change(on: Boolean) {
+        enabled = null
+        onDecide()
+        scope.launch { enabled = autostart.setEnabled(on) }
+    }
+}
+
+@Composable
+private fun rememberAutostartState(
+    autostart: Autostart?,
+    onDecide: () -> Unit,
+): AutostartState? {
+    if (autostart == null) return null
+    val scope = rememberCoroutineScope()
+    val decide by rememberUpdatedState(onDecide)
+    val state = remember(autostart) { AutostartState(autostart, scope) { decide() } }
+    LaunchedEffect(state) { state.refresh() }
+    return state
 }
 
 @Composable

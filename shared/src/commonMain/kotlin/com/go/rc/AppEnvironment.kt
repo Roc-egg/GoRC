@@ -64,6 +64,8 @@ data class AppEnvironment(
     val privacyHost: PrivacyHost? = null,
     /** 登录系统后自动启动（安装好的桌面应用）；其他情况为 null，设置里不显示。 */
     val autostart: Autostart? = null,
+    /** 不让电脑自己睡眠（桌面，ADR-046）；其他平台为 null，设置里不显示。 */
+    val keepAwake: KeepAwake? = null,
     /** 关闭窗口后留在后台（桌面，ADR-038）；其他平台、以及收起后没法再打开的桌面为 null。 */
     val background: BackgroundHost? = null,
     /** 会话页的全屏（桌面、Android）；其他平台还没有做，为 null，不显示按钮。 */

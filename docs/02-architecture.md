@@ -127,7 +127,7 @@ GoRC/
 - 相册（ADR-041）：路径以 `photos:/` 开头，规则（相簿、按月份、重名编号）在共用的 `PhotoFiles`，问系统的部分在 `IosPhotoLibrary`（PhotoKit，要完整的读写权限）。文件名在 iOS 27 上随照片批量取来（`prefetchAssetExtendedMetadata`），更早的系统只能从 `PHAssetResource` 逐张问，到 20 秒为止；大小没有批量的接口，从最新的问起，只花 1.5 秒，剩下的不显示。一次最多列最新的 3000 张。系统不给照片的路径，要发的先整批导出到临时文件夹，传完或取消就删；原件只在 iCloud 上时，导出时会先下载。
 - 画面方向：`SCStream` 总是按屏幕出厂的方向给画面。只照帧上标的方向转不行（iPhone Duo 展开后，照它转出来的画面仍是横躺的），所以 GoRC 在前台时按界面的坐标系（`coordinateSpace` 与 `fixedCoordinateSpace`）算要转多少，切到别的应用后按之前记住的对应关系换算。方向或尺寸变化时日志记一行。
 - 编码会话会被系统收回：切到别的应用后，VideoToolbox 对之后的每一帧都报 `kVTInvalidSessionErr`。`H264Encoder` 自己重建，从关键帧接着编；屏幕静止时没有新的帧，`video_source_ios` 用留着的最后一帧补上。
-- 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：manual42" xcrun simctl launch booted com.go.rc` 启动后自动连接（`AppEnvironment.debugConnect`，只省去主控端的输入，被控端照常确认；普通用户无法设置启动环境变量）。
+- 开发联调：`SIMCTL_CHILD_GORC_DEBUG_CONNECT="局域网地址：127.0.0.1:21901 临时密码：test2345" xcrun simctl launch booted com.go.rc` 启动后自动连接（`AppEnvironment.debugConnect`，只省去主控端的输入，被控端照常确认；普通用户无法设置启动环境变量）。
 - 被控（只共享画面，iOS 27 起，ADR-032）：`ScreenCapturer.swift` 弹系统的共享窗口并用 `SCStream` 采集，会话在主应用里，`IosScreenShareHost` 衔接；靠 `UIBackgroundModes` 的 `screen-capture` 在后台继续。
 - 被控（iOS 27 以下）：主应用接受连接后由 Broadcast Upload Extension（`iosApp/BroadcastExtension`）接手会话，受约 50 MB 内存上限约束。在新系统上验证这条路径：`xcrun devicectl device process launch --environment-variables '{"GORC_FORCE_BROADCAST":"1"}' …`。Swift 把每帧直接送进引擎（`gorc_screen_frame_submit` → `video_source_ios.mm` 缩放、转正、编码），Kotlin 部分是 `BroadcastController` 装配的 `AppServices`。与主应用共用钥匙串访问组（`IosSharedData`），状态与确认请求走本机连接（core:signal 的 `LocalLink`）。
 - 引擎以静态库交付，`shared` 的 cinterop 定义链接它，最终进入 `Shared.framework`。
@@ -428,7 +428,7 @@ Kotlin 侧入口是 `core:engine` 的 `Engines.load()`：校验 C API 版本、�
 | 数据 | 存储位置 | 说明 |
 |---|---|---|
 | 设备身份私钥 | 平台安全存储（docs/03 §4.1） | 不可导出；Web 为不可导出的 CryptoKey |
-| 固定密码验证值（SPAKE2+ w0、L、salt） | 应用私有目录，用安全存储中的密钥加密 | 不存明文密码 |
+| 固定密码验证值（SPAKE2+ w0、L、salt） | 平台安全存储条目 `permanent-password` | 不存明文密码 |
 | 设置、最近连接、信任设备 | `<dataDir>/store/<名称>.json`（Web 为 IndexedDB 库 `gorc` 的 `documents` 表） | B1 实现，带版本号便于迁移 |
 | 自建中继密码 | 平台安全存储条目 `relay-credential` | 不写进设置 JSON |
 | 日志 | `<cacheDir>/logs/gorc.log`，滚动 5 × 2 MB（Web 不写文件） | 不含敏感信息（docs/05 §6） |

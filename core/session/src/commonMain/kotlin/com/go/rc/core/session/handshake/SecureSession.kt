@@ -65,6 +65,8 @@ class SecureSession internal constructor(
     scope: CoroutineScope,
     /** 被控端：对方申请过、本机支持的权限；其中没有授予的就是用户拒绝的。主控端不知道，与 [granted] 相同。 */
     val requested: Set<SessionPermission> = granted,
+    /** 被控端：本机用户在确认窗口里点了接受。免确认的（固定密码、信任的设备等）为 false。 */
+    val confirmed: Boolean = false,
 ) {
     private val log = Logger("session")
     private val sendMutex = Mutex()

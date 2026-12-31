@@ -31,6 +31,7 @@ import com.go.rc.core.storage.ProfileSecretStore
 import com.go.rc.files.ClipboardStaging
 import com.go.rc.files.DesktopFilesHost
 import com.go.rc.system.AUTOSTART_ARGUMENT
+import com.go.rc.system.DesktopKeepAwake
 import com.go.rc.system.desktopAutostart
 import com.go.rc.ui.controlled.ControlledFloatingBar
 import com.go.rc.ui.controlled.DesktopControlledIndicator
@@ -102,6 +103,7 @@ fun main(args: Array<String>) {
             // 多开的实例共用同一个应用，由默认配置的那一个负责更新与自启动。
             updateInstaller = base.directories?.takeIf { base.profile == null }?.let { desktopUpdateInstaller(it.cacheDir) },
             autostart = if (base.profile == null) desktopAutostart() else null,
+            keepAwake = DesktopKeepAwake(),
             background = background,
             windows = windows,
             // jpackage 打出的启动器会设这个属性；没有就是 ./gradlew :desktopApp:run 之类的开发运行。

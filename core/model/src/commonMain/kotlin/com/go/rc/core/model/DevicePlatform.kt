@@ -43,7 +43,7 @@ data class PlatformCapabilities(
     val canAcceptInput: Boolean,
     /** 作为被控端时系统让不让应用采集正在播放的声音（ADR-045）；还要看系统版本。 */
     val canShareAudio: Boolean,
-    /** 能否在无人值守（无人点击确认、可开机自启）的模式下被控。 */
+    /** 能否设固定密码、登录后不用人点就能被控（ADR-046）；锁屏与登录界面另说。 */
     val canRunUnattended: Boolean,
     /** 能否通过 mDNS 发现和被发现局域网设备。 */
     val supportsLanDiscovery: Boolean,
@@ -101,14 +101,14 @@ val DevicePlatform.capabilities: PlatformCapabilities
                 )
             }
 
-            // 登录界面与锁屏界面要另外的系统服务，无人值守还没有方案（ADR-036）。
+            // 登录界面与锁屏界面操作不了（ADR-036），登录之后可以无人值守。
             DevicePlatform.LINUX -> {
                 PlatformCapabilities(
                     canControlOthers = true,
                     canShareScreen = true,
                     canAcceptInput = true,
                     canShareAudio = true,
-                    canRunUnattended = false,
+                    canRunUnattended = true,
                     supportsLanDiscovery = true,
                 )
             }

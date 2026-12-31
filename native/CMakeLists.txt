@@ -265,6 +265,20 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_link_libraries(gorc_engine PRIVATE ohaudio)
 endif()
 
+# 不让电脑自己睡眠（engine.h：gorc_keep_awake_set，ADR-046），只有桌面用。
+target_sources(gorc_engine PRIVATE engine/src/api/power.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(gorc_engine PRIVATE engine/src/platform/apple/keep_awake_macos.mm)
+    set_source_files_properties(engine/src/platform/apple/keep_awake_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gorc_engine PRIVATE "-framework IOKit")
+elseif(WIN32)
+    target_sources(gorc_engine PRIVATE engine/src/platform/windows/keep_awake_windows.cpp)
+elseif(GORC_LINUX_DESKTOP)
+    target_sources(gorc_engine PRIVATE engine/src/platform/linux/keep_awake_linux.cpp)
+else()
+    target_sources(gorc_engine PRIVATE engine/src/platform/keep_awake_unsupported.cpp)
+endif()
+
 # 剪贴板变化计数（engine.h：gorc_clipboard_change_count，ADR-043），只有桌面用。
 target_sources(gorc_engine PRIVATE engine/src/api/clipboard.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")

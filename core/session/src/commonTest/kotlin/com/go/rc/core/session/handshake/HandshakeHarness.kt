@@ -2,6 +2,7 @@ package com.go.rc.core.session.handshake
 
 import com.go.rc.core.crypto.CryptoProvider
 import com.go.rc.core.crypto.IdentityKeyStore
+import com.go.rc.core.crypto.PasswordVerifier
 import com.go.rc.core.crypto.Spake2Plus
 import com.go.rc.core.crypto.platformCryptoProvider
 import com.go.rc.core.crypto.platformIdentityKeyStore
@@ -58,6 +59,14 @@ internal class HandshakeEnv(
     private val controlledHub = PeerHub(MemoryTransport(CONTROLLED_ID, toControlled) { to, message -> deliver(to, message) }, scope)
     private val record = Spake2Plus.register(crypto, PASSWORD.encodeToByteArray())
 
+    /** 被控端设的固定密码（ADR-046）；null 为没有设。 */
+    var permanentPassword: String? = null
+        set(value) {
+            field = value
+            permanentRecord = value?.let { Spake2Plus.register(crypto, it.encodeToByteArray()) }
+        }
+    private var permanentRecord: PasswordVerifier? = null
+
     val endpoint =
         ControlledEndpoint(
             hub = controlledHub,
@@ -65,6 +74,7 @@ internal class HandshakeEnv(
             local = LocalDevice(controlledIdentity, "被控端", DevicePlatform.MACOS) { CONTROLLED_ID },
             scope = scope,
             passwordVerifier = { record },
+            permanentVerifier = { permanentRecord },
             approval = { request ->
                 approvals += request
                 answer(request)

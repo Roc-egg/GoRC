@@ -46,6 +46,9 @@ interface EngineRtc {
     /** 自动解锁（engine.h 的 `gorc_session_*`，ADR-035）；只有 macOS 能做到，其他平台为 null。 */
     val sessionUnlock: EngineSessionUnlock? get() = null
 
+    /** 接着电源时不让电脑自己睡眠（engine.h 的 `gorc_keep_awake_set`，ADR-046），只有桌面做得到；要每隔一阵调用一次。 */
+    fun setKeepAwake(enabled: Boolean): Boolean = false
+
     /** 系统剪贴板变过多少次（engine.h 的 `gorc_clipboard_change_count`，ADR-043），不读取内容；只有桌面说得出来。 */
     fun clipboardChangeCount(): Long? = null
 
