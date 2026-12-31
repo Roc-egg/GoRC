@@ -198,6 +198,9 @@ jobs:
     # 引擎依赖编译时的 glibc 与 GStreamer 版本，要在支持的最低版本上编译。用容器而不是 ubuntu-22.04 的 runner：
     # 后者 2027 年 4 月下线。
     container: ubuntu:22.04
+    # 容器默认是 C 语言环境，Java 在里面表示不了中文文件名；真实的桌面都是 UTF-8。
+    env:
+      LC_ALL: C.UTF-8
     defaults:
       run:
         shell: bash
