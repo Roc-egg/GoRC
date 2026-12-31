@@ -9,10 +9,8 @@
 namespace gorc::clipboard {
 
 bool changeCount(int64_t &out) {
-    const DWORD sequence = GetClipboardSequenceNumber();
-    // 0 表示没有权限访问当前窗口站的剪贴板。
-    if (sequence == 0) return false;
-    out = static_cast<int64_t>(sequence);
+    // 开机后还没有人复制过东西时就是 0；没有权限访问剪贴板时也是 0，那时反正读不到内容，不用区分。
+    out = static_cast<int64_t>(GetClipboardSequenceNumber());
     return true;
 }
 
