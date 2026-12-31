@@ -359,6 +359,10 @@ endif()
 
 # ---- 测试（tools/native/build.sh 在主机平台上自动运行）----
 if(GORC_BUILD_TESTS)
+    # 中文 Windows 上 MSVC 把没有 BOM 的源码当 GBK 读，测试里的中文会断开（引擎本体在上面单独设了）。
+    if(MSVC)
+        add_compile_options(/utf-8)
+    endif()
     enable_testing()
     # 脱敏函数不在导出表里，直接把源文件编进测试程序。
     add_executable(gorc_redact_test engine/test/redact_test.cpp engine/src/util/log.cpp)
