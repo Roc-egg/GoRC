@@ -3,7 +3,6 @@ package com.go.rc
 import com.go.rc.core.session.link.ClipboardContent
 import com.go.rc.core.session.link.ImageFormat
 import java.awt.Color
-import java.awt.Toolkit
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
@@ -139,37 +138,25 @@ class AwtClipboardTest {
         val before = assertNotNull(real.changeCount(), "引擎说得出剪贴板变过多少次")
         assertEquals(before, real.changeCount(), "没有人动就不变")
 
-        val source = picture(320, 200)
-        val png = assertNotNull(ClipboardContent.ofImage(file(source, "png")))
+        val png = assertNotNull(ClipboardContent.ofImage(file(picture(320, 200), "png")))
         real.write(png)
         Thread.sleep(300) // X11 的通知要等一下才到
         val written = real.changeCount()
         assertNotEquals(before, written, "写了就变")
+        assertEquals(listOf("image=320x200"), ClipboardProbe.read(), "别的程序拿得到")
         assertContentEquals(png.bytes, assertIs<ClipboardContent.Image>(real.read()).bytes, "读回来的就是写进去的，不会弹回给对方")
 
-        // 只认位图、不认 PNG 的程序也拿得到。
-        val system = Toolkit.getDefaultToolkit().systemClipboard
-        val decoded = system.getData(DataFlavor.imageFlavor) as java.awt.Image
-        assertEquals(320 to 200, decoded.getWidth(null) to decoded.getHeight(null))
-
         // 别的程序只放位图（没有现成的 PNG）时，自己编码。
-        system.setContents(
-            object : Transferable {
-                override fun getTransferDataFlavors() = arrayOf(DataFlavor.imageFlavor)
-
-                override fun isDataFlavorSupported(flavor: DataFlavor) = flavor == DataFlavor.imageFlavor
-
-                override fun getTransferData(flavor: DataFlavor) = source
-            },
-            null,
-        )
-        val encoded = assertIs<ClipboardContent.Image>(real.read())
-        assertEquals(320 to 200, encoded.header.width to encoded.header.height)
-        assertEquals(source.getRGB(11, 13), ImageIO.read(ByteArrayInputStream(encoded.bytes)).getRGB(11, 13))
+        ClipboardProbe.withCopiedBitmap {
+            Thread.sleep(300)
+            assertNotEquals(written, real.changeCount(), "别的程序写了也算变")
+            val copied = assertIs<ClipboardContent.Image>(real.read())
+            assertEquals(120 to 80, copied.header.width to copied.header.height)
+            assertEquals(0x3366CC, ImageIO.read(ByteArrayInputStream(copied.bytes)).getRGB(11, 13) and 0xFFFFFF)
+        }
 
         real.writeText("GoRC 剪贴板")
-        Thread.sleep(300)
-        assertNotEquals(written, real.changeCount())
+        assertEquals(listOf("text=GoRC 剪贴板"), ClipboardProbe.read())
         assertEquals(ClipboardContent.Text("GoRC 剪贴板"), real.read())
     }
 
